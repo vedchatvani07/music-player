@@ -76,10 +76,13 @@ export function AudioVisualizerCanvas({
         analyser.getByteFrequencyData(freqData);
         analyser.getByteTimeDomainData(timeData);
       } else {
-        // Ambient idle breathing when paused or waiting for audio
+        // Ambient harmonic breathing wave so visualizers stay mesmerizingly alive even when idle
+        const t = phaseRef.current;
         for (let i = 0; i < bufferLength; i++) {
-          freqData[i] = Math.max(0, freqData[i] * 0.95);
-          timeData[i] = 128;
+          const harmonic = Math.sin(t * 1.8 + i * 0.18) * 0.5 + 0.5;
+          const decay = Math.max(0, 1 - i / (bufferLength * 0.75));
+          freqData[i] = Math.round(harmonic * 85 * decay);
+          timeData[i] = Math.round(128 + Math.sin(t * 2 + i * 0.12) * 22);
         }
       }
 
@@ -303,47 +306,54 @@ function renderRadialPulse(
   const centerX = width / 2;
   const centerY = height / 2;
   const minDim = Math.min(width, height);
-  // Default ratio: 0.22 for fullscreen modal; customizable e.g. 0.38 for NowPlaying
-  const ratio = centerRadiusRatio ?? 0.22;
-  const baseRadius = minDim * ratio * (1 + bass * 0.15);
-  const spokeCount = 64;
+  // Default ratio: 0.28 for seamless alignment with centered vinyl disc
+  const ratio = centerRadiusRatio ?? 0.28;
+  const baseRadius = minDim * ratio * (1 + bass * 0.12);
+  const spokeCount = 72;
 
-  // Expanding shockwave ripples on heavy bass
-  if (bass > 0.4) {
-    const shockRadius = baseRadius * (1.15 + Math.sin(phase * 4) * 0.15);
-    ctx.beginPath();
-    ctx.arc(centerX, centerY, shockRadius, 0, Math.PI * 2);
-    ctx.lineWidth = 2 * window.devicePixelRatio;
-    ctx.strokeStyle = colors ? addAlpha(colors[0], Math.max(0, 0.45 - (shockRadius / minDim))) : `rgba(255, 255, 255, ${Math.max(0, 0.45 - (shockRadius / minDim))})`;
-    ctx.stroke();
-  }
+  // Luminous cosmic shockwaves (reacts to bass and breathes rhythmically)
+  const waveIntensity = bass > 0.3 ? bass : (Math.sin(phase * 2) * 0.5 + 0.5) * 0.35;
+  const shock1 = baseRadius * (1.08 + Math.sin(phase * 3) * 0.14);
+  const shock2 = baseRadius * (1.25 + Math.cos(phase * 2) * 0.18);
 
-  // Inner glowing orb
-  const innerGrad = ctx.createRadialGradient(
-    centerX,
-    centerY,
-    baseRadius * 0.2,
-    centerX,
-    centerY,
-    baseRadius
-  );
-  innerGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.35) : 'rgba(255, 255, 255, 0.3)');
-  innerGrad.addColorStop(0.7, colors ? addAlpha(colors[1], 0.15) : 'rgba(200, 220, 255, 0.15)');
-  innerGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-
-  ctx.fillStyle = innerGrad;
   ctx.beginPath();
-  ctx.arc(centerX, centerY, baseRadius, 0, Math.PI * 2);
+  ctx.arc(centerX, centerY, shock1, 0, Math.PI * 2);
+  ctx.lineWidth = 2 * window.devicePixelRatio;
+  ctx.strokeStyle = colors ? addAlpha(colors[0], Math.max(0.08, 0.45 * waveIntensity)) : `rgba(245, 158, 11, ${Math.max(0.08, 0.45 * waveIntensity)})`;
+  ctx.stroke();
+
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, shock2, 0, Math.PI * 2);
+  ctx.lineWidth = 1.5 * window.devicePixelRatio;
+  ctx.strokeStyle = colors ? addAlpha(colors[1], Math.max(0.04, 0.3 * waveIntensity)) : `rgba(234, 88, 12, ${Math.max(0.04, 0.3 * waveIntensity)})`;
+  ctx.stroke();
+
+  // Cosmic Nebula Ambient Glow behind vinyl
+  const nebulaGrad = ctx.createRadialGradient(
+    centerX,
+    centerY,
+    baseRadius * 0.3,
+    centerX,
+    centerY,
+    baseRadius * 1.5
+  );
+  nebulaGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.4) : 'rgba(245, 158, 11, 0.35)');
+  nebulaGrad.addColorStop(0.5, colors ? addAlpha(colors[1], 0.2) : 'rgba(234, 88, 12, 0.2)');
+  nebulaGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+
+  ctx.fillStyle = nebulaGrad;
+  ctx.beginPath();
+  ctx.arc(centerX, centerY, baseRadius * 1.5, 0, Math.PI * 2);
   ctx.fill();
 
-  // Radial frequency spikes
+  // Radial frequency spikes with vivid gradients and rounded caps
   for (let i = 0; i < spokeCount; i++) {
-    const angle = (i / spokeCount) * Math.PI * 2 + phase * 0.2;
+    const angle = (i / spokeCount) * Math.PI * 2 + phase * 0.18;
     const dataIdx = Math.floor((i / spokeCount) * (freqData.length / 2));
     const audioVal = (freqData[dataIdx] || 0) / 255;
-    const idleVal = (Math.sin(phase * 2.5 + i * 0.35) * 0.5 + 0.5) * 0.14;
-    const val = Math.max(audioVal, isPlaying ? idleVal : idleVal * 0.5);
-    const spokeLen = Math.max(3, minDim * 0.16 * val);
+    const idlePulse = (Math.sin(phase * 2.8 + i * 0.32) * 0.5 + 0.5) * 0.35;
+    const activeVal = isPlaying ? Math.max(audioVal, idlePulse) : idlePulse;
+    const spokeLen = Math.max(8 * window.devicePixelRatio, minDim * 0.24 * activeVal);
 
     const x1 = centerX + Math.cos(angle) * baseRadius;
     const y1 = centerY + Math.sin(angle) * baseRadius;
@@ -351,14 +361,15 @@ function renderRadialPulse(
     const y2 = centerY + Math.sin(angle) * (baseRadius + spokeLen);
 
     const spikeGrad = ctx.createLinearGradient(x1, y1, x2, y2);
-    spikeGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.85) : 'rgba(255, 255, 255, 0.85)');
-    spikeGrad.addColorStop(1, colors ? addAlpha(colors[1], 0.95) : 'rgba(200, 220, 255, 0.95)');
+    spikeGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.95) : 'rgba(245, 158, 11, 0.95)');
+    spikeGrad.addColorStop(0.65, colors ? addAlpha(colors[1], 0.9) : 'rgba(234, 88, 12, 0.9)');
+    spikeGrad.addColorStop(1, 'rgba(255, 255, 255, 0.98)');
 
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.strokeStyle = spikeGrad;
-    ctx.lineWidth = 3 * window.devicePixelRatio;
+    ctx.lineWidth = 2.8 * window.devicePixelRatio;
     ctx.lineCap = 'round';
     ctx.stroke();
   }

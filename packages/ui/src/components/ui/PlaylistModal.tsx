@@ -5,6 +5,7 @@ import { usePlaylists, useCreatePlaylist, useAddTrackToPlaylist, useAddTracksToP
 import { Track } from '../../store/usePlayerStore';
 import { toast } from 'sonner';
 import { X, Plus, Loader2 } from 'lucide-react';
+import { PlaylistCover } from './PlaylistCover';
 
 interface PlaylistModalProps {
   isOpen: boolean;
@@ -137,8 +138,12 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
                   onClick={() => handleAddToPlaylist(pl._id, pl.name)}
                   className="w-full text-left p-3 rounded-lg hover:bg-white/5 flex items-center gap-3 transition-colors group"
                 >
-                  <div className="w-10 h-10 bg-white/10 rounded flex items-center justify-center shrink-0">
-                    <span className="text-white font-medium">{pl.name.charAt(0)}</span>
+                  <div className="w-10 h-10 rounded overflow-hidden shrink-0 bg-white/5">
+                    {pl.coverImage ? (
+                      <img src={pl.coverImage} alt={pl.name} className="w-full h-full object-cover" />
+                    ) : (
+                      <PlaylistCover tracks={pl.tracks || []} className="w-full h-full" />
+                    )}
                   </div>
                   <div className="flex-1 overflow-hidden">
                     <p className="text-sm font-medium text-white truncate">{pl.name}</p>

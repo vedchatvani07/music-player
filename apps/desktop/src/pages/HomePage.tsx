@@ -1,0 +1,745 @@
+/* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
+import React, { useState, useEffect } from 'react';
+import { 
+  Play, Sparkles, Radio, Flame, Compass, Music2, TrendingUp, History, Sliders, ArrowRight, Disc3, Zap
+} from 'lucide-react';
+import { 
+  useAuthStore, 
+  usePlayerStore, 
+  Track, 
+  TrackCard, 
+  CarouselShelf, 
+  useCategorizedSearch,
+  useHomeShelves,
+  warmupStandbyTrack,
+  sqliteGetHistory,
+  sqliteGetSetting,
+} from '@melo/ui';
+import { useRouter } from '../../../../packages/ui/src/shims/navigation';
+import { motion, AnimatePresence } from 'framer-motion';
+import { OnboardingModal, UserPreferences } from '../components/OnboardingModal';
+
+const CURATED_TRENDING: Track[] = [
+  {
+    id: 'trending-1',
+    providerTrackId: '4NRHQqQn3Xw',
+    provider: 'youtube',
+    title: 'Starboy',
+    artist: 'The Weeknd ft. Daft Punk',
+    albumArt: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop&q=80',
+    duration: 230,
+  },
+  {
+    id: 'trending-2',
+    providerTrackId: 'fJ9rUzIMcZQ',
+    provider: 'youtube',
+    title: 'Bohemian Rhapsody',
+    artist: 'Queen',
+    albumArt: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=80',
+    duration: 354,
+  },
+  {
+    id: 'trending-3',
+    providerTrackId: 'JGwWNGJdvx8',
+    provider: 'youtube',
+    title: 'Shape of You',
+    artist: 'Ed Sheeran',
+    albumArt: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&auto=format&fit=crop&q=80',
+    duration: 233,
+  },
+  {
+    id: 'trending-4',
+    providerTrackId: '4fndeDfaWCg',
+    provider: 'youtube',
+    title: 'Blinding Lights',
+    artist: 'The Weeknd',
+    albumArt: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=500&auto=format&fit=crop&q=80',
+    duration: 200,
+  },
+  {
+    id: 'trending-5',
+    providerTrackId: '09R8_2nJtjg',
+    provider: 'youtube',
+    title: 'Sugar',
+    artist: 'Maroon 5',
+    albumArt: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=500&auto=format&fit=crop&q=80',
+    duration: 235,
+  }
+];
+
+const CURATED_HINDI_TRENDING: Track[] = [
+  {
+    id: 'hindi-1',
+    providerTrackId: 'kJQP7kiw5Fk',
+    provider: 'youtube',
+    title: 'Kesariya',
+    artist: 'Arijit Singh & Pritam',
+    albumArt: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=80',
+    duration: 268,
+  },
+  {
+    id: 'hindi-2',
+    providerTrackId: 'sAzlWScHTc4',
+    provider: 'youtube',
+    title: 'Apna Bana Le',
+    artist: 'Arijit Singh & Sachin-Jigar',
+    albumArt: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop&q=80',
+    duration: 261,
+  },
+  {
+    id: 'hindi-3',
+    providerTrackId: 'V7LwfY5U5WI',
+    provider: 'youtube',
+    title: 'Chaleya',
+    artist: 'Arijit Singh & Shilpa Rao',
+    albumArt: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&auto=format&fit=crop&q=80',
+    duration: 200,
+  },
+  {
+    id: 'hindi-4',
+    providerTrackId: 'gvyUuxdRdR4',
+    provider: 'youtube',
+    title: 'Raataan Lambiyan',
+    artist: 'Jubin Nautiyal & Asees Kaur',
+    albumArt: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=500&auto=format&fit=crop&q=80',
+    duration: 230,
+  },
+  {
+    id: 'hindi-5',
+    providerTrackId: 'BddP6PYo2gs',
+    provider: 'youtube',
+    title: 'Pehle Bhi Main',
+    artist: 'Vishal Mishra & Raj Shekhar',
+    albumArt: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=500&auto=format&fit=crop&q=80',
+    duration: 250,
+  },
+];
+
+const CURATED_PUNJABI_TRENDING: Track[] = [
+  {
+    id: 'punjabi-1',
+    providerTrackId: 'dCmp56tSSmA',
+    provider: 'youtube',
+    title: 'Brown Munde',
+    artist: 'AP Dhillon, Gurinder Gill, Shinda Kahlon',
+    albumArt: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop&q=80',
+    duration: 268,
+  },
+  {
+    id: 'punjabi-2',
+    providerTrackId: 'vX2cDW8LUWk',
+    provider: 'youtube',
+    title: 'Lover',
+    artist: 'Diljit Dosanjh',
+    albumArt: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=500&auto=format&fit=crop&q=80',
+    duration: 198,
+  },
+  {
+    id: 'punjabi-3',
+    providerTrackId: 'cl0a3i2wFcc',
+    provider: 'youtube',
+    title: '295',
+    artist: 'Sidhu Moose Wala',
+    albumArt: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=500&auto=format&fit=crop&q=80',
+    duration: 270,
+  },
+  {
+    id: 'punjabi-4',
+    providerTrackId: 'Hqfp6w3E_p8',
+    provider: 'youtube',
+    title: 'Softly',
+    artist: 'Karan Aujla & Ikky',
+    albumArt: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=500&auto=format&fit=crop&q=80',
+    duration: 155,
+  },
+  {
+    id: 'punjabi-5',
+    providerTrackId: 'Vns8pXfJ6pY',
+    provider: 'youtube',
+    title: 'Born to Shine',
+    artist: 'Diljit Dosanjh',
+    albumArt: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=500&auto=format&fit=crop&q=80',
+    duration: 213,
+  },
+];
+
+export function HomePage() {
+  const router = useRouter();
+  const { user, setAuth } = useAuthStore();
+  const { setQueue, currentTrack } = usePlayerStore();
+
+  // Onboarding modal & user preferences state
+  const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
+  const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
+  const [userPreferences, setUserPreferences] = useState<UserPreferences>({
+    languages: ['Hindi', 'Punjabi', 'English'],
+    favoriteArtists: [
+      { id: 'arijit', name: 'Arijit Singh', thumbnail: '' },
+      { id: 'diljit', name: 'Diljit Dosanjh', thumbnail: '' },
+      { id: 'sidhu', name: 'Sidhu Moose Wala', thumbnail: '' },
+    ],
+  });
+
+  // Local SQLite History state
+  const [localHistory, setLocalHistory] = useState<Track[]>([]);
+
+  // Load preferences from SQLite / localStorage
+  const refreshPreferences = async () => {
+    let isCompleted = false;
+    try {
+      const completedFlag = await sqliteGetSetting('melo_has_completed_onboarding');
+      if (completedFlag === 'true') {
+        isCompleted = true;
+      }
+      const raw = await sqliteGetSetting('melo_user_preferences');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        setUserPreferences(parsed);
+        isCompleted = true;
+      }
+    } catch {}
+
+    if (typeof window !== 'undefined') {
+      if (localStorage.getItem('melo_has_completed_onboarding') === 'true') {
+        isCompleted = true;
+      }
+      const ls = localStorage.getItem('melo_user_preferences');
+      if (ls) {
+        try {
+          const parsed = JSON.parse(ls);
+          setUserPreferences(parsed);
+          isCompleted = true;
+        } catch {}
+      }
+    }
+
+    if (user?.preferences?.languages?.length) {
+      setUserPreferences(user.preferences as any);
+      isCompleted = true;
+    }
+
+    setHasCompletedOnboarding(isCompleted);
+  };
+
+  // Fetch local listening history from SQLite
+  const refreshHistory = async () => {
+    try {
+      const hist = await sqliteGetHistory(20);
+      if (hist && hist.length > 0) {
+        setLocalHistory(hist);
+      }
+    } catch (e) {
+      console.warn('Failed to load SQLite history on HomePage:', e);
+    }
+  };
+
+  useEffect(() => {
+    refreshPreferences();
+    refreshHistory();
+
+    const handleResetOnboarding = () => {
+      setHasCompletedOnboarding(false);
+      setUserPreferences({ languages: [], favoriteArtists: [] });
+      setIsOnboardingOpen(true);
+    };
+
+    window.addEventListener('melo_reset_onboarding', handleResetOnboarding);
+    return () => window.removeEventListener('melo_reset_onboarding', handleResetOnboarding);
+  }, []);
+
+  // Whenever a track plays, update recent history and recommendations
+  useEffect(() => {
+    if (currentTrack) {
+      const timer = setTimeout(() => {
+        refreshHistory();
+      }, 1000);
+      return () => clearTimeout(timer);
+    }
+  }, [currentTrack]);
+
+  // Primary and secondary favorite artists for Daily Mixes
+  const primaryArtist = userPreferences.favoriteArtists[0]?.name || 'Arijit Singh';
+  const secondaryArtist = userPreferences.favoriteArtists[1]?.name || 'Diljit Dosanjh';
+
+  // Last played track for "Similar to this song"
+  const lastPlayedTrack = localHistory[0] || null;
+
+  // ── Categorized Searches for Rich Shelves ──────────────────────────────
+  const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch('Trending Songs 2024 Hits', 'song');
+  const { data: hindiResults } = useCategorizedSearch('Trending Hindi Songs 2024 Bollywood', 'song');
+  const { data: punjabiResults } = useCategorizedSearch('Trending Punjabi Songs 2024 Top Hits', 'song');
+  const { data: dailyMix1Results } = useCategorizedSearch(`${primaryArtist} top songs hits`, 'song');
+  const { data: dailyMix2Results } = useCategorizedSearch(`${secondaryArtist} songs hits`, 'song');
+  
+  // "Similar to this song" search
+  const similarQuery = lastPlayedTrack 
+    ? `${lastPlayedTrack.artist} ${lastPlayedTrack.title} songs`
+    : `${primaryArtist} hits`;
+  const { data: similarResults } = useCategorizedSearch(similarQuery, 'song');
+
+  const { data: apiShelves } = useHomeShelves(true);
+
+  // Resolved track lists with guaranteed fallbacks
+  const featuredSongs = featuredResults?.songs?.length ? featuredResults.songs : CURATED_TRENDING;
+  const hindiSongs = hindiResults?.songs?.length ? hindiResults.songs : CURATED_HINDI_TRENDING;
+  const punjabiSongs = punjabiResults?.songs?.length ? punjabiResults.songs : CURATED_PUNJABI_TRENDING;
+  const dailyMix1Songs = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
+  const dailyMix2Songs = dailyMix2Results?.songs?.length ? dailyMix2Results.songs : punjabiSongs;
+  const similarSongs = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
+
+  // Speculative prefetching: preheat top featured songs without standby clash
+  useEffect(() => {
+    if (featuredSongs && featuredSongs.length > 0) {
+      // Exclusively prime standby audio element for #1 featured track
+      warmupStandbyTrack(featuredSongs[0], { isSoleStandby: true });
+
+      // Silently prefetch backend RAM buffers for #2 and #3
+      featuredSongs.slice(1, 3).forEach((track) => {
+        warmupStandbyTrack(track, { isSoleStandby: false });
+      });
+    }
+  }, [featuredSongs]);
+
+  const handlePlayAll = (tracks: Track[], title?: string) => {
+    if (!tracks || tracks.length === 0) return;
+    setQueue(tracks, 0, title ? { type: 'custom', name: title } : undefined);
+  };
+
+  return (
+    <motion.div 
+      initial={{ opacity: 0, y: 10 }}
+      animate={{ opacity: 1, y: 0 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.22 }}
+      className="p-6 sm:p-10 pb-36 max-w-[1600px] mx-auto space-y-12 select-none"
+    >
+      {/* ── Hero Banner (Solid Zinc-900 / Specular Tactile Surface) ─────── */}
+      <div className="relative rounded-3xl p-8 sm:p-12 overflow-hidden bg-zinc-900/85 border border-white/10 border-t-white/20 backdrop-blur-2xl shadow-2xl">
+        <div className="relative z-10 max-w-2xl space-y-5">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/5 border border-white/15 text-xs font-semibold text-primary">
+            <Sparkles className="w-3.5 h-3.5" />
+            <span>Melo Desktop Edition</span>
+          </div>
+          
+          <h1 className="font-heading text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
+            Infinite High-Fidelity <br />
+            <span className="text-white">
+              Music Streaming
+            </span>
+          </h1>
+
+          <p className="font-data text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
+            Instant playback with background buffering, synchronized lyrics, audio visualizer, Daily Mixes, and regional trending charts.
+          </p>
+        </div>
+      </div>
+
+      {/* ── Cold-Start Onboarding Banner (Solid Zinc-900 / Amber Accent) ─ */}
+      {!hasCompletedOnboarding && (
+        <div className="p-7 sm:p-8 rounded-3xl bg-zinc-900/90 border border-white/10 border-t-white/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 shadow-2xl relative overflow-hidden backdrop-blur-xl">
+          <div className="relative z-10">
+            <div className="flex items-center gap-2 text-primary font-bold text-xs uppercase tracking-wider mb-2">
+              <Compass className="w-4 h-4" />
+              <span>Cold-Start Setup</span>
+            </div>
+            <h3 className="font-heading text-xl sm:text-2xl font-black text-white mb-1.5">
+              Tune your recommendation algorithm
+            </h3>
+            <p className="font-data text-xs sm:text-sm text-zinc-300 max-w-xl leading-relaxed">
+              Choose your favorite languages (Hindi, Punjabi, English, etc.) and favorite artists so we can tailor your Daily Mix and regional feeds.
+            </p>
+          </div>
+
+          <button
+            onClick={() => setIsOnboardingOpen(true)}
+            className="flex items-center gap-2 px-7 py-3 rounded-full bg-primary hover:bg-amber-300 text-zinc-950 font-bold text-sm transition-all shadow-xl shadow-primary/20 hover:scale-105 active:scale-95 shrink-0 cursor-pointer"
+          >
+            <span>Start Onboarding</span>
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* ── Section: Recently Played (SQLite Local SSD) ──────────────────── */}
+      {localHistory.length > 0 && (
+        <section className="space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <History className="w-5 h-5 text-primary" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Recently Played
+                </h2>
+                <p className="text-xs text-zinc-400">Resumed directly from your local SQLite database</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handlePlayAll(localHistory, 'Recently Played')}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary/20 hover:bg-primary/30 border border-primary/30 text-white text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Play All</span>
+              </button>
+              <button
+                onClick={() => router.push('/history')}
+                className="text-xs font-semibold text-zinc-400 hover:text-white transition-colors cursor-pointer px-2"
+              >
+                See all
+              </button>
+            </div>
+          </div>
+
+          <CarouselShelf
+            title=""
+            endCardTitle="View Full History"
+            endCardSubtitle="All played tracks"
+            onEndCardClick={() => router.push('/history')}
+          >
+            {localHistory.slice(0, 15).map((track, idx) => (
+              <div
+                key={`recent-${track.providerTrackId || track.id}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={localHistory}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Recently Played' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        </section>
+      )}
+
+      {/* ── Section: Similar to This Song / Because you listened to ─────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Radio className="w-5 h-5 text-cyan-400" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                {lastPlayedTrack ? `Similar to "${lastPlayedTrack.title}"` : `Because you like ${primaryArtist}`}
+              </h2>
+              <p className="text-xs text-zinc-400">
+                {lastPlayedTrack 
+                  ? `Vibes and recommendations inspired by ${lastPlayedTrack.artist}`
+                  : `Tailored hits inspired by ${primaryArtist}`}
+              </p>
+            </div>
+          </div>
+          {similarSongs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(similarSongs, lastPlayedTrack ? `Similar to ${lastPlayedTrack.title}` : `Inspired by ${primaryArtist}`)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Radio</span>
+            </button>
+          )}
+        </div>
+
+        <CarouselShelf
+          title=""
+          endCardTitle="Explore More"
+          endCardSubtitle="Discover similar"
+          onEndCardClick={() => router.push('/search')}
+        >
+          {similarSongs.map((track, idx) => (
+            <div
+              key={`similar-${track.providerTrackId || track.id}-${idx}`}
+              className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+            >
+              <TrackCard
+                track={track}
+                contextQueue={similarSongs}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: 'Similar Recommendations' }}
+              />
+            </div>
+          ))}
+        </CarouselShelf>
+      </section>
+
+      {/* ── Section: Your Daily Mix 1 ────────────────────────────────────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Disc3 className="w-5 h-5 text-amber-400" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Your Daily Mix 1
+              </h2>
+              <p className="text-xs text-zinc-400">Featuring {primaryArtist} and personalized favorites</p>
+            </div>
+          </div>
+          {dailyMix1Songs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(dailyMix1Songs, 'Daily Mix 1')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Mix 1</span>
+            </button>
+          )}
+        </div>
+
+        <CarouselShelf
+          title=""
+          endCardTitle="Daily Mixes"
+          endCardSubtitle="Explore more mixes"
+          onEndCardClick={() => router.push('/search')}
+        >
+          {dailyMix1Songs.map((track, idx) => (
+            <div
+              key={`mix1-${track.providerTrackId || track.id}-${idx}`}
+              className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+            >
+              <TrackCard
+                track={track}
+                contextQueue={dailyMix1Songs}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: 'Daily Mix 1' }}
+              />
+            </div>
+          ))}
+        </CarouselShelf>
+      </section>
+
+      {/* ── Section: Your Daily Mix 2 ────────────────────────────────────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Zap className="w-5 h-5 text-amber-400" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Your Daily Mix 2
+              </h2>
+              <p className="text-xs text-zinc-400">Featuring {secondaryArtist} and energetic hits</p>
+            </div>
+          </div>
+          {dailyMix2Songs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(dailyMix2Songs, 'Daily Mix 2')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Mix 2</span>
+            </button>
+          )}
+        </div>
+
+        <CarouselShelf
+          title=""
+          endCardTitle="Explore Mix"
+          endCardSubtitle="More upbeat songs"
+          onEndCardClick={() => router.push('/search')}
+        >
+          {dailyMix2Songs.map((track, idx) => (
+            <div
+              key={`mix2-${track.providerTrackId || track.id}-${idx}`}
+              className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+            >
+              <TrackCard
+                track={track}
+                contextQueue={dailyMix2Songs}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: 'Daily Mix 2' }}
+              />
+            </div>
+          ))}
+        </CarouselShelf>
+      </section>
+
+      {/* ── Section: Trending in Hindi ───────────────────────────────────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Flame className="w-5 h-5 text-orange-500" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Trending in Hindi
+              </h2>
+              <p className="text-xs text-zinc-400">Top Bollywood, Indie Pop & Soul Hits</p>
+            </div>
+          </div>
+          {hindiSongs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(hindiSongs, 'Trending in Hindi')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-orange-500/20 hover:bg-orange-500/30 border border-orange-500/30 text-orange-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play All</span>
+            </button>
+          )}
+        </div>
+
+        <CarouselShelf
+          title=""
+          endCardTitle="More Bollywood"
+          endCardSubtitle="Visit Hindi Chart"
+          onEndCardClick={() => router.push('/search')}
+        >
+          {hindiSongs.map((track, idx) => (
+            <div
+              key={`hindi-${track.providerTrackId || track.id}-${idx}`}
+              className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+            >
+              <TrackCard
+                track={track}
+                contextQueue={hindiSongs}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: 'Trending in Hindi' }}
+              />
+            </div>
+          ))}
+        </CarouselShelf>
+      </section>
+
+      {/* ── Section: Trending in Punjabi ─────────────────────────────────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <Zap className="w-5 h-5 text-yellow-400" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Trending in Punjabi
+              </h2>
+              <p className="text-xs text-zinc-400">Brown Munde, Punjabi Rap & Urban Desi Chartbusters</p>
+            </div>
+          </div>
+          {punjabiSongs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(punjabiSongs, 'Trending in Punjabi')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-yellow-500/20 hover:bg-yellow-500/30 border border-yellow-500/30 text-yellow-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play All</span>
+            </button>
+          )}
+        </div>
+
+        <CarouselShelf
+          title=""
+          endCardTitle="More Punjabi"
+          endCardSubtitle="Explore chart"
+          onEndCardClick={() => router.push('/search')}
+        >
+          {punjabiSongs.map((track, idx) => (
+            <div
+              key={`punjabi-${track.providerTrackId || track.id}-${idx}`}
+              className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+            >
+              <TrackCard
+                track={track}
+                contextQueue={punjabiSongs}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: 'Trending in Punjabi' }}
+              />
+            </div>
+          ))}
+        </CarouselShelf>
+      </section>
+
+      {/* ── Section: Featured & Global Trending ─────────────────────────── */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            <TrendingUp className="w-5 h-5 text-primary" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Featured & Global Top Hits
+              </h2>
+              <p className="text-xs text-zinc-400">Worldwide viral songs and timeless anthems</p>
+            </div>
+          </div>
+          {featuredSongs.length > 0 && (
+            <button
+              onClick={() => handlePlayAll(featuredSongs, 'Featured & Global Top Hits')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary/20 hover:bg-primary/30 border border-primary/30 text-white text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play All</span>
+            </button>
+          )}
+        </div>
+
+        {isFeaturedLoading && !featuredResults ? (
+          <div className="flex gap-4 overflow-hidden py-2">
+            {[1, 2, 3, 4, 5, 6].map((i) => (
+              <div key={i} className="w-[180px] sm:w-[210px] h-64 bg-white/5 rounded-2xl animate-pulse shrink-0" />
+            ))}
+          </div>
+        ) : (
+          <CarouselShelf
+            title=""
+            endCardTitle="Explore More"
+            endCardSubtitle="Visit Discover"
+            onEndCardClick={() => router.push('/search')}
+          >
+            {featuredSongs.map((track, idx) => (
+              <div
+                key={`${track.providerTrackId || track.id}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={featuredSongs}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Featured & Global Hits' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        )}
+      </section>
+
+      {/* ── Algorithmic Shelves (from API if online) ─────────────────────── */}
+      {apiShelves && apiShelves.length > 0 && (
+        <div className="space-y-12 pt-6 border-t border-white/5">
+          {apiShelves.map((shelf, idx) => (
+            <CarouselShelf
+              key={shelf.id || idx}
+              title={shelf.title}
+              icon={<Sparkles className="w-5 h-5 text-primary" />}
+              action={
+                <button
+                  onClick={() => handlePlayAll(shelf.items, shelf.title)}
+                  className="flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+                >
+                  <Play className="w-3 h-3 fill-current" />
+                  <span>Play All</span>
+                </button>
+              }
+            >
+              {shelf.items.map((track, trackIdx) => (
+                <div
+                  key={`${track.providerTrackId}-${trackIdx}`}
+                  className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+                >
+                  <TrackCard
+                    track={track}
+                    contextQueue={shelf.items}
+                    trackIndex={trackIdx}
+                    queueSource={{ type: 'custom', name: shelf.title }}
+                  />
+                </div>
+              ))}
+            </CarouselShelf>
+          ))}
+        </div>
+      )}
+
+      {/* ── Onboarding & Taste Personalization Modal ────────────────────── */}
+      <OnboardingModal
+        isOpen={isOnboardingOpen}
+        onClose={() => setIsOnboardingOpen(false)}
+        onComplete={(newPrefs) => {
+          setUserPreferences(newPrefs);
+          setHasCompletedOnboarding(true);
+        }}
+      />
+    </motion.div>
+  );
+}

@@ -1,13 +1,13 @@
 'use client';
 
-import { useOfflineSync } from '@/hooks/useOfflineSync';
+import { useOfflineSync, grantLocalFolderPermission } from '@/hooks/useOfflineSync';
 import { TrackCard } from '@/components/ui/TrackCard';
-import { Play, Shuffle, DownloadCloud, ChevronLeft } from 'lucide-react';
+import { Play, Shuffle, DownloadCloud, ChevronLeft, AlertTriangle } from 'lucide-react';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import Link from 'next/link';
 
 export default function DownloadedPage() {
-  const { downloadedTracks } = useOfflineSync();
+  const { downloadedTracks, needsPermission, setNeedsPermission } = useOfflineSync();
   const { playNext, setQueue, setIsPlaying } = usePlayerStore();
 
   const tracks = Object.values(downloadedTracks).map((t) => ({
@@ -73,6 +73,25 @@ export default function DownloadedPage() {
         </div>
       </div>
 
+      {needsPermission && (
+        <div className="bg-yellow-500/10 border-b border-yellow-500/20 px-6 sm:px-8 py-3 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 text-yellow-500">
+            <AlertTriangle className="w-5 h-5 shrink-0" />
+            <p className="text-sm font-medium">Browser restarted. We need your permission to play your downloaded tracks.</p>
+          </div>
+          <button
+            onClick={() => {
+              grantLocalFolderPermission().then((granted) => {
+                if (granted) setNeedsPermission(false);
+              });
+            }}
+            className="shrink-0 px-4 py-1.5 bg-yellow-500 text-black text-xs font-bold rounded-full hover:bg-yellow-400 transition-colors"
+          >
+            Grant Access
+          </button>
+        </div>
+      )}
+
       {/* Actions */}
       <div className="px-6 sm:px-8 py-6 flex items-center gap-4 shrink-0">
         <button
@@ -92,6 +111,22 @@ export default function DownloadedPage() {
         >
           <Shuffle className="w-5 h-5" />
         </button>
+
+        <div className="flex-1" />
+        
+        <button
+          onClick={() => {
+            import('@/hooks/useOfflineSync').then(({ linkLocalFolder }) => {
+              linkLocalFolder().then((success) => {
+                if (success) window.location.reload();
+              });
+            });
+          }}
+          className="px-4 py-2 rounded-full border border-white/10 bg-white/5 hover:bg-white/10 text-xs font-semibold text-white transition-colors"
+          title="Link Local Folder (e.g. after clearing history)"
+        >
+          Link Folder
+        </button>
       </div>
 
       {/* Tracks */}
@@ -109,6 +144,24 @@ export default function DownloadedPage() {
             >
               Discover Music
             </Link>
+            
+            <div className="mt-8 pt-8 border-t border-white/5 flex flex-col items-center max-w-md mx-auto">
+              <p className="text-xs text-zinc-500 mb-4">
+                Did you clear your browser history or use Incognito mode? Your downloaded tracks are safe on your hard drive, but you need to link the folder again.
+              </p>
+              <button
+                onClick={() => {
+                  import('@/hooks/useOfflineSync').then(({ linkLocalFolder }) => {
+                    linkLocalFolder().then((success) => {
+                      if (success) window.location.reload();
+                    });
+                  });
+                }}
+                className="px-6 py-2 rounded-full border border-primary/50 text-primary hover:bg-primary/10 text-sm font-semibold transition-colors"
+              >
+                Restore Local Folder
+              </button>
+            </div>
           </div>
         ) : (
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-6">

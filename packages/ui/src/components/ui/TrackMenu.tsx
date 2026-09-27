@@ -13,12 +13,14 @@ import {
   Moon,
   Download,
   DownloadCloud,
+  Disc,
 } from 'lucide-react';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
 import { useFavorites, useAddFavorite, useRemoveFavorite } from '../../hooks/queries';
 import { useUIStore } from '../../store/useUIStore';
 import { useEqualizerStore } from '../../store/useEqualizerStore';
 import { useSleepTimerStore } from '../../store/useSleepTimerStore';
+import { useNavigationStore } from '../../store/useNavigationStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { toast } from 'sonner';
 
@@ -45,6 +47,7 @@ export const TrackMenu: React.FC<TrackMenuProps> = ({
   const addFavorite = useAddFavorite();
   const removeFavorite = useRemoveFavorite();
   const { openPlaylistModal } = useUIStore();
+  const navigate = useNavigationStore((s) => s.navigate);
   
   const { isDownloaded, isDownloading, downloadTrack, removeTrack } = useOfflineSync();
   const trackId = track?.providerTrackId || track?.id || '';
@@ -169,6 +172,22 @@ export const TrackMenu: React.FC<TrackMenuProps> = ({
     }
   };
 
+  const handleOpenAlbum = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setIsOpen(false);
+    
+    // Check various possible locations for the album ID
+    const albumId = track.albumId || 
+                   (track.album && typeof track.album === 'object' && (track.album as any).id) ? 
+                   (track.albumId || (track.album as any).id) : null;
+                   
+    if (albumId) {
+      navigate(`/album?id=${encodeURIComponent(albumId)}`);
+    } else {
+      toast.error('Album information not available');
+    }
+  };
+
   return (
     <div className={`relative inline-block text-left ${className}`}>
       {/* 3-Dot Trigger Button */}
@@ -231,6 +250,17 @@ export const TrackMenu: React.FC<TrackMenuProps> = ({
               <ListPlus className="w-3.5 h-3.5 text-zinc-400" />
               <span>Add to Queue</span>
             </button>
+
+            {/* Open Album */}
+            {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
+              <button
+                onClick={handleOpenAlbum}
+                className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group"
+              >
+                <Disc className="w-3.5 h-3.5 text-zinc-400 group-hover:text-primary transition-colors" />
+                <span>Open Album</span>
+              </button>
+            )}
 
             <div className="my-1 border-t border-white/10" />
 

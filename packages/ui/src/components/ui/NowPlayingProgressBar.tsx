@@ -53,7 +53,7 @@ export function NowPlayingProgressBar({ isExiting }: { isExiting: boolean }) {
       >
         {/* Played Progress Bar with Glow */}
         <div
-          className="h-full bg-gradient-to-r from-purple-500 via-primary to-fuchsia-400 rounded-full relative transition-all duration-100 shadow-[0_0_12px_rgba(168,85,247,0.7)]"
+          className="h-full bg-gradient-to-r from-orange-500 via-primary to-amber-300 rounded-full relative transition-all duration-100 shadow-[0_0_12px_rgba(245,158,11,0.6)]"
           style={{ width: `${progressPercent}%` }}
         />
 

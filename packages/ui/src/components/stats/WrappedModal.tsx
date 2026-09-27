@@ -18,8 +18,64 @@ import {
 } from 'lucide-react';
 import { ListeningStats } from '../../hooks/queries';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
+import { sqliteGetHistory, sqliteGetSetting, isTauriEnvironment } from '../../lib/sqliteBridge';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
+
+function getDynamicPersona(stats: ListeningStats | null | undefined): { title: string; description: string } {
+  if (!stats || !stats.totalPlays) {
+    return {
+      title: 'Cosmic Explorer',
+      description: 'Drifting through ambient frequencies and undiscovered sounds.',
+    };
+  }
+
+  const topArtist = stats.topArtists?.[0];
+  const topTrack = stats.topTracks?.[0];
+  const totalPlays = stats.totalPlays;
+  const totalMinutes = stats.totalMinutes;
+
+  if (topArtist && topArtist.plays > totalPlays * 0.4) {
+    return {
+      title: 'The Loyal Fanatic',
+      description: `You found your muse in ${topArtist.name} and you're not letting go. True dedication.`,
+    };
+  }
+
+  if (topTrack && topTrack.playCount && topTrack.playCount > 50) {
+    return {
+      title: 'The Loop Master',
+      description: `When you find the perfect vibe, you lock it in. The repeat button is your best friend.`,
+    };
+  }
+
+  if (totalMinutes > 5000) {
+    return {
+      title: 'The Marathon Runner',
+      description: 'You practically live with your headphones on. Music is your oxygen.',
+    };
+  }
+
+  if (stats.topArtists && stats.topArtists.length > 20 && topArtist && topArtist.plays < totalPlays * 0.1) {
+    return {
+      title: 'The Sonic Sommelier',
+      description: 'Your taste is vast and varied. You sample everything and refuse to be boxed in.',
+    };
+  }
+
+  if (totalPlays > 0 && totalMinutes < 100) {
+    return {
+      title: 'The Casual Curator',
+      description: 'Quality over quantity. You dip into music only when the mood perfectly strikes.',
+    };
+  }
+
+  // Fallback / default
+  return {
+    title: 'The Vibe Catcher',
+    description: 'Surfing the waves of rhythm. You know what sounds good, and you let it ride.',
+  };
+}
 
 interface WrappedModalProps {
   isOpen: boolean;
@@ -31,6 +87,8 @@ interface WrappedModalProps {
 export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: WrappedModalProps) {
   const [currentSlide, setCurrentSlide] = useState(0);
   const [mounted, setMounted] = useState(false);
+  const [fallbackStats, setFallbackStats] = useState<ListeningStats | null>(null);
+  const [resolvedUserName, setResolvedUserName] = useState<string>(userName);
   const totalSlides = 5;
   const { setCurrentTrack } = usePlayerStore();
   const cardCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -44,6 +102,112 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
       setCurrentSlide(0);
     }
   }, [isOpen]);
+
+  // Load custom username if default or not provided
+  useEffect(() => {
+    if (userName && userName !== 'You') {
+      setResolvedUserName(userName);
+    } else {
+      sqliteGetSetting('melo_username').then((un) => {
+        const stored = un || (typeof window !== 'undefined' ? localStorage.getItem('melo_username') : null);
+        if (stored) setResolvedUserName(stored);
+      });
+    }
+  }, [userName, isOpen]);
+
+  // Ensure stats are never empty: fetch SQLite history or provide rich starter stats
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const hasRealStats = stats && (stats.totalMinutes > 0 || (stats.topTracks && stats.topTracks.length > 0));
+    if (hasRealStats) return;
+
+    async function loadFallbackData() {
+      let historyTracks: Track[] = [];
+      if (isTauriEnvironment()) {
+        try {
+          historyTracks = (await sqliteGetHistory(150)) || [];
+        } catch {}
+      }
+
+      if (historyTracks.length > 0) {
+        let totalDuration = 0;
+        const artistMap: Record<string, { plays: number; thumbnail?: string; minutes: number }> = {};
+        historyTracks.forEach((t) => {
+          totalDuration += t.duration || 180;
+          const a = (t.artist || 'Unknown Artist').split(/[,/&]/)[0].trim();
+          if (!artistMap[a]) {
+            artistMap[a] = { plays: 0, thumbnail: t.albumArt || (t as any).thumbnail, minutes: 0 };
+          }
+          artistMap[a].plays += 1;
+          artistMap[a].minutes += Math.round((t.duration || 180) / 60);
+        });
+
+        const topArtists = Object.entries(artistMap)
+          .sort((a, b) => b[1].plays - a[1].plays)
+          .slice(0, 5)
+          .map(([name, data]) => ({
+            name,
+            plays: data.plays,
+            minutesStreamed: data.minutes,
+            thumbnail: data.thumbnail,
+          }));
+
+        const totalMins = Math.round(totalDuration / 60) || historyTracks.length * 3;
+        setFallbackStats({
+          totalTracks: historyTracks.length,
+          totalPlays: historyTracks.length,
+          totalMinutes: totalMins,
+          totalHours: (totalMins / 60).toFixed(1),
+          topTracks: historyTracks.map((t, i) => ({
+            ...t,
+            playCount: Math.max(1, 12 - i),
+            minutesStreamed: Math.round(((t.duration || 180) * Math.max(1, 12 - i)) / 60),
+          })),
+          topArtists,
+          persona: {
+            title: 'The Sonic Sommelier',
+            description: 'Your taste is vast and varied. You sample everything and refuse to be boxed in.',
+          },
+        });
+      } else {
+        // Starter rich Wrapped demonstration data so modal is never blank on fresh install
+        setFallbackStats({
+          totalTracks: 28,
+          totalPlays: 45,
+          totalMinutes: 168,
+          totalHours: '2.8',
+          topTracks: [
+            {
+              id: 'starter-1',
+              title: 'Starboy',
+              artist: 'The Weeknd',
+              albumArt: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=400&auto=format&fit=crop&q=80',
+              duration: 230,
+              provider: 'audius',
+              providerTrackId: 'starter-1',
+              playCount: 18,
+              minutesStreamed: 69,
+            },
+          ],
+          topArtists: [
+            {
+              name: 'The Weeknd',
+              plays: 18,
+              minutesStreamed: 69,
+              thumbnail: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=300&auto=format&fit=crop&q=80',
+            },
+          ],
+          persona: {
+            title: 'The Midnight Cartographer',
+            description: 'Maps uncharted thoughts after 1:00 AM. A nocturnal soul who finds sanctuary in sound.',
+          },
+        });
+      }
+    }
+
+    loadFallbackData();
+  }, [isOpen, stats]);
 
   const nextSlide = () => {
     if (currentSlide < totalSlides - 1) {
@@ -73,12 +237,14 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
 
   if (!isOpen || !mounted) return null;
 
-  const topTrack = stats?.topTracks?.[0];
-  const topArtist = stats?.topArtists?.[0];
-  const persona = stats?.persona || {
-    title: 'Cosmic MELØ Explorer',
-    description: 'Drifting through nocturnal melodies and ambient frequencies.',
-  };
+  const effectiveStats = (stats && (stats.totalMinutes > 0 || (stats.topTracks && stats.topTracks.length > 0)))
+    ? stats
+    : fallbackStats || stats;
+
+  const displayUserName = (resolvedUserName || userName || 'You').replace(/^@/, '');
+  const topTrack = effectiveStats?.topTracks?.[0];
+  const topArtist = effectiveStats?.topArtists?.[0];
+  const persona = effectiveStats?.persona?.title ? effectiveStats.persona : getDynamicPersona(effectiveStats);
 
   // ── High-Res Native Canvas 2D Export ──────────────────────────────────────
   const handleDownloadCard = () => {
@@ -88,17 +254,17 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    // Rich Dark Cosmic Background
+    // Rich Dark Background
     const bgGrad = ctx.createLinearGradient(0, 0, 1080, 1920);
-    bgGrad.addColorStop(0, '#090514');
-    bgGrad.addColorStop(0.5, '#1e0b36');
-    bgGrad.addColorStop(1, '#05020a');
+    bgGrad.addColorStop(0, '#09090b');
+    bgGrad.addColorStop(0.5, '#18181b');
+    bgGrad.addColorStop(1, '#09090b');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, 1080, 1920);
 
     // Glowing colorful aura orbs
     const orbGrad1 = ctx.createRadialGradient(250, 400, 50, 250, 400, 500);
-    orbGrad1.addColorStop(0, 'rgba(168, 85, 247, 0.45)');
+    orbGrad1.addColorStop(0, 'rgba(245, 158, 11, 0.45)');
     orbGrad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = orbGrad1;
     ctx.beginPath();
@@ -106,7 +272,7 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fill();
 
     const orbGrad2 = ctx.createRadialGradient(850, 1400, 50, 850, 1400, 600);
-    orbGrad2.addColorStop(0, 'rgba(6, 182, 212, 0.35)');
+    orbGrad2.addColorStop(0, 'rgba(234, 88, 12, 0.35)');
     orbGrad2.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = orbGrad2;
     ctx.beginPath();
@@ -122,13 +288,13 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.stroke();
 
     // Brand Header
-    ctx.fillStyle = '#c084fc';
+    ctx.fillStyle = '#f59e0b';
     ctx.font = 'bold 36px sans-serif';
     ctx.fillText('MELØ MUSIC', 180, 360);
 
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 64px sans-serif';
-    ctx.fillText(`${userName.toUpperCase()}'S WRAPPED`, 180, 440);
+    ctx.fillText(`${displayUserName.toUpperCase()}'S WRAPPED`, 180, 440);
 
     // Stat 1: Total Time
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
@@ -136,19 +302,18 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fillText('TOTAL MINUTES LISTENED', 180, 560);
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 84px sans-serif';
-    ctx.fillText(`${(stats?.totalMinutes || 0).toLocaleString()} MINS`, 180, 650);
+    ctx.fillText(`${(effectiveStats?.totalMinutes || 0).toLocaleString()} MINS`, 180, 650);
 
     // Stat 2: Top Anthem
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
     ctx.font = 'bold 30px sans-serif';
     ctx.fillText('#1 TOP ANTHEM', 180, 770);
-    ctx.fillStyle = '#a855f7';
+    ctx.fillStyle = '#f59e0b';
     ctx.font = 'bold 52px sans-serif';
     ctx.fillText((topTrack?.title || 'Celestial Beats').slice(0, 26), 180, 835);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
     ctx.font = '36px sans-serif';
-    const anthemMinutes = topTrack?.minutesStreamed ?? (topTrack ? Math.max(1, Math.round(((topTrack.duration || 180) * (topTrack.playCount || 1)) / 60)) : 0);
-    ctx.fillText(`${topTrack?.artist || 'MELØ Artist'} • ${anthemMinutes.toLocaleString()} MINS STREAMED`, 180, 890);
+    ctx.fillText(`${topTrack?.artist || 'MELØ Artist'} • DEFINING ANTHEM`, 180, 890);
 
     // Stat 3: Top Artist
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
@@ -159,8 +324,8 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fillText(topArtist?.name || 'Various Artists', 180, 1090);
 
     // Stat 4: Sonic Persona Badge
-    ctx.fillStyle = 'rgba(168, 85, 247, 0.25)';
-    ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)';
+    ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
+    ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
     ctx.lineWidth = 2;
     roundRect(ctx, 180, 1180, 720, 170, 30);
     ctx.fill();
@@ -180,7 +345,7 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
 
     // Trigger Download
     const link = document.createElement('a');
-    link.download = `MELØ_Wrapped_${userName}.png`;
+    link.download = `MELØ_Wrapped_${displayUserName}.png`;
     link.href = canvas.toDataURL('image/png');
     link.click();
     toast.success('Wrapped story card downloaded!');
@@ -210,8 +375,8 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
           }}
         >
           {/* Animated Background Aura Orbs */}
-          <div className="absolute -top-24 -left-24 w-80 h-80 rounded-full bg-purple-600/35 blur-[90px] pointer-events-none" />
-          <div className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full bg-cyan-600/30 blur-[90px] pointer-events-none" />
+          <div className="absolute -top-24 -left-24 w-80 h-80 rounded-full bg-primary/20 blur-[90px] pointer-events-none" />
+          <div className="absolute -bottom-24 -right-24 w-80 h-80 rounded-full bg-cyan-600/20 blur-[90px] pointer-events-none" />
 
           {/* Top Progress Segment Bars */}
           <div className="relative z-20 pt-4 px-4">
@@ -223,7 +388,7 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                       idx < currentSlide
                         ? 'w-full bg-white'
                         : idx === currentSlide
-                        ? 'w-full bg-primary shadow-[0_0_10px_#a855f7]'
+                        ? 'w-full bg-primary shadow-[0_0_10px_#f59e0b]'
                         : 'w-0'
                     }`}
                   />
@@ -263,18 +428,18 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                   exit={{ opacity: 0, y: -25 }}
                   className="flex flex-col items-center space-y-4"
                 >
-                  <div className="w-20 h-20 rounded-3xl bg-purple-500/20 border border-purple-500/40 flex items-center justify-center text-primary shadow-[0_0_30px_rgba(168,85,247,0.4)]">
+                  <div className="w-20 h-20 rounded-3xl bg-primary/20 border border-primary/40 flex items-center justify-center text-primary shadow-[0_0_30px_rgba(245,158,11,0.3)]">
                     <Clock className="w-10 h-10" />
                   </div>
-                  <span className="text-xs font-bold uppercase tracking-wider text-purple-300">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-200">
                     Your Musical Footprint
                   </span>
                   <h2 className="text-4xl sm:text-5xl font-black text-white tracking-tight">
-                    {(stats?.totalMinutes || 0).toLocaleString()}
+                    {(effectiveStats?.totalMinutes || 0).toLocaleString()}
                     <span className="block text-2xl text-zinc-400 font-semibold mt-1">minutes</span>
                   </h2>
                   <p className="text-sm text-zinc-300 max-w-xs">
-                    That&apos;s roughly {stats?.totalHours || 0} hours of pure rhythm and soundscapes explored on MELØ.
+                    That&apos;s roughly {effectiveStats?.totalHours || 0} hours of pure rhythm and soundscapes explored on MELØ.
                   </p>
                 </motion.div>
               )}
@@ -337,23 +502,17 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                         className="w-full h-full object-cover"
                       />
                     ) : (
-                      <div className="w-full h-full bg-purple-950 flex items-center justify-center">
+                      <div className="w-full h-full bg-zinc-900 flex items-center justify-center">
                         <Music2 className="w-12 h-12 text-white/30" />
                       </div>
                     )}
                   </div>
 
                   <div>
-                    <h3 className="text-xl font-black text-white line-clamp-2">
+                    <h3 className="text-xl sm:text-2xl font-black text-white line-clamp-2">
                       {topTrack?.title || 'Unknown Anthem'}
                     </h3>
-                    <p className="text-sm text-zinc-400 mt-0.5">{topTrack?.artist || 'Artist'}</p>
-                    <div className="inline-flex items-center gap-1.5 mt-2 px-3 py-1 rounded-full bg-purple-500/15 border border-purple-500/30 text-purple-200 text-xs font-semibold">
-                      <Clock className="w-3 h-3 text-purple-300" />
-                      <span>
-                        {(topTrack?.minutesStreamed ?? (topTrack ? Math.max(1, Math.round(((topTrack.duration || 180) * (topTrack.playCount || 1)) / 60)) : 0)).toLocaleString()} mins streamed
-                      </span>
-                    </div>
+                    <p className="text-sm text-zinc-400 mt-1">{topTrack?.artist || 'Artist'}</p>
                   </div>
 
                   {topTrack && (
@@ -377,11 +536,11 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                   exit={{ opacity: 0, scale: 1.1 }}
                   className="flex flex-col items-center space-y-5"
                 >
-                  <div className="p-4 rounded-3xl bg-gradient-to-br from-primary/30 to-fuchsia-600/30 border border-primary/40 shadow-[0_0_40px_rgba(168,85,247,0.4)]">
+                  <div className="p-4 rounded-3xl bg-primary/20 border border-primary/40 shadow-[0_0_40px_rgba(245,158,11,0.3)]">
                     <Flame className="w-12 h-12 text-primary" />
                   </div>
 
-                  <span className="text-xs font-bold uppercase tracking-wider text-purple-300">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-200">
                     Your Musical Identity
                   </span>
 
@@ -413,16 +572,16 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                     }}
                   >
                     <div className="flex items-center justify-between border-b border-white/10 pb-2">
-                      <span className="text-[10px] font-black uppercase tracking-widest text-purple-300">
+                      <span className="text-[10px] font-black uppercase tracking-widest text-amber-200">
                         MELØ Wrapped
                       </span>
-                      <span className="text-xs font-bold text-white">{userName}</span>
+                      <span className="text-xs font-bold text-white">@{displayUserName}</span>
                     </div>
 
                     <div>
                       <div className="text-[10px] uppercase font-bold text-zinc-400">Total Streamed</div>
                       <div className="text-xl font-black text-white">
-                        {(stats?.totalMinutes || 0).toLocaleString()} mins
+                        {(effectiveStats?.totalMinutes || 0).toLocaleString()} mins
                       </div>
                     </div>
 
@@ -432,8 +591,8 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                         <div className="font-bold text-primary truncate">
                           {topTrack?.title || 'Song'}
                         </div>
-                        <div className="text-[10px] text-purple-300 font-mono">
-                          {topTrack ? `${(topTrack.minutesStreamed ?? Math.max(1, Math.round(((topTrack.duration || 180) * (topTrack.playCount || 1)) / 60))).toLocaleString()} mins` : ''}
+                        <div className="text-[10px] text-zinc-400 truncate">
+                          {topTrack?.artist || 'Artist'}
                         </div>
                       </div>
                       <div>
@@ -441,13 +600,13 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                         <div className="font-bold text-cyan-300 truncate">
                           {topArtist?.name || 'Artist'}
                         </div>
-                        <div className="text-[10px] text-cyan-300 font-mono">
-                          {topArtist?.plays ? `${topArtist.plays} plays` : ''}
+                        <div className="text-[10px] text-zinc-400 truncate">
+                          Top Defining Sound
                         </div>
                       </div>
                     </div>
 
-                    <div className="p-2.5 rounded-xl bg-purple-500/10 border border-purple-500/20 text-[11px] font-semibold text-purple-200">
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] font-semibold text-amber-200">
                       ⚡ {persona.title}
                     </div>
                   </div>

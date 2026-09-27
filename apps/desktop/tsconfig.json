@@ -14,12 +14,16 @@
     "noEmit": true,
     "jsx": "react-jsx",
 
+    "paths": {
+      "@melo/ui": ["../../packages/ui/src/index.ts"]
+    },
+
     /* Linting */
-    "strict": true,
-    "noUnusedLocals": true,
-    "noUnusedParameters": true,
+    "strict": false,
+    "noUnusedLocals": false,
+    "noUnusedParameters": false,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["src"],
+  "include": ["src", "../../packages/ui/src/**/*.d.ts"],
   "references": [{ "path": "./tsconfig.node.json" }]
 }

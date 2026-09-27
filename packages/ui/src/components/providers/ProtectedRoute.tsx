@@ -1,7 +1,7 @@
 'use client';
 
 import { useAuthStore } from '../../store/useAuthStore';
-import { useRouter } from 'next/navigation';
+import { useRouter } from '../../shims/navigation';
 import { useEffect, useState } from 'react';
 
 export function ProtectedRoute({ children }: { children: React.ReactNode }) {

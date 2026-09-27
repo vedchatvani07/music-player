@@ -41,6 +41,7 @@ export interface PlayerState {
   volume: number;
   isShuffle: boolean;
   isAutoplayEnabled: boolean;
+  isLoudnessNormalizationEnabled: boolean;
   isQueueOpen: boolean;
   isInstantLaunch: boolean;
   warmedTrackIds: string[];
@@ -68,6 +69,8 @@ export interface PlayerState {
   setVolume: (volume: number) => void;
   setCrossfadeDuration: (seconds: number) => void;
   toggleAutoplay: () => void;
+  toggleLoudnessNormalization: () => void;
+  setLoudnessNormalization: (enabled: boolean) => void;
   setIsQueueOpen: (open: boolean) => void;
   toggleQueue: () => void;
   setIsInstantLaunch: (isInstant: boolean) => void;
@@ -85,6 +88,7 @@ export const usePlayerStore = create<PlayerState>()(
   volume: 1,
   isShuffle: false,
   isAutoplayEnabled: true,
+  isLoudnessNormalizationEnabled: true,
   isQueueOpen: false,
   isInstantLaunch: false,
   warmedTrackIds: [],
@@ -423,6 +427,25 @@ export const usePlayerStore = create<PlayerState>()(
       }
       return { isAutoplayEnabled: isNowEnabled };
     }),
+  toggleLoudnessNormalization: () =>
+    set((state) => {
+      const next = !state.isLoudnessNormalizationEnabled;
+      try {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('melo_loudness_normalization', String(next));
+        }
+      } catch {}
+      return { isLoudnessNormalizationEnabled: next };
+    }),
+  setLoudnessNormalization: (enabled: boolean) =>
+    set(() => {
+      try {
+        if (typeof window !== 'undefined') {
+          localStorage.setItem('melo_loudness_normalization', String(enabled));
+        }
+      } catch {}
+      return { isLoudnessNormalizationEnabled: enabled };
+    }),
   setIsQueueOpen: (open: boolean) => set({ isQueueOpen: open }),
   toggleQueue: () => set((state) => ({ isQueueOpen: !state.isQueueOpen })),
   setIsInstantLaunch: (isInstant: boolean) => set({ isInstantLaunch: isInstant }),
@@ -443,6 +466,7 @@ export const usePlayerStore = create<PlayerState>()(
         volume: state.volume,
         isShuffle: state.isShuffle,
         isAutoplayEnabled: state.isAutoplayEnabled,
+        isLoudnessNormalizationEnabled: state.isLoudnessNormalizationEnabled,
         crossfadeDuration: state.crossfadeDuration,
         queueSource: state.queueSource,
       }),

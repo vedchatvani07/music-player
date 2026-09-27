@@ -5,15 +5,18 @@ import { X, GripVertical, ChevronUp, ChevronDown, Trash2, Loader2, Save } from '
 import { PlaylistCover } from '../ui/PlaylistCover';
 import { Track } from '../../store/usePlayerStore';
 import api from '../../lib/api';
+import { isTauriEnvironment, sqliteSavePlaylist, sqliteSetPlaylistTracks } from '../../lib/sqliteBridge';
 import { toast } from 'sonner';
 
 interface EditPlaylistModalProps {
   isOpen: boolean;
   onClose: () => void;
   playlist: {
-    _id: string;
+    _id?: string;
+    id?: string;
     name: string;
     description?: string;
+    coverImage?: string;
     tracks?: Track[];
   };
   onSuccess: () => void;
@@ -27,6 +30,7 @@ export function EditPlaylistModal({
 }: EditPlaylistModalProps) {
   const [name, setName] = useState(playlist.name || '');
   const [description, setDescription] = useState(playlist.description || '');
+  const [coverImage, setCoverImage] = useState(playlist.coverImage || '');
   const [tracks, setTracks] = useState<Track[]>(playlist.tracks || []);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
@@ -36,6 +40,7 @@ export function EditPlaylistModal({
     if (isOpen) {
       setName(playlist.name || '');
       setDescription(playlist.description || '');
+      setCoverImage(playlist.coverImage || '');
       setTracks(playlist.tracks || []);
     }
   }, [isOpen, playlist]);
@@ -84,7 +89,48 @@ export function EditPlaylistModal({
     setDragOverIndex(null);
   };
 
-  // ── Save Changes (Atomic PUT /playlists/:id) ──────────────────────────────
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const MAX_SIZE = 512;
+        let width = img.width;
+        let height = img.height;
+
+        if (width > height) {
+          if (width > MAX_SIZE) {
+            height *= (MAX_SIZE / width);
+            width = MAX_SIZE;
+          }
+        } else {
+          if (height > MAX_SIZE) {
+            width *= (MAX_SIZE / height);
+            height = MAX_SIZE;
+          }
+        }
+
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+          setCoverImage(dataUrl);
+        }
+      };
+      if (event.target?.result) {
+        img.src = event.target.result as string;
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // ── Save Changes (Atomic PUT /playlists/:id and SQLite) ───────────────────
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim()) {
@@ -92,13 +138,33 @@ export function EditPlaylistModal({
       return;
     }
 
+    const playlistId = playlist._id || playlist.id || '';
+    if (!playlistId) return;
+
     setIsSaving(true);
+    let localSuccess = false;
     try {
-      await api.put(`/playlists/${playlist._id}`, {
-        name: name.trim(),
-        description: description.trim(),
-        tracks,
-      });
+      if (isTauriEnvironment()) {
+        try {
+          await sqliteSavePlaylist({ id: playlistId, name: name.trim(), description: description.trim(), coverImage: coverImage.trim() });
+          await sqliteSetPlaylistTracks(playlistId, tracks);
+          localSuccess = true;
+        } catch (localErr) {
+          console.warn('[SQLITE] Failed to save playlist locally', localErr);
+        }
+      }
+
+      try {
+        await api.put(`/playlists/${playlistId}`, {
+          name: name.trim(),
+          description: description.trim(),
+          coverImage: coverImage.trim(),
+          tracks,
+        });
+      } catch (apiErr: any) {
+        if (!localSuccess) throw apiErr;
+      }
+
       toast.success('Playlist updated successfully');
       onSuccess();
       onClose();
@@ -131,8 +197,12 @@ export function EditPlaylistModal({
           {/* Metadata Row: Cover Preview + Inputs */}
           <div className="flex flex-col sm:flex-row gap-6 items-start">
             <div className="flex flex-col items-center gap-2 shrink-0">
-              <PlaylistCover tracks={tracks} className="w-32 h-32 rounded-xl shadow-lg" />
-              <span className="text-[11px] text-muted-foreground">Dynamic Cover</span>
+              {coverImage.trim() ? (
+                <img src={coverImage.trim()} alt="Cover Preview" className="w-32 h-32 rounded-xl shadow-lg object-cover" />
+              ) : (
+                <PlaylistCover tracks={tracks} className="w-32 h-32 rounded-xl shadow-lg" />
+              )}
+              <span className="text-[11px] text-muted-foreground">{coverImage.trim() ? 'Custom Cover' : 'Dynamic Cover'}</span>
             </div>
 
             <div className="flex-1 w-full space-y-4">
@@ -161,6 +231,34 @@ export function EditPlaylistModal({
                   rows={2}
                   className="w-full px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-muted-foreground focus:outline-none focus:border-primary/50 text-sm transition-colors resize-none"
                 />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
+                  Cover Image URL or Upload
+                </label>
+                <div className="flex gap-2 items-center">
+                  <input
+                    type="text"
+                    value={coverImage}
+                    onChange={(e) => setCoverImage(e.target.value)}
+                    placeholder="https://... or base64"
+                    className="flex-1 min-w-0 px-4 py-2.5 rounded-xl bg-white/5 border border-white/10 text-white placeholder-muted-foreground focus:outline-none focus:border-primary/50 text-sm transition-colors"
+                  />
+                  <input
+                    type="file"
+                    accept="image/*"
+                    id="cover-upload"
+                    className="hidden"
+                    onChange={handleImageUpload}
+                  />
+                  <label
+                    htmlFor="cover-upload"
+                    className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-white font-semibold text-sm transition-colors cursor-pointer shrink-0"
+                  >
+                    Upload
+                  </label>
+                </div>
               </div>
             </div>
           </div>

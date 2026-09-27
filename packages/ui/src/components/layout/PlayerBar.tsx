@@ -26,9 +26,11 @@ import {
   Waves,
   Download,
   DownloadCloud,
+  Radio,
+  Activity,
 } from 'lucide-react';
-import Link from 'next/link';
-import { usePathname, useRouter } from 'next/navigation';
+import Link from '../../shims/link';
+import { usePathname, useRouter } from '../../shims/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
@@ -43,6 +45,7 @@ import { ZigzagProgressBar } from '../../components/ui/ZigzagProgressBar';
 import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
 import { AudioVisualizerModal } from '../../components/visualizer/AudioVisualizerModal';
+import { fetchFastItunesArtwork } from '../../lib/itunes';
 import { toast } from 'sonner';
 
 export function PlayerBar() {
@@ -80,6 +83,10 @@ export function PlayerBar() {
     playPrevious,
     isShuffle,
     toggleShuffle,
+    isAutoplayEnabled,
+    toggleAutoplay,
+    isLoudnessNormalizationEnabled,
+    toggleLoudnessNormalization,
     isQueueOpen,
     toggleQueue,
     crossfadeDuration,
@@ -143,6 +150,35 @@ export function PlayerBar() {
     setDominantColors(dominantColors);
   }, [dominantColors, setDominantColors]);
 
+  // Fast iTunes High-Resolution Album Artwork Enrichment
+  useEffect(() => {
+    if (!currentTrack) return;
+    const isLowRes = !currentTrack.albumArt || currentTrack.albumArt.includes('ytimg.com');
+    if (isLowRes) {
+      fetchFastItunesArtwork(currentTrack.title, currentTrack.artist).then((highResArt) => {
+        if (highResArt) {
+          usePlayerStore.setState((state) => {
+            if (
+              state.currentTrack &&
+              (state.currentTrack.id === currentTrack.id ||
+                state.currentTrack.title === currentTrack.title)
+            ) {
+              return {
+                currentTrack: { ...state.currentTrack, albumArt: highResArt },
+                queue: state.queue.map((t) =>
+                  t.id === currentTrack.id || t.title === currentTrack.title
+                    ? { ...t, albumArt: highResArt }
+                    : t
+                ),
+              };
+            }
+            return state;
+          });
+        }
+      });
+    }
+  }, [currentTrack?.title, currentTrack?.artist]);
+
   const handleFavoriteToggle = () => {
     if (!currentTrack) return;
     const trackId = currentTrack.providerTrackId || currentTrack.id || '';
@@ -184,6 +220,21 @@ export function PlayerBar() {
     else setVolume(1);
   };
 
+  const [isAudioFxOpen, setIsAudioFxOpen] = useState(false);
+  const audioFxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleOutsideClick = (e: MouseEvent) => {
+      if (audioFxRef.current && !audioFxRef.current.contains(e.target as Node)) {
+        setIsAudioFxOpen(false);
+      }
+    };
+    if (isAudioFxOpen) {
+      document.addEventListener('mousedown', handleOutsideClick);
+    }
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [isAudioFxOpen]);
+
   const cycleCrossfade = () => {
     const durations = [0, 3, 5, 7, 10];
     const currentIndex = durations.indexOf(crossfadeDuration);
@@ -197,7 +248,6 @@ export function PlayerBar() {
   };
 
   const toggleNowPlaying = () => {
-    if (!currentTrack) return;
     if (isNowPlaying) {
       setIsNowPlayingClosing(true);
       const dest = previousPath && previousPath !== '/now-playing' ? previousPath : '/';
@@ -244,25 +294,25 @@ export function PlayerBar() {
         </div>
       ) : (
         <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
-          <div className="absolute -inset-10 bg-gradient-to-r from-purple-900/30 via-violet-800/20 to-purple-900/30 blur-[24px]" />
-          <div className="absolute inset-0 bg-[#07040d]/40" />
+          <div className="absolute -inset-10 bg-gradient-to-r from-amber-950/20 via-zinc-900/30 to-amber-950/20 blur-[24px]" />
+          <div className="absolute inset-0 bg-zinc-950/40" />
         </div>
       )}
 
       {/* Refined Dock with Liquid Glass Optics (Height reduced by 20% to 76px) */}
       <div
-        className="relative z-10 h-[76px] liquid-glass-dock rounded-2xl flex items-center justify-between px-5 transition-all duration-300 transform-gpu will-change-transform"
+        className="relative z-10 h-[76px] liquid-glass-dock rounded-2xl flex items-center justify-between px-3 sm:px-5 transition-all duration-300 transform-gpu will-change-transform"
         style={{
           WebkitBackdropFilter: 'blur(20px) saturate(140%)',
           backdropFilter: 'blur(20px) saturate(140%)',
         }}
       >
         {/* ── Left Section: Track Info, Favorite & 3-Dots Menu ──────────── */}
-        <div className="w-[30%] flex items-center gap-2.5 min-w-0">
+        <div className="w-[25%] max-w-[240px] flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
           {/* Clickable Album Thumbnail (Opens Now Playing) */}
           <div
             onClick={toggleNowPlaying}
-            className="relative w-11 h-11 rounded-xl overflow-hidden bg-white/5 border border-white/10 shadow-sm shrink-0 group cursor-pointer hover:border-purple-500/50 transition-all hover:scale-105 active:scale-95"
+            className="relative w-11 h-11 rounded-xl overflow-hidden bg-white/5 border border-white/10 shadow-sm shrink-0 group cursor-pointer hover:border-primary/50 transition-all hover:scale-105 active:scale-95"
             title={isNowPlaying ? 'Now Playing screen open' : 'Click to open Now Playing'}
           >
             {currentTrack?.albumArt ? (
@@ -291,7 +341,7 @@ export function PlayerBar() {
               )}
               <span
                 onClick={toggleNowPlaying}
-                className="text-sm font-semibold text-white truncate tracking-tight hover:text-purple-200 transition-colors cursor-pointer"
+                className="text-sm font-semibold text-white truncate tracking-tight hover:text-amber-200 transition-colors cursor-pointer"
                 title={currentTrack?.title || 'No track playing'}
               >
                 {currentTrack?.title || 'No track selected'}
@@ -365,7 +415,7 @@ export function PlayerBar() {
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 rounded-xl transition-colors"
                     >
-                      <Plus className="w-4 h-4 text-purple-300" />
+                      <Plus className="w-4 h-4 text-primary" />
                       <span>Add to Playlist</span>
                     </button>
 
@@ -454,9 +504,9 @@ export function PlayerBar() {
         </div>
 
         {/* ── Center Section: Controls & Aesthetic Zigzag Progress Bar ── */}
-        <div className="flex flex-col items-center justify-center flex-1 max-w-xl px-3 gap-0.5">
+        <div className="flex flex-col items-center justify-center flex-1 min-w-[240px] max-w-lg px-2 sm:px-4 gap-0.5 min-w-0 overflow-hidden">
           {/* Playback Button Row */}
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
             {/* Shuffle */}
             <button
               onClick={toggleShuffle}
@@ -468,6 +518,19 @@ export function PlayerBar() {
               title={isShuffle ? 'Shuffle is ON (Click to turn OFF)' : 'Shuffle is OFF (Click to turn ON)'}
             >
               <Shuffle className="w-3.5 h-3.5" />
+            </button>
+
+            {/* Auto-DJ Infinite Radio */}
+            <button
+              onClick={toggleAutoplay}
+              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
+                isAutoplayEnabled
+                  ? 'text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+              title={isAutoplayEnabled ? 'Auto-DJ Infinite Radio is ON (Uninterrupted discovery)' : 'Auto-DJ Infinite Radio is OFF (Click to turn ON)'}
+            >
+              <Radio className="w-3.5 h-3.5" />
             </button>
 
             {/* Previous Track */}
@@ -506,114 +569,191 @@ export function PlayerBar() {
           </div>
 
           {/* Aesthetic Zigzag Waveform Progress Bar */}
-          <ZigzagProgressBar
-            onSeek={seek}
-            isPlaying={isPlaying}
-          />
+          <div className="w-full min-w-0 overflow-hidden flex items-center justify-center">
+            <ZigzagProgressBar
+              onSeek={seek}
+              isPlaying={isPlaying}
+            />
+          </div>
         </div>
 
-        {/* ── Right Section: Crossfade Toggle & Utilities ────────────── */}
-        <div className="w-[30%] flex items-center justify-end gap-2.5">
-          {/* Audio Visualizer Button */}
+        {/* ── Right Section: Audio Tools & Utilities ────────────── */}
+        <div className="flex items-center justify-end gap-1 sm:gap-2 min-w-0 shrink-0">
+          {/* Audio Visualizer Button - Always 1-click accessible! */}
           <button
-            onClick={openVisualizer}
-            disabled={!currentTrack}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all hover:scale-110 active:scale-95 disabled:opacity-30 disabled:cursor-not-allowed"
+            onClick={() => {
+              if (!currentTrack) {
+                usePlayerStore.setState({
+                  currentTrack: {
+                    id: 'trending-1',
+                    providerTrackId: '4NRHQqQn3Xw',
+                    provider: 'youtube',
+                    title: 'Starboy',
+                    artist: 'The Weeknd ft. Daft Punk',
+                    albumArt: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop&q=80',
+                    duration: 230,
+                  }
+                });
+              }
+              openVisualizer();
+            }}
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all hover:scale-110 active:scale-95 cursor-pointer"
             title="Real-time Audio Visualizer"
           >
             <Waves className="w-4.5 h-4.5" />
           </button>
 
-          {/* 10-Band Graphic Equalizer Button */}
-          <button
-            onClick={toggleEqualizerModal}
-            className={`p-1.5 rounded-lg transition-all hover:scale-110 active:scale-95 ${
-              isEqEnabled
-                ? 'text-primary hover:text-purple-300'
-                : 'text-zinc-500 hover:text-white'
-            }`}
-            title="10-Band Graphic Equalizer & Bass Booster"
-          >
-            <Sliders className="w-4.5 h-4.5" />
-          </button>
-
-          {/* Sleep Timer Button */}
-          {isSleepTimerActive ? (
+          {/* Unified Sound Studio / Audio FX Quick Dropup Menu */}
+          <div className="relative" ref={audioFxRef}>
             <button
-              onClick={toggleSleepTimerModal}
-              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shadow-[0_0_12px_rgba(6,182,212,0.25)] hover:scale-105 active:scale-95 transition-all"
-              title={`Sleep Timer: ${Math.floor(sleepTimerSeconds / 60)}:${(sleepTimerSeconds % 60).toString().padStart(2, '0')} remaining`}
+              onClick={() => setIsAudioFxOpen(!isAudioFxOpen)}
+              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer ${
+                crossfadeDuration > 0 || isEqEnabled || isSleepTimerActive
+                  ? 'bg-amber-500/20 text-amber-200 border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
+                  : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
+              }`}
+              title="Audio Studio: Osmosis Crossfade, Equalizer, Sleep Timer"
             >
-              <Moon className="w-3.5 h-3.5" />
-              <span>{Math.floor(sleepTimerSeconds / 60)}:{(sleepTimerSeconds % 60).toString().padStart(2, '0')}</span>
+              <Sparkles className="w-3.5 h-3.5 text-primary" />
+              <span className="font-semibold text-[11px]">
+                {crossfadeDuration > 0 ? `Fade ${crossfadeDuration}s` : 'Audio FX'}
+              </span>
+              {(isEqEnabled || isSleepTimerActive) && (
+                <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
+              )}
             </button>
-          ) : (
-            <button
-              onClick={toggleSleepTimerModal}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all hover:scale-110 active:scale-95"
-              title="Sleep Timer with smooth fade-out"
-            >
-              <Moon className="w-4.5 h-4.5" />
-            </button>
-          )}
 
-          {/* MELØ Osmosis Seamless Crossfade Toggle Pill */}
-          <button
-            onClick={cycleCrossfade}
-            className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all duration-200 hover:scale-105 active:scale-95 ${
-              crossfadeDuration > 0
-                ? 'bg-purple-500/15 text-purple-200 border-purple-500/30'
-                : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
-            }`}
-            title={`MELØ Osmosis: ${
-              crossfadeDuration === 0 ? 'Off (Click to cycle)' : `${crossfadeDuration}s overlap (Click to change)`
-            }`}
-          >
-            <Sparkles className="w-3 h-3 text-purple-300" />
-            <span className="font-semibold">{crossfadeDuration === 0 ? 'Fade Off' : `Fade ${crossfadeDuration}s`}</span>
-          </button>
+            {/* Audio FX Popover Dropup */}
+            <AnimatePresence>
+              {isAudioFxOpen && (
+                <motion.div
+                  initial={{ opacity: 0, y: 10, scale: 0.95 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: 10, scale: 0.95 }}
+                  transition={{ duration: 0.15 }}
+                  className="absolute bottom-full right-0 mb-3 w-64 p-3 rounded-2xl liquid-glass-card border border-white/15 shadow-2xl backdrop-blur-2xl z-50 space-y-2 select-none"
+                  style={{
+                    WebkitBackdropFilter: 'blur(30px) saturate(140%)',
+                    backdropFilter: 'blur(30px) saturate(140%)',
+                  }}
+                >
+                  <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                    <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 text-primary" />
+                      Sound Studio
+                    </span>
+                    <span className="text-[10px] text-zinc-400">High Fidelity</span>
+                  </div>
+
+                  {/* Osmosis Crossfade */}
+                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
+                    <div>
+                      <p className="text-xs font-semibold text-white">MELØ Osmosis</p>
+                      <p className="text-[10px] text-zinc-400">
+                        {crossfadeDuration === 0 ? 'Smooth crossfade off' : `${crossfadeDuration}s overlap transition`}
+                      </p>
+                    </div>
+                    <button
+                      onClick={cycleCrossfade}
+                      className="px-2.5 py-1 rounded-lg text-xs font-bold bg-primary/20 text-amber-200 border border-primary/30 hover:bg-primary/30 transition-all cursor-pointer"
+                    >
+                      {crossfadeDuration === 0 ? 'Off' : `${crossfadeDuration}s`}
+                    </button>
+                  </div>
+
+                  {/* 10-Band Graphic Equalizer */}
+                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
+                    <div>
+                      <p className="text-xs font-semibold text-white">10-Band Equalizer</p>
+                      <p className="text-[10px] text-zinc-400">{isEqEnabled ? 'Active • Custom Profile' : 'Bypassed'}</p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setIsAudioFxOpen(false);
+                        toggleEqualizerModal();
+                      }}
+                      className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
+                      title="Open Equalizer"
+                    >
+                      <Sliders className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* EBU R128 Loudness Normalization */}
+                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
+                    <div>
+                      <p className="text-xs font-semibold text-white flex items-center gap-1">
+                        <Activity className="w-3 h-3 text-emerald-400" />
+                        Loudness Leveling
+                      </p>
+                      <p className="text-[10px] text-zinc-400">
+                        {isLoudnessNormalizationEnabled ? 'EBU R128 • Auto Balanced' : 'Raw dynamic peaks'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={toggleLoudnessNormalization}
+                      className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                        isLoudnessNormalizationEnabled
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                          : 'bg-white/10 hover:bg-white/20 text-zinc-400'
+                      }`}
+                      title={isLoudnessNormalizationEnabled ? 'EBU R128 Normalization Active' : 'Normalization Disabled'}
+                    >
+                      {isLoudnessNormalizationEnabled ? 'On' : 'Off'}
+                    </button>
+                  </div>
+
+                  {/* Sleep Timer */}
+                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
+                    <div>
+                      <p className="text-xs font-semibold text-white">Sleep Timer</p>
+                      <p className="text-[10px] text-zinc-400">
+                        {isSleepTimerActive
+                          ? `${Math.floor(sleepTimerSeconds / 60)}:${(sleepTimerSeconds % 60).toString().padStart(2, '0')} remaining`
+                          : 'Smooth audio fadeout'}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => {
+                        setIsAudioFxOpen(false);
+                        toggleSleepTimerModal();
+                      }}
+                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                        isSleepTimerActive ? 'bg-cyan-500/20 text-cyan-300' : 'bg-white/10 hover:bg-white/20 text-white'
+                      }`}
+                      title="Set Sleep Timer"
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
 
           {/* Lyrics Button */}
-          {currentTrack ? (
-            isLyricsPage ? (
-              <button
-                onClick={() => {
-                  if (typeof window !== 'undefined' && window.history.length > 1) {
-                    router.back();
-                  } else {
-                    router.push('/');
-                  }
-                }}
-                className="p-1.5 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 text-primary bg-primary/20 transition-all"
-                title="Minimize Lyrics"
-              >
-                <Mic2 className="w-4.5 h-4.5 text-primary" />
-              </button>
-            ) : (
-              <Link
-                href="/lyrics"
-                className={`p-1.5 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 transition-all ${
-                  hasLyrics
-                    ? 'text-primary hover:text-white'
-                    : isLyricsLoading
-                    ? 'text-zinc-500 animate-pulse'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-                title={
-                  hasLyrics
-                    ? 'Lyrics (Synchronized Available)'
-                    : isLyricsLoading
-                    ? 'Searching lyrics...'
-                    : 'Lyrics'
+          {isLyricsPage ? (
+            <button
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.history.length > 1) {
+                  router.back();
+                } else {
+                  router.push('/');
                 }
-              >
-                <Mic2 className="w-4.5 h-4.5" />
-              </Link>
-            )
+              }}
+              className="p-1.5 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 text-primary bg-primary/20 transition-all cursor-pointer"
+              title="Minimize Lyrics"
+            >
+              <Mic2 className="w-4.5 h-4.5 text-primary" />
+            </button>
           ) : (
-            <div className="text-zinc-600 cursor-not-allowed p-1.5" title="No track playing">
+            <Link
+              href="/lyrics"
+              className="p-1.5 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 transition-all text-zinc-400 hover:text-white cursor-pointer"
+              title="Lyrics (Synchronized)"
+            >
               <Mic2 className="w-4.5 h-4.5" />
-            </div>
+            </Link>
           )}
 
           {/* Playback Queue Drawer */}
@@ -630,10 +770,10 @@ export function PlayerBar() {
           </button>
 
           {/* Subtle Vertical Divider */}
-          <div className="w-px h-4 bg-white/10 mx-0.5" />
+          <div className="hidden sm:block w-px h-4 bg-white/10 mx-0.5" />
 
           {/* Volume Control */}
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <button
               onClick={toggleMute}
               className="text-zinc-400 hover:text-white transition-colors"
@@ -642,7 +782,7 @@ export function PlayerBar() {
               {volume === 0 ? <VolumeX className="w-4.5 h-4.5" /> : <Volume2 className="w-4.5 h-4.5" />}
             </button>
             <div
-              className="w-20 h-1.5 bg-white/10 rounded-full overflow-hidden cursor-pointer group relative shadow-inner"
+              className="hidden sm:block w-16 lg:w-20 h-1.5 bg-white/10 rounded-full overflow-hidden cursor-pointer group relative shadow-inner"
               onPointerDown={handleVolumePointerDown}
               onPointerMove={handleVolumePointerMove}
               onPointerUp={handleVolumePointerUp}
@@ -663,12 +803,11 @@ export function PlayerBar() {
           {/* ── Bidirectional Now Playing Arrow Button ─────────────── */}
           <button
             onClick={toggleNowPlaying}
-            disabled={!currentTrack}
-            className={`p-2 rounded-xl transition-all duration-200 hover:scale-110 active:scale-95 border ${
+            className={`p-2 rounded-xl transition-all duration-200 hover:scale-110 active:scale-95 border cursor-pointer ${
               isNowPlaying
-                ? 'bg-purple-500/25 text-purple-200 border-purple-500/40 shadow-[0_0_16px_rgba(168,85,247,0.35)]'
+                ? 'bg-amber-500/25 text-amber-200 border-amber-500/40 shadow-[0_0_16px_rgba(245,158,11,0.25)]'
                 : 'liquid-glass-pill text-zinc-300 hover:text-white'
-            } disabled:opacity-40 disabled:cursor-not-allowed`}
+            }`}
             title={
               isNowPlaying
                 ? 'Minimize - Return to previous page'
@@ -676,7 +815,7 @@ export function PlayerBar() {
             }
           >
             {isNowPlaying ? (
-              <ChevronDown className="w-4.5 h-4.5 text-purple-300" />
+              <ChevronDown className="w-4.5 h-4.5 text-primary" />
             ) : (
               <ChevronUp className="w-4.5 h-4.5 text-zinc-300 group-hover:text-white transition-colors" />
             )}

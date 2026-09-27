@@ -1,6 +1,6 @@
 import localforage from 'localforage';
 
-const MAX_CACHED_TRACKS = 25;
+const MAX_CACHED_TRACKS = 100;
 
 const autoCacheStore = localforage.createInstance({
   name: 'MELØPlayer',

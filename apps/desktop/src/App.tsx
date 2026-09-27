@@ -1,11 +1,152 @@
-import { MainLayout } from "@melo/ui";
-import { Providers } from "@melo/ui";
+/* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
+import React, { useEffect } from "react";
+import { MainLayout, Providers, useNavigationStore, useAuthStore, api, sqliteGetSetting } from "@melo/ui";
+import { HomePage } from "./pages/HomePage";
+import { SearchPage } from "./pages/SearchPage";
+import { LibraryPage } from "./pages/LibraryPage";
+import { DownloadedPage } from "./pages/DownloadedPage";
+import { HistoryPage } from "./pages/HistoryPage";
+import { FavoritesPage } from "./pages/FavoritesPage";
+import { StatsPage } from "./pages/StatsPage";
+import { ArtistPage } from "./pages/ArtistPage";
+import { AlbumPage } from "./pages/AlbumPage";
+import { SectionPage } from "./pages/SectionPage";
+import { PlaylistDetailPage } from "./pages/PlaylistDetailPage";
+import { NowPlayingPage } from "./pages/NowPlayingPage";
+import { LyricsPage } from "./pages/LyricsPage";
+import { LoginPage } from "./pages/LoginPage";
+import { AnimatePresence, motion } from "framer-motion";
+import { Toaster } from "sonner";
 import "./App.css";
 
+function AppRouter() {
+  const currentPath = useNavigationStore((s) => s.currentPath);
+  const cleanPath = currentPath.split("?")[0];
+
+  const renderPage = () => {
+    if (cleanPath.startsWith("/login")) {
+      return <LoginPage />;
+    }
+    if (cleanPath === "/" || cleanPath === "" || cleanPath === "/index.html") {
+      return <HomePage />;
+    }
+    if (cleanPath.startsWith("/search")) {
+      return <SearchPage />;
+    }
+    if (cleanPath.startsWith("/library/downloaded")) {
+      return <DownloadedPage />;
+    }
+    if (cleanPath.startsWith("/library/") && cleanPath !== "/library") {
+      return <PlaylistDetailPage />;
+    }
+    if (cleanPath.startsWith("/library")) {
+      return <LibraryPage />;
+    }
+    if (cleanPath.startsWith("/history")) {
+      return <HistoryPage />;
+    }
+    if (cleanPath.startsWith("/favorites")) {
+      return <FavoritesPage />;
+    }
+    if (cleanPath.startsWith("/stats")) {
+      return <StatsPage />;
+    }
+    if (cleanPath.startsWith("/artist")) {
+      return <ArtistPage />;
+    }
+    if (cleanPath.startsWith("/album")) {
+      return <AlbumPage />;
+    }
+    if (cleanPath.startsWith("/section")) {
+      return <SectionPage />;
+    }
+    if (cleanPath.startsWith("/playlist")) {
+      return <PlaylistDetailPage />;
+    }
+    if (cleanPath.startsWith("/lyrics")) {
+      return <LyricsPage />;
+    }
+    if (cleanPath.startsWith("/now-playing")) {
+      return <NowPlayingPage />;
+    }
+    return <HomePage />;
+  };
+
+
+  return (
+    <AnimatePresence mode="wait">
+      <motion.div
+        key={cleanPath}
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={{ opacity: 0, y: -8 }}
+        transition={{ duration: 0.18, ease: "easeOut" }}
+        className="w-full h-full"
+      >
+        {renderPage()}
+      </motion.div>
+    </AnimatePresence>
+  );
+}
+
 function App() {
+  const { token, user, setAuth, updateUser } = useAuthStore();
+  const navigate = useNavigationStore((s) => s.navigate);
+
+  useEffect(() => {
+    // Check if user has an existing saved session
+    const hasVisited = typeof window !== 'undefined' ? localStorage.getItem('melo_has_visited') : null;
+    const savedUsername = typeof window !== 'undefined' ? localStorage.getItem('melo_username') : null;
+    
+    if (!token && !user) {
+      if (!hasVisited) {
+        // First-time app open: present the clean Login screen directly at launch!
+        navigate('/login');
+      } else {
+        // Returning user: restore guest or cached offline session
+        setAuth('offline-guest-token', {
+          id: 'guest',
+          name: savedUsername || 'Melo Listener',
+          username: savedUsername || undefined,
+          email: 'guest@melo.local',
+          hasCompletedOnboarding: Boolean(localStorage.getItem('melo_user_preferences')),
+        });
+      }
+    }
+  }, [token, user, setAuth, navigate]);
+
+  // Synchronize stored custom username whenever available or changed
+  useEffect(() => {
+    sqliteGetSetting('melo_username').then((un) => {
+      const stored = un || (typeof window !== 'undefined' ? localStorage.getItem('melo_username') : null);
+      if (stored && user && user.username !== stored) {
+        updateUser({ username: stored, name: stored });
+      }
+    });
+
+    const handleUsernameChanged = (e: any) => {
+      const newUn = e.detail;
+      if (newUn) {
+        updateUser({ username: newUn, name: newUn });
+      }
+    };
+    window.addEventListener('melo_username_changed', handleUsernameChanged);
+    return () => window.removeEventListener('melo_username_changed', handleUsernameChanged);
+  }, [user, updateUser]);
+
   return (
     <Providers>
-      <MainLayout />
+      <MainLayout>
+        <AppRouter />
+      </MainLayout>
+      <Toaster 
+        theme="dark" 
+        position="top-center"
+        duration={2400}
+        toastOptions={{
+          className: '!bg-zinc-950/95 !border !border-white/15 !text-white !shadow-[0_20px_50px_rgba(0,0,0,0.9),inset_0_1px_1px_rgba(255,255,255,0.22)] !backdrop-blur-3xl !rounded-full !px-5 !py-2.5 !text-xs !font-semibold tracking-tight',
+        }}
+      />
     </Providers>
   );
 }

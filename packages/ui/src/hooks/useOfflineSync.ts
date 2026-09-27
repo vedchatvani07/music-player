@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import localforage from 'localforage';
 import { toast } from 'sonner';
 import { encryptBlob, decryptBlob, generateOrLoadKey } from '../lib/crypto';
+import { useAuthStore } from '../store/useAuthStore';
 
 export interface OfflineTrackMetadata {
   id: string; // The provider track ID (e.g. YouTube ID)
@@ -15,6 +16,11 @@ export interface OfflineTrackMetadata {
 const metadataStore = localforage.createInstance({
   name: 'MELØPlayer',
   storeName: 'offline_metadata',
+});
+
+const blobStore = localforage.createInstance({
+  name: 'MELØPlayer',
+  storeName: 'offline_blobs',
 });
 
 // We store the directory handle here
@@ -31,7 +37,6 @@ const getDirectoryHandle = async () => {
   try {
     const handle = await configStore.getItem<FileSystemDirectoryHandle>('downloads_directory_handle');
     if (handle) {
-      // Check permission, but do NOT request it automatically (requires user gesture)
       const permission = await (handle as any).queryPermission({ mode: 'readwrite' });
       if (permission === 'granted') {
         cachedDirHandle = handle;
@@ -81,10 +86,9 @@ export const linkLocalFolder = async () => {
     // @ts-ignore
     const handle = await window.showDirectoryPicker({
       id: 'melo_downloads',
-      mode: 'readwrite'
+      mode: 'readwrite',
     });
-    
-    // Explicitly verify and request edit permission right after picking
+
     const permission = await (handle as any).queryPermission({ mode: 'readwrite' });
     if (permission !== 'granted') {
       const requested = await (handle as any).requestPermission({ mode: 'readwrite' });
@@ -96,40 +100,38 @@ export const linkLocalFolder = async () => {
 
     await configStore.setItem('downloads_directory_handle', handle);
     cachedDirHandle = handle;
-    
-    // Scan folder for .melo files and update metadata
+
     const stored: Record<string, OfflineTrackMetadata> = {};
     await metadataStore.iterate<OfflineTrackMetadata, void>((value, key) => {
       stored[key] = value;
     });
 
     let foundNewFiles = false;
-    // @ts-ignore - TS doesn't have standard async iterable types for FileSystemDirectoryHandle yet
+    // @ts-ignore
     for await (const entry of handle.values()) {
       if (entry.kind === 'file' && entry.name.endsWith('.melo')) {
         const trackId = entry.name.replace('.melo', '');
-        
+
         if (!stored[trackId]) {
           try {
             const fileHandle = await (handle as any).getFileHandle(entry.name);
             const file = await fileHandle.getFile();
-            
+
             const magicBytesBlob = file.slice(0, 4);
             const magicBytesText = await magicBytesBlob.text();
-            
+
             if (magicBytesText === 'MELO') {
               const lengthBlob = file.slice(4, 8);
               const lengthBuffer = await lengthBlob.arrayBuffer();
               const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
-              
+
               const metadataBlob = file.slice(8, 8 + metadataLength);
               const metadataText = await metadataBlob.text();
               const metadata = JSON.parse(metadataText);
-              
+
               await metadataStore.setItem(trackId, metadata);
               foundNewFiles = true;
             } else {
-              // Fallback for legacy files without the header
               const res = await fetch(`http://localhost:3001/music/track/youtube/${trackId}`);
               if (res.ok) {
                 const trackData = await res.json();
@@ -180,11 +182,12 @@ export const useOfflineSync = () => {
       });
       setDownloadedTracks(stored);
 
-      // Check permission
       const hasPerm = await checkLocalFolderPermission();
-      // If we have downloaded tracks in IDB, but no permission to the handle, we need permission
-      if (Object.keys(stored).length > 0 && !hasPerm) {
-        setNeedsPermission(true);
+      if (Object.keys(stored).length > 0 && !hasPerm && 'showDirectoryPicker' in window) {
+        const handle = await configStore.getItem<FileSystemDirectoryHandle>('downloads_directory_handle');
+        if (handle) {
+          setNeedsPermission(true);
+        }
       }
     };
     loadMetadata();
@@ -197,34 +200,17 @@ export const useOfflineSync = () => {
     if (downloadedTracks[trackId] || downloadingIds.has(trackId)) return;
 
     let dirHandle = await getDirectoryHandle();
-    if (!dirHandle) {
-      if (!('showDirectoryPicker' in window)) {
-        toast.error('Your browser does not support Local Folder Downloads. Use Chrome or Edge.');
-        return;
-      }
-      toast.info('Please select a folder to save your music.');
+    if (!dirHandle && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
       try {
         // @ts-ignore
         dirHandle = await window.showDirectoryPicker({ mode: 'readwrite', id: 'melo_downloads' });
-        
-        // Explicitly verify and request edit permission right after picking
         const permission = await (dirHandle as any).queryPermission({ mode: 'readwrite' });
-        if (permission !== 'granted') {
-          const requested = await (dirHandle as any).requestPermission({ mode: 'readwrite' });
-          if (requested !== 'granted') {
-            toast.error('You must allow file editing to save downloads.');
-            return;
-          }
+        if (permission === 'granted') {
+          await configStore.setItem('downloads_directory_handle', dirHandle);
+          cachedDirHandle = dirHandle;
         }
-
-        await configStore.setItem('downloads_directory_handle', dirHandle);
-        cachedDirHandle = dirHandle;
       } catch (e: any) {
-        if (e.name !== 'AbortError') {
-          console.error(e);
-        }
-        toast.error('Download cancelled.');
-        return;
+        // User cancelled or picker unavailable - will save to IndexedDB blobStore fallback
       }
     }
 
@@ -232,14 +218,14 @@ export const useOfflineSync = () => {
     const toastId = toast.loading(`Downloading ${track.title}...`);
 
     try {
-      const token = localStorage.getItem('token');
+      const token = useAuthStore.getState().token || (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null);
       const res = await fetch(`http://localhost:3001/music/proxy/youtube/${trackId}`, {
         headers: token ? { Authorization: `Bearer ${token}` } : {},
       });
 
       if (!res.ok) throw new Error('Failed to fetch audio stream');
       const blob = await res.blob();
-      if (blob.size < 100000) throw new Error('Blob too small, likely an error response');
+      if (blob.size < 50000) throw new Error('Blob too small, likely an error response');
 
       // Encrypt the blob
       const key = await generateOrLoadKey();
@@ -258,21 +244,42 @@ export const useOfflineSync = () => {
       const metadataBytes = new TextEncoder().encode(metadataString);
       const magicBytes = new TextEncoder().encode('MELO');
       const lengthBuffer = new ArrayBuffer(4);
-      new DataView(lengthBuffer).setUint32(0, metadataBytes.length, true); // little endian
+      new DataView(lengthBuffer).setUint32(0, metadataBytes.length, true);
 
-      // Write to file
-      const fileHandle = await (dirHandle as FileSystemDirectoryHandle).getFileHandle(`${trackId}.melo`, { create: true });
-      // @ts-ignore
-      const writable = await fileHandle.createWritable();
-      
-      await writable.write(magicBytes);
-      await writable.write(lengthBuffer);
-      await writable.write(metadataBytes);
-      await writable.write(encryptedBlob);
-      
-      await writable.close();
+      // 1. If directory handle is available, write .melo file to user folder
+      if (dirHandle) {
+        try {
+          const fileHandle = await (dirHandle as FileSystemDirectoryHandle).getFileHandle(`${trackId}.melo`, { create: true });
+          // @ts-ignore
+          const writable = await fileHandle.createWritable();
+          await writable.write(magicBytes);
+          await writable.write(lengthBuffer);
+          await writable.write(metadataBytes);
+          await writable.write(encryptedBlob);
+          await writable.close();
+        } catch (fileErr) {
+          console.warn('Could not write to local folder directory handle, saving to offline storage', fileErr);
+        }
+      }
 
+      // 2. If running under Tauri, save to native offline folder as well
+      if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const fullArrayBuffer = await new Blob([magicBytes, lengthBuffer, metadataBytes, encryptedBlob]).arrayBuffer();
+          await invoke('save_offline_melo', {
+            filename: `${trackId}.melo`,
+            data: Array.from(new Uint8Array(fullArrayBuffer)),
+          });
+        } catch (tauriErr) {
+          console.warn('Could not save to Tauri offline storage', tauriErr);
+        }
+      }
+
+      // 3. Always save encrypted blob & metadata into local IndexedDB
+      await blobStore.setItem(trackId, encryptedBlob);
       await metadataStore.setItem(trackId, metadata);
+
       setDownloadedTracks((prev) => ({ ...prev, [trackId]: metadata }));
       toast.success(`${track.title} downloaded`, { id: toastId });
     } catch (error: any) {
@@ -292,6 +299,7 @@ export const useOfflineSync = () => {
       if (dirHandle) {
         await dirHandle.removeEntry(`${trackId}.melo`).catch(() => {});
       }
+      await blobStore.removeItem(trackId).catch(() => {});
       await metadataStore.removeItem(trackId);
 
       setDownloadedTracks((prev) => {
@@ -321,28 +329,60 @@ export const useOfflineSync = () => {
 
 export const getOfflineAudioBlobUrl = async (trackId: string): Promise<string | null> => {
   try {
+    let encryptedBlob: Blob | null = null;
+
+    // 1. Try directory handle
     const dirHandle = await getDirectoryHandle();
-    if (!dirHandle) return null;
-
-    const fileHandle = await dirHandle.getFileHandle(`${trackId}.melo`);
-    const file = await fileHandle.getFile();
-
-    let encryptedBlob: Blob = file;
-    const magicBytesBlob = file.slice(0, 4);
-    const magicBytesText = await magicBytesBlob.text();
-    
-    if (magicBytesText === 'MELO') {
-      const lengthBlob = file.slice(4, 8);
-      const lengthBuffer = await lengthBlob.arrayBuffer();
-      const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
-      encryptedBlob = file.slice(8 + metadataLength);
+    if (dirHandle) {
+      try {
+        const fileHandle = await dirHandle.getFileHandle(`${trackId}.melo`);
+        const file = await fileHandle.getFile();
+        const magicBytesBlob = file.slice(0, 4);
+        const magicBytesText = await magicBytesBlob.text();
+        if (magicBytesText === 'MELO') {
+          const lengthBlob = file.slice(4, 8);
+          const lengthBuffer = await lengthBlob.arrayBuffer();
+          const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
+          encryptedBlob = file.slice(8 + metadataLength);
+        } else {
+          encryptedBlob = file;
+        }
+      } catch {}
     }
+
+    // 2. Try Tauri offline files
+    if (!encryptedBlob && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      try {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const bytes = await invoke<number[]>('read_offline_melo', { filename: `${trackId}.melo` });
+        if (bytes && bytes.length > 0) {
+          const file = new Blob([new Uint8Array(bytes)]);
+          const magicBytesBlob = file.slice(0, 4);
+          const magicBytesText = await magicBytesBlob.text();
+          if (magicBytesText === 'MELO') {
+            const lengthBlob = file.slice(4, 8);
+            const lengthBuffer = await lengthBlob.arrayBuffer();
+            const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
+            encryptedBlob = file.slice(8 + metadataLength);
+          } else {
+            encryptedBlob = file;
+          }
+        }
+      } catch {}
+    }
+
+    // 3. Try IndexedDB blobStore
+    if (!encryptedBlob) {
+      encryptedBlob = await blobStore.getItem<Blob>(trackId);
+    }
+
+    if (!encryptedBlob) return null;
 
     const key = await generateOrLoadKey();
     const decryptedBlob = await decryptBlob(encryptedBlob, key);
-    
     return URL.createObjectURL(decryptedBlob);
   } catch (e) {
+    console.error('Failed to get offline audio blob URL', e);
     return null;
   }
 };

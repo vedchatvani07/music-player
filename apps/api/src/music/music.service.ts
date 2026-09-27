@@ -10,6 +10,7 @@ import { AudiusService } from '../providers/audius/audius.service';
 import { JamendoService } from '../providers/jamendo/jamendo.service';
 import { YoutubeService } from '../providers/youtube/youtube.service';
 import { LrclibService } from '../providers/lrclib/lrclib.service';
+import { ItunesService } from '../providers/itunes/itunes.service';
 import { HistoryService } from '../history/history.service';
 import { NormalizedTrack } from '../providers/interfaces/normalized-track.interface';
 
@@ -23,6 +24,7 @@ export class MusicService {
     private jamendoService: JamendoService,
     private youtubeService: YoutubeService,
     private lrclibService: LrclibService,
+    private itunesService: ItunesService,
     private historyService: HistoryService,
   ) {}
 
@@ -76,7 +78,16 @@ export class MusicService {
     if (provider === 'audius') return this.audiusService;
     if (provider === 'jamendo') return this.jamendoService;
     if (provider === 'youtube') return this.youtubeService;
+    if (provider === 'itunes') return this.itunesService;
     throw new BadRequestException('Unsupported provider');
+  }
+
+  async searchItunes(query: string, limit = 15) {
+    return this.itunesService.searchTracks(query, limit);
+  }
+
+  async getItunesArtwork(title: string, artist?: string) {
+    return this.itunesService.getHighResArtwork(title, artist);
   }
 
   async getTrack(provider: string, id: string): Promise<NormalizedTrack> {

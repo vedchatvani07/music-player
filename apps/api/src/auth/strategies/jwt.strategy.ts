@@ -18,6 +18,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   async validate(payload: any) {
+    if (payload.sub === 'guest' || payload.isGuest) {
+      return {
+        _id: 'guest',
+        name: payload.name || 'Melo Listener',
+        email: payload.email || 'guest@melo.local',
+        hasCompletedOnboarding: true,
+      };
+    }
     const user = await this.usersService.findById(payload.sub);
     if (!user) {
       throw new UnauthorizedException();

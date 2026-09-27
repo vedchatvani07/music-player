@@ -116,7 +116,7 @@ export function AudioVisualizerModal() {
                   {isActive && (
                     <motion.div
                       layoutId="visualizerModePill"
-                      className="absolute inset-0 rounded-full bg-primary/30 border border-primary/50 shadow-[0_0_15px_rgba(168,85,247,0.35)]"
+                      className="absolute inset-0 rounded-full bg-primary/30 border border-primary/50 shadow-[0_0_15px_rgba(245,158,11,0.30)]"
                       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
                     />
                   )}
@@ -248,7 +248,7 @@ export function AudioVisualizerModal() {
               }}
             >
               <div
-                className="absolute top-0 left-0 h-full bg-primary group-hover:bg-purple-300 rounded-full transition-colors"
+                className="absolute top-0 left-0 h-full bg-primary group-hover:bg-amber-300 rounded-full transition-colors"
                 style={{ width: `${progressPercent}%` }}
               />
             </div>

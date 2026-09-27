@@ -129,7 +129,7 @@ export function CarouselShelf({
           type="button"
           onClick={() => scroll('left')}
           aria-label={`Scroll ${title} left`}
-          className={`absolute left-2 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full bg-black/75 hover:bg-purple-600/90 text-white border border-white/20 shadow-[0_8px_30px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 cursor-pointer ${
+          className={`absolute left-2 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full bg-zinc-900/90 hover:bg-primary hover:text-zinc-950 text-white border border-white/20 shadow-[0_8px_30px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 cursor-pointer ${
             canScrollLeft
               ? 'opacity-0 group-hover/rail:opacity-100 pointer-events-auto'
               : 'opacity-0 pointer-events-none'
@@ -154,15 +154,15 @@ export function CarouselShelf({
             <div className="w-[180px] sm:w-[210px] flex-shrink-0 snap-start">
               <div
                 onClick={handleEndCardClick}
-                className="group/endcard aspect-square w-full rounded-2xl bg-white/[0.03] hover:bg-purple-950/25 border border-white/10 hover:border-purple-400/40 shadow-lg hover:shadow-[0_8px_30px_rgba(139,92,246,0.2)] flex flex-col items-center justify-center text-center p-4 cursor-pointer transition-all duration-300 select-none"
+                className="group/endcard aspect-square w-full rounded-2xl bg-white/[0.03] hover:bg-zinc-800/80 border border-white/10 hover:border-primary/40 shadow-lg hover:shadow-[0_8px_30px_rgba(245,158,11,0.15)] flex flex-col items-center justify-center text-center p-4 cursor-pointer transition-all duration-300 select-none"
               >
-                <div className="w-12 h-12 rounded-full bg-white/[0.04] group-hover/endcard:bg-purple-500/20 border border-white/15 group-hover/endcard:border-purple-400/50 flex items-center justify-center mb-3 shadow-md transition-all duration-300">
-                  <ArrowRight className="w-5 h-5 text-purple-300 group-hover/endcard:text-white transition-colors duration-300" />
+                <div className="w-12 h-12 rounded-full bg-white/[0.04] group-hover/endcard:bg-primary/20 border border-white/15 group-hover/endcard:border-primary/50 flex items-center justify-center mb-3 shadow-md transition-all duration-300">
+                  <ArrowRight className="w-5 h-5 text-primary group-hover/endcard:translate-x-0.5 transition-transform duration-300" />
                 </div>
-                <span className="text-sm font-bold text-white group-hover/endcard:text-purple-200 transition-colors">
+                <span className="text-sm font-bold text-white group-hover/endcard:text-primary transition-colors">
                   {endCardTitle}
                 </span>
-                <span className="text-[11px] text-purple-300/70 mt-0.5">
+                <span className="text-[11px] text-zinc-400 mt-0.5">
                   {endCardSubtitle}
                 </span>
               </div>
@@ -175,7 +175,7 @@ export function CarouselShelf({
           type="button"
           onClick={() => scroll('right')}
           aria-label={`Scroll ${title} right`}
-          className={`absolute right-2 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full bg-black/75 hover:bg-purple-600/90 text-white border border-white/20 shadow-[0_8px_30px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 cursor-pointer ${
+          className={`absolute right-2 top-1/2 -translate-y-1/2 z-30 w-11 h-11 rounded-full bg-zinc-900/90 hover:bg-primary hover:text-zinc-950 text-white border border-white/20 shadow-[0_8px_30px_rgba(0,0,0,0.8)] backdrop-blur-2xl flex items-center justify-center transition-all duration-300 hover:scale-110 active:scale-95 cursor-pointer ${
             canScrollRight
               ? 'opacity-0 group-hover/rail:opacity-100 pointer-events-auto'
               : 'opacity-0 pointer-events-none'

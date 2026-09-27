@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
+import { CacheModule } from '@nestjs/cache-manager';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
 import { DatabaseModule } from './database/database.module';
@@ -21,6 +22,10 @@ import { RecommendationsModule } from './recommendations/recommendations.module'
     ConfigModule.forRoot({
       isGlobal: true,
       envFilePath: ['../../.env', '.env', '../.env', 'apps/api/.env'],
+    }),
+    CacheModule.register({
+      isGlobal: true,
+      ttl: 3600000, // 1 hour
     }),
     ThrottlerModule.forRoot([
       {

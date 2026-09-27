@@ -53,9 +53,9 @@ export function PlaylistCover({ tracks = [], className = '', size = 'md' }: Play
   // Fallback for empty or art-less playlists
   return (
     <div
-      className={`relative aspect-square rounded-xl overflow-hidden border border-white/10 bg-gradient-to-br from-purple-900/40 via-zinc-900 to-primary/20 flex items-center justify-center shadow-xl select-none ${className}`}
+      className={`relative aspect-square rounded-xl overflow-hidden border border-white/10 bg-zinc-900 flex items-center justify-center shadow-xl select-none ${className}`}
     >
-      <div className="w-12 h-12 rounded-full bg-white/10 flex items-center justify-center backdrop-blur-md">
+      <div className="w-12 h-12 rounded-full bg-white/5 border border-white/10 flex items-center justify-center backdrop-blur-md">
         <Music2 className="w-6 h-6 text-primary" />
       </div>
     </div>

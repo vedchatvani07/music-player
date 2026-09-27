@@ -23,6 +23,10 @@ export class UpdatePlaylistDto {
   @IsOptional()
   description?: string;
 
+  @IsString()
+  @IsOptional()
+  coverImage?: string;
+
   @IsBoolean()
   @IsOptional()
   isPublic?: boolean;

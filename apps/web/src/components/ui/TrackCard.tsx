@@ -2,7 +2,7 @@
 
 import React, { useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { Play, Pause } from 'lucide-react';
+import { Play, Pause, Disc3 } from 'lucide-react';
 import { usePlayerStore, Track, QueueSource } from '@/store/usePlayerStore';
 import { TrackMenu } from './TrackMenu';
 import { EqualizerBars } from './EqualizerBars';
@@ -14,9 +14,17 @@ interface TrackCardProps {
   trackIndex?: number;
   queueSource?: QueueSource;
   onRemoveFromPlaylist?: () => void;
+  className?: string;
 }
 
-export function TrackCard({ track, contextQueue, trackIndex, queueSource, onRemoveFromPlaylist }: TrackCardProps) {
+export function TrackCard({
+  track,
+  contextQueue,
+  trackIndex,
+  queueSource,
+  onRemoveFromPlaylist,
+  className = '',
+}: TrackCardProps) {
   const { currentTrack, isPlaying, setCurrentTrack, setQueue } = usePlayerStore();
   const id = track.providerTrackId || track.id || '';
   const currentId = currentTrack?.providerTrackId || currentTrack?.id || '';
@@ -35,120 +43,189 @@ export function TrackCard({ track, contextQueue, trackIndex, queueSource, onRemo
     }
   };
 
-  const hoverTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-
-  const handleMouseEnter = () => {
-    hoverTimeoutRef.current = setTimeout(() => {
-      warmupStandbyTrack(track);
-    }, 150); // Fast 150ms micro-window
-  };
-
-  const handleMouseLeave = () => {
-    if (hoverTimeoutRef.current) {
-      clearTimeout(hoverTimeoutRef.current);
-      hoverTimeoutRef.current = null;
-    }
-  };
-
-  useEffect(() => {
-    return () => {
-      if (hoverTimeoutRef.current) clearTimeout(hoverTimeoutRef.current);
-    };
-  }, []);
-
   const handlePointerDown = () => {
-    warmupStandbyTrack(track);
+    warmupStandbyTrack(track, { isSoleStandby: true });
   };
+
+  const coverUrl = track.albumArt || (track as any).thumbnail || '';
 
   return (
     <div
       onClick={handlePlay}
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={handleMouseLeave}
       onPointerDown={handlePointerDown}
       onTouchStart={handlePointerDown}
-      className={`group relative aspect-square w-full liquid-glass-card rounded-2xl overflow-hidden cursor-pointer transition-all duration-300 hover:-translate-y-1 transform-gpu will-change-transform [content-visibility:auto] [contain-intrinsic-size:210px_210px] ${
-        isCurrentTrack
-          ? 'border-purple-500/70 ring-1 ring-purple-500/50 shadow-[0_10px_30px_rgba(139,92,246,0.35)]'
-          : 'border-white/12 hover:border-purple-400/40 hover:shadow-2xl'
-      }`}
+      role="button"
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          handlePlay(e as any);
+        }
+      }}
+      className={`group/album relative flex flex-col w-full cursor-pointer select-none transition-transform duration-200 hover:z-30 ${className}`}
     >
-      {/* ── Status Badges Overlay (Top-Left) ─────────────────────────── */}
-      <div className="absolute top-2.5 left-2.5 z-30 flex items-center gap-1.5 pointer-events-none">
-        {/* Equalizer Playing Indicator Badge */}
-        {isCurrentTrack && (
-          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full liquid-glass-pill text-purple-200 border border-purple-500/50 text-[10px] font-semibold shadow-lg">
-            <EqualizerBars isPlaying={isPlaying} size="xs" />
-            <span className="tracking-wide uppercase text-[9px] font-bold text-purple-300">
-              {isPlaying ? 'Playing' : 'Paused'}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* ── 3-Dot Context Menu (Top-Right) ───────────────────────────── */}
-      <div className="absolute top-2.5 right-2.5 z-30">
-        <TrackMenu track={track} onRemoveFromPlaylist={onRemoveFromPlaylist} />
-      </div>
-
-      {/* ── Artwork Layer (Clear by Default, Glass Blur on Hover) ── */}
-      <div className="absolute inset-0 overflow-hidden bg-purple-950/40">
-        {track.albumArt ? (
-          <img
-            src={track.albumArt}
-            alt={track.title}
-            className="w-full h-full object-cover scale-100 group-hover:blur-[8px] group-hover:scale-105 group-hover:saturate-[130%] transition-all duration-500 ease-out transform-gpu will-change-transform"
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-violet-950/50 to-purple-950/70">
-            <span className="text-purple-300/60 text-xs font-medium">No Artwork</span>
-          </div>
-        )}
-
-        {/* Ambient Inner Glass Rim */}
-        <div className="absolute inset-0 ring-1 ring-inset ring-white/15 pointer-events-none z-10" />
-
-        {/* Floating Play / Pause Circular Button at Center on Hover */}
-        <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
-          <button
-            onClick={handlePlay}
-            className="w-12 h-12 rounded-full bg-gradient-to-tr from-purple-400 via-white to-purple-200 text-black shadow-[0_0_25px_rgba(168,85,247,0.85)] hover:scale-110 active:scale-95 flex items-center justify-center transition-all duration-300 pointer-events-auto opacity-0 scale-90 group-hover:opacity-100 group-hover:scale-100 cursor-pointer"
-            title={isCurrentTrack && isPlaying ? 'Pause' : 'Play'}
+      {/* ── 1. The Vinyl Gatefold Stage (LP Jacket + Pull-Out Grooved Vinyl Disc) ── */}
+      <div className="relative w-full aspect-square flex items-center justify-start overflow-visible">
+        {/* ── 1A. Physical Grooved Vinyl Disc (Slides out on hover / when playing) ── */}
+        <div
+          className={`absolute top-[4%] bottom-[4%] right-0 w-[92%] aspect-square rounded-full transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] transform-gpu will-change-transform z-10 pointer-events-none ${
+            isCurrentTrack && isPlaying
+              ? 'translate-x-[36%] scale-100 opacity-100 shadow-[0_14px_45px_rgba(0,0,0,0.85),0_0_25px_rgba(245,158,11,0.35)]'
+              : 'translate-x-[5%] scale-[0.96] opacity-80 group-hover/album:translate-x-[36%] group-hover/album:scale-100 group-hover/album:opacity-100 group-hover/album:shadow-[0_14px_40px_rgba(0,0,0,0.85)]'
+          }`}
+          style={{
+            background:
+              'radial-gradient(circle at 50% 50%, #1c1917 0%, #0c0a09 100%)',
+            border: '1px solid rgba(255, 255, 255, 0.18)',
+          }}
+        >
+          {/* Concentric Sound Micro-Grooves Layer with GPU Accelerated Continuous Spin */}
+          <div
+            className={`w-full h-full rounded-full relative flex items-center justify-center transform-gpu will-change-transform ${
+              isCurrentTrack && isPlaying
+                ? 'animate-spin-vinyl'
+                : 'group-hover/album:animate-spin-vinyl'
+            }`}
+            style={{
+              contain: 'paint',
+              background:
+                'repeating-radial-gradient(circle at 50% 50%, rgba(255,255,255,0.065) 0px, rgba(255,255,255,0.065) 1px, transparent 1px, transparent 4px), linear-gradient(135deg, rgba(255,255,255,0.18) 0%, transparent 40%, rgba(255,255,255,0.12) 60%, transparent 100%)',
+            }}
           >
-            {isCurrentTrack && isPlaying ? (
-              <Pause className="w-5 h-5 fill-current" />
+            {/* Center Vinyl Paper Label (Mini Album Art) */}
+            <div className="w-[38%] h-[38%] rounded-full overflow-hidden border-2 border-white/40 shadow-inner relative flex items-center justify-center bg-zinc-900">
+              {coverUrl ? (
+                <img
+                  src={coverUrl}
+                  alt={track.title}
+                  className="w-full h-full object-cover scale-110 select-none pointer-events-none"
+                />
+              ) : (
+                <Disc3 className="w-6 h-6 text-zinc-400" />
+              )}
+
+              {/* Center Spindle Hole */}
+              <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-black/95 border border-white/50 shadow-inner flex items-center justify-center z-10">
+                {isCurrentTrack && isPlaying ? (
+                  <div className="w-1.5 h-1.5 rounded-full bg-primary animate-ping" />
+                ) : (
+                  <div className="w-1 h-1 rounded-full bg-amber-400/80" />
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ── 1B. Cardboard Gatefold LP Sleeve (Front Layer) ── */}
+        <div
+          className={`relative z-20 w-[88%] aspect-square rounded-xl overflow-hidden transition-all duration-300 transform-gpu will-change-transform group-hover/album:-translate-y-1 shadow-xl group-hover:shadow-2xl ${
+            isCurrentTrack
+              ? 'border-2 border-primary/70 shadow-[0_12px_35px_rgba(0,0,0,0.8),0_0_20px_rgba(245,158,11,0.25)]'
+              : 'border border-white/12 group-hover/album:border-primary/50'
+          }`}
+          style={{
+            borderLeft: '4px solid rgba(245, 158, 11, 0.45)',
+          }}
+        >
+          {/* High-Resolution Album Artwork */}
+          <div className="absolute inset-0 bg-zinc-950">
+            {coverUrl ? (
+              <img
+                src={coverUrl}
+                alt={track.title}
+                className="w-full h-full object-cover scale-100 group-hover/album:scale-105 transition-transform duration-500 ease-out transform-gpu will-change-transform"
+              />
             ) : (
-              <Play className="w-5 h-5 translate-x-0.5 fill-current" />
+              <div className="w-full h-full flex items-center justify-center bg-zinc-900">
+                <Disc3 className="w-12 h-12 text-zinc-600" />
+              </div>
             )}
-          </button>
+          </div>
+
+          {/* Cardboard Crease & Diagonal Gloss Reflection Overlay */}
+          <div
+            className="absolute inset-0 pointer-events-none z-10"
+            style={{
+              background:
+                'linear-gradient(135deg, rgba(255,255,255,0.14) 0%, transparent 45%, rgba(0,0,0,0.2) 100%), linear-gradient(to right, rgba(0,0,0,0.3) 0px, transparent 10px)',
+            }}
+          />
+
+          {/* Right Die-Cut Thumb Notch */}
+          <div className="absolute right-0 top-1/2 -translate-y-1/2 w-2 h-7 rounded-l-full bg-black/75 border-l border-y border-white/20 z-20 pointer-events-none shadow-inner" />
+
+          {/* Status Badges Overlay (Top-Left) */}
+          {isCurrentTrack && (
+            <div className="absolute top-2 left-2 z-30 flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-black/80 border border-primary/50 text-amber-200 text-[10px] font-bold backdrop-blur-md shadow-md pointer-events-none">
+              <EqualizerBars isPlaying={isPlaying} size="xs" />
+              <span className="tracking-wider uppercase text-[9px] text-primary">
+                {isPlaying ? 'Playing' : 'Paused'}
+              </span>
+            </div>
+          )}
+
+          {/* 3-Dot Track Context Menu (Top-Right) */}
+          <div
+            className="absolute top-2 right-2 z-30 opacity-80 hover:opacity-100 transition-opacity"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TrackMenu track={track} onRemoveFromPlaylist={onRemoveFromPlaylist} />
+          </div>
+
+          {/* Tactile Floating Play / Pause Button (Bottom-Right of Sleeve) */}
+          <div className="absolute bottom-2.5 right-2.5 z-30 pointer-events-none">
+            <button
+              type="button"
+              aria-label={isCurrentTrack && isPlaying ? 'Pause' : 'Play'}
+              onClick={handlePlay}
+              onPointerDown={(e) => e.stopPropagation()}
+              className={`w-10 h-10 rounded-full bg-primary hover:bg-amber-300 text-zinc-950 flex items-center justify-center shadow-xl transition-all duration-300 pointer-events-auto cursor-pointer ${
+                isCurrentTrack
+                  ? 'opacity-100 scale-100 shadow-[0_0_20px_rgba(245,158,11,0.5)]'
+                  : 'opacity-0 scale-75 group-hover/album:opacity-100 group-hover/album:scale-100 shadow-md hover:scale-110 active:scale-95'
+              }`}
+            >
+              {isCurrentTrack && isPlaying ? (
+                <Pause className="w-4 h-4 fill-current text-zinc-950" />
+              ) : (
+                <Play className="w-4 h-4 fill-current ml-0.5 text-zinc-950" />
+              )}
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* ── Integrated Liquid Glass Typography Plate (Directly on Artwork) ── */}
-      <div className="absolute bottom-0 inset-x-0 p-3 z-20 liquid-glass-card-overlay rounded-b-2xl select-none">
+      {/* ── 2. Editorial Typography & Collector Catalog Metadata ── */}
+      <div className="mt-2.5 px-0.5 flex flex-col min-w-0">
         <h3
-          className={`font-bold truncate text-xs sm:text-sm drop-shadow-[0_1.5px_3px_rgba(0,0,0,0.9)] transition-colors ${
+          className={`font-bold truncate text-xs sm:text-sm transition-colors drop-shadow-sm ${
             isCurrentTrack
-              ? 'text-purple-300 drop-shadow-[0_0_10px_rgba(168,85,247,0.7)]'
-              : 'text-white group-hover:text-purple-200'
+              ? 'text-primary drop-shadow-[0_0_10px_rgba(245,158,11,0.4)]'
+              : 'text-white group-hover/album:text-amber-200'
           }`}
           title={track.title}
         >
           {track.title}
         </h3>
-        <p className="text-[11px] sm:text-xs text-purple-200/80 truncate mt-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]" title={track.artist}>
-          {track.artist ? (
-            <Link
-              href={`/artist/${encodeURIComponent((track as any).artistId || track.artist)}`}
-              onClick={(e) => e.stopPropagation()}
-              className="hover:text-white hover:underline transition-colors"
-            >
-              {track.artist}
-            </Link>
-          ) : (
-            'Unknown Artist'
-          )}
-        </p>
+
+        <div className="flex items-center gap-1.5 mt-0.5 text-[11px] sm:text-xs text-zinc-400">
+          <span className="px-1.5 py-0.2 rounded bg-white/5 border border-white/10 text-[9px] font-mono font-bold uppercase text-zinc-300 tracking-wider">
+            TRACK
+          </span>
+          <p className="truncate hover:text-zinc-200 transition-colors" title={track.artist}>
+            {track.artist ? (
+              <Link
+                href={`/artist/${encodeURIComponent((track as any).artistId || track.artist)}`}
+                onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                className="hover:text-white hover:underline transition-colors"
+              >
+                {track.artist}
+              </Link>
+            ) : (
+              'Unknown Artist'
+            )}
+          </p>
+        </div>
       </div>
     </div>
   );

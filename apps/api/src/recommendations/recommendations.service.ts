@@ -1,4 +1,6 @@
-import { Injectable, Logger, ForbiddenException } from '@nestjs/common';
+import { Injectable, Logger, ForbiddenException, Inject } from '@nestjs/common';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import type { Cache } from 'cache-manager';
 import { getClient } from '../scraper/youtubeScraper';
 import { UsersService } from '../users/users.service';
 import { HistoryService } from '../history/history.service';
@@ -36,6 +38,7 @@ export class RecommendationsService {
   constructor(
     private readonly usersService: UsersService,
     private readonly historyService: HistoryService,
+    @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
   ) {}
 
   /**
@@ -250,6 +253,12 @@ export class RecommendationsService {
    * Generates 3 personalized algorithmic shelves based on user's onboarding preferences
    */
   async getHomeShelves(userId: string): Promise<RecommendationShelf[]> {
+    const cacheKey = `home_shelves_${userId}`;
+    const cachedShelves = await this.cacheManager.get<RecommendationShelf[]>(cacheKey);
+    if (cachedShelves) {
+      return cachedShelves;
+    }
+
     const user = await this.usersService.findById(userId);
     if (!user) {
       throw new ForbiddenException('User not found');
@@ -629,6 +638,8 @@ export class RecommendationsService {
     if (recentShelf && recentShelf.items.length > 0) shelves.push(recentShelf);
     if (shelf2.items.length > 0) shelves.push(shelf2);
     if (shelf3.items.length > 0) shelves.push(shelf3);
+
+    await this.cacheManager.set(cacheKey, shelves, 3600000); // 1 hour ttl
 
     return shelves;
   }

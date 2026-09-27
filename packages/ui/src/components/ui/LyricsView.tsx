@@ -131,7 +131,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                       }}
                       className={`relative transition-all duration-150 inline-block cursor-pointer ${
                         isWordActive
-                          ? 'text-white font-extrabold drop-shadow-[0_0_16px_rgba(168,85,247,0.9)] scale-105'
+                          ? 'text-white font-extrabold drop-shadow-[0_0_16px_rgba(245,158,11,0.85)] scale-105'
                           : isWordPassed
                           ? 'text-white'
                           : isLineActive
@@ -146,7 +146,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               </span>
             ) : (
               /* Fallback to line-synced highlighting */
-              <span className={isLineActive ? 'text-white drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]' : 'text-zinc-500'}>
+              <span className={isLineActive ? 'text-white drop-shadow-[0_0_12px_rgba(245,158,11,0.7)]' : 'text-zinc-500'}>
                 {line.text}
               </span>
             )}

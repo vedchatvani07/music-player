@@ -26,7 +26,7 @@ export default function RootLayout({
             position="top-center"
             duration={2400}
             toastOptions={{
-              className: '!bg-[#140c26]/80 !border !border-white/20 !text-white !shadow-[0_16px_36px_rgba(0,0,0,0.6)] !backdrop-blur-2xl !rounded-full !px-4 !py-2 !text-xs !font-medium tracking-tight',
+              className: '!bg-black/95 !border !border-white/15 !text-white !shadow-[0_20px_50px_rgba(0,0,0,0.9),inset_0_1px_1px_rgba(255,255,255,0.22)] !backdrop-blur-3xl !rounded-full !px-5 !py-2.5 !text-xs !font-semibold tracking-tight',
             }}
           />
         </Providers>

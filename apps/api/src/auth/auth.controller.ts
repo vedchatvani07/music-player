@@ -41,6 +41,18 @@ export class AuthController {
     return { success: true, data };
   }
 
+  @Post('guest')
+  async guestLogin() {
+    const data = await this.authService.guestLogin();
+    return { success: true, data };
+  }
+
+  @Get('guest')
+  async getGuestToken() {
+    const data = await this.authService.guestLogin();
+    return { success: true, data };
+  }
+
   @Post('forgot-password')
   async forgotPassword(@Body() dto: ForgotPasswordDto) {
     const data = await this.authService.forgotPassword(dto);

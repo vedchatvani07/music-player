@@ -34,6 +34,8 @@ let crossfadeTimeout: NodeJS.Timeout | null = null;
 let lastTransitionTimestamp = 0;
 let isFetchingStream = false;
 let listenersAttached = false;
+let consecutiveErrorSkips = 0;
+let lastErrorSkipTime = 0;
 
 // ── Shared Audio Progress Store (Singleton across all hook consumers) ─────
 interface AudioState {
@@ -87,13 +89,42 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
   return targetUrl || null;
 }
 
+function getBaseApiUrl(): string {
+  if (typeof window !== 'undefined') {
+    const win = window as any;
+    if (win.__API_URL__) return win.__API_URL__;
+  }
+  return process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+}
+
+function normalizeAudioUrl(url: string, trackId?: string): string {
+  if (!url) return '';
+  const apiUrl = getBaseApiUrl();
+
+  // Direct googlevideo.com URLs fail CORS when attached to Web Audio API crossOrigin='anonymous'.
+  // Rewrite directly to our high-performance backend CORS-enabled streaming proxy.
+  if (url.includes('googlevideo.com') && trackId) {
+    return `${apiUrl}/music/proxy/youtube/${encodeURIComponent(trackId)}`;
+  }
+
+  // Prepend API URL if relative
+  if (url.startsWith('/api/')) {
+    return `${apiUrl}${url.substring(4)}`;
+  }
+  if (url.startsWith('/music/')) {
+    return `${apiUrl}${url}`;
+  }
+
+  return url;
+}
+
 function getTrackStreamUrl(track: Track): string {
-  const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001';
+  const apiUrl = getBaseApiUrl();
   const id = getTrackId(track);
   if (track.provider === 'youtube' || !track.provider) {
-    return `${apiUrl}/music/proxy/youtube/${id}`;
+    return `${apiUrl}/music/proxy/youtube/${encodeURIComponent(id)}`;
   }
-  return track.audioUrl || '';
+  return normalizeAudioUrl(track.audioUrl || '', id);
 }
 
 function initAudioContext() {
@@ -246,7 +277,7 @@ function ensureAudioNodes() {
 }
 
 /** Preloads backend first-chunk buffer and browser standby HTML5 Audio node on hover or next-in-queue */
-export function warmupStandbyTrack(track: Track) {
+export function warmupStandbyTrack(track: Track, options?: { isSoleStandby?: boolean }) {
   if (typeof window === 'undefined' || !track) return;
   const id = getTrackId(track);
   if (!id) return;
@@ -513,18 +544,55 @@ function ensureGlobalListeners() {
     };
 
     const onError = () => {
-      if (isThisActive()) {
-        useAudioStateStore.setState({ isLoading: false });
+      if (!isThisActive()) return;
+      useAudioStateStore.setState({ isLoading: false });
 
-        // Auto-recover on audio stream error by advancing to next track silently
-        const { queue, currentIndex, isAutoplayEnabled, nextTrack } = usePlayerStore.getState();
-        if (isAutoplayEnabled || currentIndex < queue.length - 1) {
-          setTimeout(() => {
-            nextTrack();
-          }, 1000);
-        } else {
-          usePlayerStore.getState().setIsPlaying(false);
-        }
+      const mediaErr = el.error;
+      console.warn('[AudioPlayer] Audio playback error on node', tag, {
+        code: mediaErr?.code,
+        message: mediaErr?.message,
+        src: el.src,
+      });
+
+      const { currentTrack, queue, currentIndex, isAutoplayEnabled, nextTrack, setIsPlaying } = usePlayerStore.getState();
+      const trackId = currentTrack ? getTrackId(currentTrack) : '';
+      const apiUrl = getBaseApiUrl();
+      const directProxyUrl = trackId ? `${apiUrl}/music/proxy/youtube/${encodeURIComponent(trackId)}` : '';
+
+      // Fallback 1: If current src failed and was not yet the primary backend proxy, retry immediately with proxy
+      if (directProxyUrl && el.src !== directProxyUrl && (!currentTrack?.provider || currentTrack.provider === 'youtube')) {
+        console.log('[AudioPlayer] Attempting fallback to backend streaming proxy:', directProxyUrl);
+        el.src = directProxyUrl;
+        el.load();
+        el.play().catch((playErr) => {
+          console.warn('[AudioPlayer] Proxy retry play blocked or failed:', playErr.message);
+        });
+        return;
+      }
+
+      // Fallback 2: Cascade skip protection (halt if 3 or more errors occur within 3 seconds)
+      const now = Date.now();
+      if (now - lastErrorSkipTime < 3000) {
+        consecutiveErrorSkips++;
+      } else {
+        consecutiveErrorSkips = 1;
+      }
+      lastErrorSkipTime = now;
+
+      if (consecutiveErrorSkips >= 3) {
+        console.error('[AudioPlayer] Cascade skip protection triggered. Stopping playback.');
+        setIsPlaying(false);
+        consecutiveErrorSkips = 0;
+        return;
+      }
+
+      // Auto-advance to next track if queue has items or autoplay is enabled
+      if (isAutoplayEnabled || currentIndex < queue.length - 1) {
+        setTimeout(() => {
+          nextTrack();
+        }, 1200);
+      } else {
+        setIsPlaying(false);
       }
     };
 

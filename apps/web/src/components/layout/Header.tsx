@@ -26,11 +26,11 @@ export function Header() {
     router.push('/login');
   };
 
-  const initial = user?.name
-    ? user.name.charAt(0).toUpperCase()
-    : user?.username
-    ? user.username.charAt(0).toUpperCase()
-    : 'U';
+  const rawName = user?.username || user?.name || 'Account';
+  const displayHandle = user?.username 
+    ? (user.username.startsWith('@') ? user.username : `@${user.username}`)
+    : (user?.name || 'Account');
+  const initial = rawName.replace(/^@/, '').charAt(0).toUpperCase() || 'U';
 
   return (
     <header
@@ -51,7 +51,7 @@ export function Header() {
             {initial}
           </div>
           <span className="hidden sm:inline font-medium max-w-[120px] truncate">
-            {user?.name || user?.username || 'Account'}
+            {displayHandle}
           </span>
         </button>
 
@@ -65,7 +65,7 @@ export function Header() {
           >
             <div className="px-4 py-2.5 border-b border-white/5">
               <p className="text-xs font-bold text-white truncate">
-                {user?.name || user?.username || 'MELØ Listener'}
+                {displayHandle}
               </p>
               <p className="text-[11px] text-zinc-400 truncate mt-0.5">
                 {user?.email || ''}

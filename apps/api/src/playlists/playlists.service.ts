@@ -75,16 +75,17 @@ export class PlaylistsService {
     if (playlist.userId.toString() !== userId.toString())
       throw new UnauthorizedException();
 
+    const updateObj: any = {
+      $push: {
+        tracks: { ...track, addedAt: new Date() },
+      },
+    };
+    if (!playlist.coverImage && track.albumArt) {
+      updateObj.$set = { coverImage: track.albumArt };
+    }
+
     return this.playlistModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $push: {
-            tracks: { ...track, addedAt: new Date() },
-          },
-        },
-        { new: true },
-      )
+      .findByIdAndUpdate(id, updateObj, { new: true })
       .exec() as any;
   }
 
@@ -98,17 +99,19 @@ export class PlaylistsService {
       throw new UnauthorizedException();
 
     const tracksWithDate = tracks.map((t) => ({ ...t, addedAt: new Date() }));
+    const firstArt = tracks.find((t) => t.albumArt)?.albumArt;
+
+    const updateObj: any = {
+      $push: {
+        tracks: { $each: tracksWithDate },
+      },
+    };
+    if (!playlist.coverImage && firstArt) {
+      updateObj.$set = { coverImage: firstArt };
+    }
 
     return this.playlistModel
-      .findByIdAndUpdate(
-        id,
-        {
-          $push: {
-            tracks: { $each: tracksWithDate },
-          },
-        },
-        { new: true },
-      )
+      .findByIdAndUpdate(id, updateObj, { new: true })
       .exec() as any;
   }
 

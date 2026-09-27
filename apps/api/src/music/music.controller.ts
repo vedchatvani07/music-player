@@ -9,7 +9,9 @@ import {
   UseGuards,
   Request as Req,
   Res,
+  UseInterceptors,
 } from '@nestjs/common';
+import { CacheInterceptor, CacheTTL } from '@nestjs/cache-manager';
 import { MusicService } from './music.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { Response, Request } from 'express';
@@ -28,6 +30,8 @@ export class MusicController {
   // ── Endpoints ───────────────────────────────────────────────────────────────
 
   @Get('search')
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(3600000)
   async search(@Query('q') query: string, @Query('type') type?: string) {
     if (!query)
       throw new BadRequestException('Query parameter "q" is required');
@@ -38,6 +42,20 @@ export class MusicController {
         query,
         type as any,
       );
+
+      // Speculative instant prefetch for top search result on server!
+      try {
+        const anyData = data as any;
+        const topSongId =
+          anyData?.topResult?.type === 'song' && anyData?.topResult?.providerTrackId
+            ? anyData?.topResult?.providerTrackId
+            : anyData?.songs?.[0]?.providerTrackId;
+
+        if (topSongId) {
+          this.ytDlp.prefetch(topSongId);
+        }
+      } catch {}
+
       return { success: true, data };
     }
 
@@ -51,7 +69,32 @@ export class MusicController {
     return { success: true, data };
   }
 
+  @Get('itunes/search')
+  async searchItunes(
+    @Query('q') query: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!query) throw new BadRequestException('Query parameter "q" is required');
+    const data = await this.musicService.searchItunes(
+      query,
+      limit ? parseInt(limit, 10) : 15,
+    );
+    return { success: true, data };
+  }
+
+  @Get('itunes/artwork')
+  async getItunesArtwork(
+    @Query('title') title: string,
+    @Query('artist') artist?: string,
+  ) {
+    if (!title) throw new BadRequestException('Query parameter "title" is required');
+    const artworkUrl = await this.musicService.getItunesArtwork(title, artist);
+    return { success: true, data: { artworkUrl } };
+  }
+
   @Get('artist/:id')
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(3600000)
   async getArtist(@Param('id') id: string) {
     if (!id) throw new BadRequestException('Artist ID is required');
     const data = (await this.musicService.getArtist(id)) as any;
@@ -65,6 +108,8 @@ export class MusicController {
   }
 
   @Get('album/:id')
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(3600000)
   async getAlbum(@Param('id') id: string) {
     if (!id) throw new BadRequestException('Album ID is required');
     const data = (await this.musicService.getAlbum(id)) as any;
@@ -181,6 +226,25 @@ export class MusicController {
       success: true,
       ready: !!cached?.url,
       hasFirstChunk: !!cached?.firstChunk,
+    };
+  }
+
+  @Get('resolve/:id')
+  async resolveTrackStream(@Param('id') id: string) {
+    if (!id) throw new BadRequestException('Missing Track ID');
+    const cached = await this.ytDlp.resolve(id, 'HIGH');
+    if (!cached?.url) {
+      return { success: false, message: 'Stream resolution failed' };
+    }
+    return {
+      success: true,
+      data: {
+        streamUrl: cached.url,
+        format: 'opus/webm',
+        expiresAt: cached.expiresAt,
+        hasFirstChunk: !!cached.firstChunk,
+        totalLength: cached.totalLength,
+      },
     };
   }
 
@@ -319,6 +383,8 @@ export class MusicController {
   }
 
   @Get('lyrics')
+  @UseInterceptors(CacheInterceptor)
+  @CacheTTL(3600000)
   async getLyrics(
     @Query('track') track: string,
     @Query('artist') artist: string,

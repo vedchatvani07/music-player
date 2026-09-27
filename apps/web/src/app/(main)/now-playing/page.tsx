@@ -260,7 +260,7 @@ export default function NowPlayingPage() {
       initial={{ y: '100%', opacity: 0 }}
       animate={isExiting ? { y: '100%', opacity: 0, scale: 0.96 } : { y: 0, opacity: 1, scale: 1 }}
       transition={{ type: 'spring', stiffness: 320, damping: 28, mass: 0.75 }}
-      className="relative isolate min-h-[calc(100vh-5rem)] h-[calc(100vh-5rem)] flex flex-col lg:flex-row gap-6 lg:gap-8 p-4 md:p-6 lg:p-8 overflow-hidden select-none"
+      className="relative isolate min-h-[calc(100vh-5rem)] h-auto lg:h-[calc(100vh-5rem)] max-h-none lg:max-h-[calc(100vh-5rem)] flex flex-col lg:flex-row gap-6 lg:gap-8 p-4 md:p-6 lg:p-8 overflow-y-auto lg:overflow-hidden select-none"
     >
       {/* ── Dynamic Cover Art Color Transition Background (From MiniPlayer) ── */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden -z-10 select-none">
@@ -292,7 +292,7 @@ export default function NowPlayingPage() {
       </div>
 
       {/* ── Left Half: Cosmic Pulse Centerpiece & Living Player Controls ── */}
-      <div className="flex-1 flex flex-col justify-between min-w-0 py-2 relative z-10 overflow-y-auto scrollbar-none pr-1">
+      <div className="flex-1 flex flex-col justify-between min-w-0 py-2 relative z-10 min-h-[460px] lg:min-h-0 shrink-0 lg:shrink overflow-visible lg:overflow-y-auto scrollbar-none pr-1">
         {/* 1. Top Status Badge */}
         <motion.div
           initial={{ opacity: 0, y: -20 }}
@@ -648,7 +648,7 @@ export default function NowPlayingPage() {
       <motion.div
         animate={isExiting ? { y: 60, opacity: 0, scale: 0.96 } : { y: 0, opacity: 1, scale: 1 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-        className="w-full lg:w-[460px] xl:w-[520px] flex flex-col h-full liquid-glass-card rounded-3xl border border-white/15 overflow-hidden shadow-2xl relative z-10 transform-gpu will-change-transform"
+        className="w-full lg:w-[440px] xl:w-[500px] flex flex-col min-h-[500px] h-[520px] lg:h-full shrink-0 lg:shrink liquid-glass-card rounded-3xl border border-white/15 overflow-hidden shadow-2xl relative z-10 transform-gpu will-change-transform"
         style={{
           WebkitBackdropFilter: 'blur(28px) saturate(135%)',
           backdropFilter: 'blur(28px) saturate(135%)',

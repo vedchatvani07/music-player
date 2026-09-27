@@ -2,12 +2,13 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreVertical, Play, Shuffle, Download, DownloadCloud, Trash2 } from 'lucide-react';
+import { MoreVertical, Play, Shuffle, Download, DownloadCloud, Trash2, FileDown } from 'lucide-react';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { smartShuffleTracks } from '../../lib/smartShuffle';
 import { useDeletePlaylist } from '../../hooks/queries';
-import { useRouter, usePathname } from 'next/navigation';
+import { exportPlaylistToM3U8, exportPlaylistToJson } from '../../lib/playlistExport';
+import { useRouter, usePathname } from '../../shims/navigation';
 import { toast } from 'sonner';
 
 interface PlaylistMenuProps {
@@ -264,6 +265,34 @@ export const PlaylistMenu: React.FC<PlaylistMenuProps> = ({
                 )}
               </button>
             )}
+
+            <div className="my-1 border-t border-white/10" />
+
+            {/* Export M3U8 */}
+            <button
+              onClick={() => {
+                setIsOpen(false);
+                exportPlaylistToM3U8(playlistName, tracks);
+                toast.success(`Exported ${tracks.length} tracks to .M3U8`);
+              }}
+              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
+            >
+              <FileDown className="w-3.5 h-3.5 text-primary" />
+              <span>Export as M3U8</span>
+            </button>
+
+            {/* Backup JSON */}
+            <button
+              onClick={() => {
+                setIsOpen(false);
+                exportPlaylistToJson({ name: playlistName, tracks });
+                toast.success('Exported playlist backup to .JSON');
+              }}
+              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
+            >
+              <FileDown className="w-3.5 h-3.5 text-cyan-400" />
+              <span>Backup as JSON</span>
+            </button>
 
             {type === 'playlist' && playlistId !== 'downloaded' && (
               <>

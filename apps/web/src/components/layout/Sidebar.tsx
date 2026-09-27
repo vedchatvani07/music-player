@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { Home, Search, Library, ListMusic, Heart, Clock, LogOut, BarChart3 } from 'lucide-react';
+import { Home, Search, Library, Heart, Clock, LogOut, BarChart3 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAuthStore } from '@/store/useAuthStore';
 import { motion } from 'framer-motion';
@@ -17,11 +17,11 @@ export function Sidebar() {
     router.push('/login');
   };
 
-  const initial = user?.name
-    ? user.name.charAt(0).toUpperCase()
-    : user?.username
-    ? user.username.charAt(0).toUpperCase()
-    : 'U';
+  const rawName = user?.username || user?.name || 'User';
+  const displayHandle = user?.username 
+    ? (user.username.startsWith('@') ? user.username : `@${user.username}`)
+    : (user?.name || 'User');
+  const initial = rawName.replace(/^@/, '').charAt(0).toUpperCase() || 'U';
 
   return (
     <aside
@@ -32,11 +32,13 @@ export function Sidebar() {
       }}
     >
       <div className="px-6 mb-8 flex items-center gap-3">
-        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary to-accent shadow-lg shadow-primary/30 flex items-center justify-center">
-          <ListMusic className="w-4 h-4 text-white" />
+        <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 overflow-hidden shadow-lg shadow-amber-500/25">
+          <img src="/logo.png" alt="MELØ" className="w-full h-full object-contain" />
         </div>
-        <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white via-purple-100 to-white/60 tracking-tight">MELØ</h1>
-        <p className="text-[10px] text-zinc-500 uppercase tracking-widest mt-0.5 ml-0.5">Listen differently.</p>
+        <div>
+          <h1 className="text-xl font-bold bg-clip-text text-transparent bg-gradient-to-r from-white via-amber-100 to-white/60 tracking-tight">MELØ</h1>
+          <p className="text-[10px] text-zinc-500 uppercase tracking-widest mt-0.5 ml-0.5">Listen differently.</p>
+        </div>
       </div>
 
       <nav className="flex-1 px-4 space-y-7 overflow-y-auto">
@@ -63,7 +65,7 @@ export function Sidebar() {
             </div>
             <div className="overflow-hidden min-w-0">
               <p className="text-xs font-bold text-white truncate drop-shadow-sm">
-                {user.name || user.username || 'User'}
+                {displayHandle}
               </p>
               <p className="text-[10px] text-white/90 truncate mt-0.5 font-normal">
                 {user.email}

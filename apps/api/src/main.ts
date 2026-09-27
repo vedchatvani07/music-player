@@ -12,6 +12,13 @@ async function bootstrap() {
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
+  app.use((req: any, _res: any, next: any) => {
+    if (req.url && req.url.startsWith('/api/')) {
+      req.url = req.url.substring(4);
+    }
+    next();
+  });
+
   app.enableCors({
     origin: true,
     credentials: true,

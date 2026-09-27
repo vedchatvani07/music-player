@@ -3,7 +3,7 @@ import { useAuthStore } from '../store/useAuthStore';
 
 // Create an Axios instance
 const api = axios.create({
-  baseURL: process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3001',
+  baseURL: (typeof process !== 'undefined' ? process.env.NEXT_PUBLIC_API_URL : (import.meta as any).env?.VITE_API_URL) || 'http://localhost:3001',
 });
 
 // Add a request interceptor to inject the JWT token
@@ -35,13 +35,14 @@ api.interceptors.response.use(
     }
 
     if (error.response && error.response.status === 401) {
-      // If the 401 is on auth endpoints (like invalid credentials on login), do not trigger global session logout
-      const isAuthEndpoint = config?.url?.includes('/auth/login') || config?.url?.includes('/auth/register');
+      const isAuthEndpoint =
+        config?.url?.includes('/auth/login') ||
+        config?.url?.includes('/auth/register') ||
+        config?.url?.includes('/auth/guest');
       if (!isAuthEndpoint) {
-        useAuthStore.getState().logout();
-        if (typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
-          window.location.href = '/login';
-        }
+        // In desktop/SPA environments, NEVER trigger window.location.href = '/login'
+        // as doing so restarts Vite/WebView2, unmounts React, and kills active audio streams.
+        console.warn('[API] 401 received on protected endpoint, keeping app and audio alive');
       }
     }
     return Promise.reject(error);

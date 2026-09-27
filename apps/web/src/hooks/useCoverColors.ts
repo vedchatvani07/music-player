@@ -10,7 +10,8 @@ function colorDistance(r1: number, g1: number, b1: number, r2: number, g2: numbe
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   r /= 255; g /= 255; b /= 255;
   const max = Math.max(r, g, b), min = Math.min(r, g, b);
-  let h = 0, s = 0, l = (max + min) / 2;
+  let h = 0, s = 0;
+  const l = (max + min) / 2;
 
   if (max !== min) {
     const d = max - min;
@@ -54,9 +55,10 @@ function hslToRgb(h: number, s: number, l: number): [number, number, number] {
  * Amplifies any color to a vibrant, glowing neon tone while preserving its true hue.
  */
 function amplifyToNeon(r: number, g: number, b: number): [number, number, number] {
-  let [h, s, l] = rgbToHsl(r, g, b);
+  const [h, initialS, initialL] = rgbToHsl(r, g, b);
   // Guarantee high saturation for glowing, electric visualizer graphics
-  s = Math.max(s, 0.85);
+  let s = Math.max(initialS, 0.85);
+  let l = initialL;
   // Lightness sweet spot: luminous, radiant, and clear on dark backdrops
   if (l < 0.48) l = 0.56;
   if (l > 0.68) l = 0.62;
@@ -116,7 +118,7 @@ function extractColorsFromImageData(imageData: ImageData): [string, string] {
     const pB = Math.floor(primaryBin.b / primaryBin.count);
 
     // Look for a distinct secondary hue from the artwork
-    let accentBin = sortedBins.find(bin => {
+    const accentBin = sortedBins.find((bin) => {
       const bR = Math.floor(bin.r / bin.count);
       const bG = Math.floor(bin.g / bin.count);
       const bB = Math.floor(bin.b / bin.count);

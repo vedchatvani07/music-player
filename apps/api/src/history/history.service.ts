@@ -114,17 +114,31 @@ export class HistoryService {
 
     const totalMinutes = Math.round(totalSeconds / 60);
 
+    const uniqueArtists = Object.keys(artistCounts).length;
+    const topArtistShare = topArtists.length > 0 ? (topArtists[0].minutesStreamed / Math.max(1, totalMinutes)) : 0;
+    const averageTrackLength = totalTracks > 0 ? (totalSeconds / totalTracks) : 0;
+
     let personaTitle = 'Cosmic MELØ Explorer';
-    let personaDesc =
-      'Curator of serene evening soundscapes and midnight reverie.';
-    if (totalPlays > 50) {
-      personaTitle = 'Sonic Virtuoso';
-      personaDesc =
-        'An insatiable music lover whose soundtrack powers every waking moment.';
-    } else if (totalMinutes > 180) {
+    let personaDesc = 'Curator of serene evening soundscapes and midnight reverie.';
+
+    if (totalPlays === 0) {
+      personaTitle = 'The Silent Observer';
+      personaDesc = 'A blank canvas waiting to be painted with sound.';
+    } else if (topArtistShare > 0.4 && totalMinutes > 60) {
+      personaTitle = `${topArtists[0].name} Superfan`;
+      personaDesc = `Your dedication is unmatched. ${topArtists[0].name} practically lives in your headphones.`;
+    } else if (uniqueArtists > 15 && uniqueArtists / Math.max(1, totalTracks) > 0.6) {
+      personaTitle = 'The Sonic Nomad';
+      personaDesc = 'Constantly wandering across musical landscapes, never staying in one place for long.';
+    } else if (averageTrackLength > 300 && totalMinutes > 120) {
       personaTitle = 'Deep Focus Voyager';
-      personaDesc =
-        'Diving deep into extended acoustic journeys and uninterrupted rhythm.';
+      personaDesc = 'You prefer long, immersive acoustic journeys that span the depths of sound.';
+    } else if (totalPlays > 200 && totalMinutes > 1000) {
+      personaTitle = 'The Virtuoso';
+      personaDesc = 'Music is the fuel to your fire. Your headphones are practically a permanent attachment.';
+    } else if (totalPlays > 50) {
+      personaTitle = 'The Groove Architect';
+      personaDesc = 'Building a steady rhythm to soundtrack your daily adventures.';
     } else if (topArtists.length > 0) {
       personaTitle = `${topArtists[0].name} Devotee`;
       personaDesc = `Your repeat button knows no bounds when ${topArtists[0].name} takes the stage.`;

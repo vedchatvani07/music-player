@@ -25,9 +25,9 @@ export const EqualizerBars: React.FC<EqualizerBarsProps> = ({
 
   const { container, barWidth } = sizeMap[size] || sizeMap.md;
 
-  // Ultra-vibrant purple gradient from obsidian violet up to radiant electric purple
+  // Warm analog gold gradient matching vintage studio meters & amber tubes
   const defaultGradient =
-    'bg-gradient-to-t from-violet-600 via-primary to-purple-300 shadow-[0_0_8px_rgba(139,92,246,0.7)]';
+    'bg-gradient-to-t from-orange-600 via-primary to-amber-300 shadow-[0_0_8px_rgba(245,158,11,0.6)]';
   const colorClass = barColor || defaultGradient;
 
   return (

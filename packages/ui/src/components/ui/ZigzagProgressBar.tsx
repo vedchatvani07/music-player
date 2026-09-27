@@ -167,11 +167,11 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
             className="w-full h-full overflow-visible"
           >
             <defs>
-              {/* Dynamic Purple Harmonic Gradient across progress */}
+              {/* Dynamic Warm Studio Amber Harmonic Gradient across progress */}
               <linearGradient id={`zigzag-grad-${uniqueId}`} x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#7c3aed" />
-                <stop offset="50%" stopColor="#8b5cf6" />
-                <stop offset="100%" stopColor="#a855f7" />
+                <stop offset="0%" stopColor="#ea580c" />
+                <stop offset="50%" stopColor="#f59e0b" />
+                <stop offset="100%" stopColor="#fbbf24" />
               </linearGradient>
 
               {/* Progress Clipping Rectangle */}
@@ -214,7 +214,7 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
               <path
                 d={STATIC_ZIGZAG_PATH}
                 fill="none"
-                stroke="rgba(168, 85, 247, 0.3)"
+                stroke="rgba(245, 158, 11, 0.4)"
                 strokeWidth="2.4"
                 strokeLinecap="round"
                 strokeLinejoin="round"

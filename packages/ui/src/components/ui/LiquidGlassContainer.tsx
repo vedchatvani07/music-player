@@ -71,7 +71,7 @@ export const LiquidActivePill: React.FC<LiquidPillProps> = ({
   return (
     <motion.div
       layoutId={layoutId}
-      className={`absolute inset-0 rounded-full bg-white/[0.10] border border-white/10 shadow-[0_0_12px_rgba(168,85,247,0.25)] ${className}`}
+      className={`absolute inset-0 rounded-full bg-white/[0.10] border border-white/10 shadow-[0_0_12px_rgba(245,158,11,0.25)] ${className}`}
       transition={{ type: 'spring', stiffness: 420, damping: 34, mass: 0.5 }}
     />
   );

@@ -80,7 +80,7 @@ export function SleepTimerModal() {
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
             <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-300">
+              <div className="p-2 rounded-xl bg-primary/15 border border-primary/30 text-primary">
                 <Moon className="w-5 h-5" />
               </div>
               <div>
@@ -136,7 +136,7 @@ export function SleepTimerModal() {
                         2 * Math.PI * 76 * (1 - (totalSeconds > 0 ? remainingSeconds / totalSeconds : 0))
                       }
                       strokeLinecap="round"
-                      className="text-primary transition-all duration-1000 ease-linear shadow-[0_0_20px_rgba(168,85,247,0.5)]"
+                      className="text-primary transition-all duration-1000 ease-linear shadow-[0_0_20px_rgba(245,158,11,0.5)]"
                       fill="transparent"
                     />
                   </svg>
@@ -216,7 +216,7 @@ export function SleepTimerModal() {
                         <Music className="w-4 h-4" />
                       </div>
                       <div>
-                        <span className="text-sm font-bold text-white group-hover:text-purple-200 transition-colors">
+                        <span className="text-sm font-bold text-white group-hover:text-primary transition-colors">
                           End of Current Song
                         </span>
                         <p className="text-[11px] text-zinc-400 mt-0.5">
@@ -241,16 +241,16 @@ export function SleepTimerModal() {
                   <button
                     type="submit"
                     disabled={!customMins || parseInt(customMins, 10) <= 0}
-                    className="px-5 py-2.5 rounded-2xl bg-primary text-black font-bold text-xs hover:bg-purple-300 transition-all disabled:opacity-40 disabled:hover:scale-100 hover:scale-105 active:scale-95 shadow-md"
+                    className="px-5 py-2.5 rounded-2xl bg-primary hover:bg-amber-300 text-zinc-950 font-bold text-xs transition-all disabled:opacity-40 disabled:hover:scale-100 hover:scale-105 active:scale-95 shadow-md"
                   >
                     Start
                   </button>
                 </form>
 
                 <div className="p-3 rounded-2xl bg-white/[0.02] border border-white/5 text-[11px] text-zinc-400 flex items-center gap-2">
-                  <Moon className="w-4 h-4 text-purple-400 shrink-0" />
+                  <Moon className="w-4 h-4 text-primary shrink-0" />
                   <span>
-                    When the timer ends, music will smoothly fade out over 15 seconds.
+                    When the timer ends, music will gently and exponentially fade out over the final 60 seconds.
                   </span>
                 </div>
               </div>

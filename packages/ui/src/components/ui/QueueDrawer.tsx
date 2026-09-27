@@ -175,7 +175,7 @@ export const QueueDrawer: React.FC = () => {
               onClick={toggleShuffle}
               className={`p-2 rounded-lg transition-all duration-200 hover:scale-105 active:scale-95 ${
                 isShuffle
-                  ? 'text-primary bg-primary/20 shadow-[0_0_12px_rgba(168,85,247,0.4)] ring-1 ring-primary/40'
+                  ? 'text-primary bg-primary/20 shadow-[0_0_12px_rgba(245,158,11,0.25)] ring-1 ring-primary/40'
                   : 'text-muted-foreground hover:text-white hover:bg-white/5'
               }`}
               title={isShuffle ? 'Shuffle is ON (Click to turn OFF)' : 'Shuffle is OFF (Click to turn ON)'}
@@ -227,7 +227,7 @@ export const QueueDrawer: React.FC = () => {
               Now Playing
             </div>
             {currentTrack ? (
-              <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-white/[0.07] border border-primary/30 shadow-[0_0_20px_rgba(168,85,247,0.15)] relative overflow-hidden group">
+              <div className="flex items-center gap-3.5 p-3 rounded-2xl bg-white/[0.07] border border-primary/30 shadow-[0_0_20px_rgba(245,158,11,0.12)] relative overflow-hidden group">
                 <div className="absolute left-0 top-0 bottom-0 w-1 bg-primary" />
 
                 {currentTrack.albumArt ? (

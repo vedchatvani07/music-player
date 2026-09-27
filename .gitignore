@@ -66,4 +66,27 @@ Thumbs.db
 .agents/
 .gemini/
 .gsd/
-Chat_History.docx
+
+# Local Chat History & Documents (Kept locally per user rule)
+*.docx
+export_chat_to_word.py
+
+# External reference repositories
+_references/
+Gaana-API-main/
+harmonoid-master/
+limusic-master/
+muffon-main/
+nuclear-master/
+soul-player-main/
+
+# Secrets & OAuth Credentials
+*client_secret*.json
+*.secret
+
+# Cache & Local scripts
+apps/api/.cache/
+apps/api/test_scraper.ts
+search_output.json
+*.bat
+/logo.png

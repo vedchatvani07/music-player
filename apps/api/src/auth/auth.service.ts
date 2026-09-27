@@ -167,6 +167,20 @@ export class AuthService {
     };
   }
 
+  async guestLogin() {
+    const payload = { sub: 'guest', email: 'guest@melo.local', isGuest: true };
+    const accessToken = this.jwtService.sign(payload);
+    return {
+      accessToken,
+      user: {
+        id: 'guest',
+        name: 'Melo Listener',
+        email: 'guest@melo.local',
+        hasCompletedOnboarding: true,
+      },
+    };
+  }
+
   async forgotPassword(dto: ForgotPasswordDto) {
     const successMsg =
       'If an account exists with that email, a verification code has been sent.';

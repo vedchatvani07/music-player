@@ -1,8 +1,8 @@
 'use client';
 
 import React from 'react';
-import Link from 'next/link';
-import Image from 'next/image';
+import Link from '../../shims/link';
+import Image from '../../shims/image';
 import { UserCheck, Sparkles } from 'lucide-react';
 import api from '../../lib/api';
 
@@ -39,8 +39,8 @@ export const ArtistCard: React.FC<ArtistCardProps> = ({ artist }) => {
             sizes="(max-width: 768px) 128px, 144px"
           />
         ) : (
-          <div className="w-full h-full bg-gradient-to-br from-primary/30 to-purple-600/30 flex items-center justify-center">
-            <UserCheck className="w-12 h-12 text-white/50" />
+          <div className="w-full h-full bg-zinc-800 flex items-center justify-center">
+            <UserCheck className="w-12 h-12 text-zinc-500" />
           </div>
         )}
         <div className="absolute inset-0 bg-primary/10 opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />

@@ -9,9 +9,10 @@ interface SleepTimerState {
   remainingSeconds: number;
   originalVolume: number;
   isFadingOut: boolean;
+  fadeDuration: number;
   isModalOpen: boolean;
 
-  startTimer: (minutes: number) => void;
+  startTimer: (minutes: number, fadeSec?: number) => void;
   startEndOfSongTimer: (remainingSec: number) => void;
   addTime: (minutes: number) => void;
   cancelTimer: () => void;
@@ -19,7 +20,7 @@ interface SleepTimerState {
   toggleModal: () => void;
 }
 
-let timerInterval: NodeJS.Timeout | null = null;
+let timerInterval: any = null;
 
 export const useSleepTimerStore = create<SleepTimerState>((set, get) => ({
   isActive: false,
@@ -28,13 +29,16 @@ export const useSleepTimerStore = create<SleepTimerState>((set, get) => ({
   remainingSeconds: 0,
   originalVolume: 1,
   isFadingOut: false,
+  fadeDuration: 60,
   isModalOpen: false,
 
-  startTimer: (minutes: number) => {
+  startTimer: (minutes: number, fadeSec: number = 60) => {
     if (timerInterval) clearInterval(timerInterval);
 
     const totalSeconds = Math.max(1, Math.round(minutes * 60));
     const currentVol = usePlayerStore.getState().volume;
+    // Don't fade longer than half of total time if timer is very short (e.g. 1 min)
+    const effectiveFadeSec = Math.min(fadeSec, Math.floor(totalSeconds / 2) || 15);
 
     set({
       isActive: true,
@@ -43,10 +47,11 @@ export const useSleepTimerStore = create<SleepTimerState>((set, get) => ({
       remainingSeconds: totalSeconds,
       originalVolume: currentVol > 0 ? currentVol : 1,
       isFadingOut: false,
+      fadeDuration: effectiveFadeSec,
       isModalOpen: false,
     });
 
-    toast.success(`Sleep timer set for ${minutes} minute${minutes > 1 ? 's' : ''} 🌙`);
+    toast.success(`Sleep timer set for ${minutes} minute${minutes > 1 ? 's' : ''} with 60s gentle fade 🌙`);
 
     timerInterval = setInterval(() => {
       const state = get();
@@ -76,8 +81,12 @@ export const useSleepTimerStore = create<SleepTimerState>((set, get) => ({
 
         toast.info('Sleep timer finished. Sleep well! 🌙');
       } else {
-        // Smooth 15-second Web Audio volume fade-out
-        if (nextRemaining <= 15) {
+        // Smooth exponential volume fade-out over final 60 seconds (V = V0 * (t/fadeDuration)^1.8)
+        if (nextRemaining <= state.fadeDuration) {
+          const ratio = Math.max(0, nextRemaining / state.fadeDuration);
+          const exponentialFactor = Math.pow(ratio, 1.8);
+          const computedVol = Math.max(0.001, state.originalVolume * exponentialFactor);
+          usePlayerStore.getState().setVolume(computedVol);
           set({ remainingSeconds: nextRemaining, isFadingOut: true });
         } else {
           set({ remainingSeconds: nextRemaining, isFadingOut: false });

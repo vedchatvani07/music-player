@@ -70,13 +70,13 @@ export function EqualizerModal() {
           {/* Header */}
           <div className="flex items-center justify-between px-6 py-4 border-b border-white/10">
             <div className="flex items-center gap-2.5">
-              <div className="p-2 rounded-xl bg-purple-500/15 border border-purple-500/30 text-purple-300">
+              <div className="p-2 rounded-xl bg-primary/15 border border-primary/30 text-primary">
                 <Sliders className="w-5 h-5" />
               </div>
               <div>
                 <h3 className="text-base font-bold text-white flex items-center gap-2">
                   10-Band Graphic Equalizer
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/20 text-purple-200 border border-primary/30">
+                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-primary/20 text-amber-200 border border-primary/30">
                     DSP Engine
                   </span>
                 </h3>
@@ -92,7 +92,7 @@ export function EqualizerModal() {
                 onClick={toggleEnabled}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
                   isEnabled
-                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40 shadow-[0_0_12px_rgba(16,185,129,0.3)]'
+                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.3)]'
                     : 'bg-white/5 text-zinc-500 border-white/10'
                 }`}
                 title={isEnabled ? 'EQ is Active' : 'EQ is Bypassed'}
@@ -120,7 +120,7 @@ export function EqualizerModal() {
                   Genre Presets
                 </span>
                 {activePresetId === 'custom' && (
-                  <span className="text-[10px] font-semibold text-purple-300 bg-purple-500/10 px-2 py-0.5 rounded-full border border-purple-500/20">
+                  <span className="text-[10px] font-semibold text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
                     Custom Tuning
                   </span>
                 )}
@@ -135,7 +135,7 @@ export function EqualizerModal() {
                       onClick={() => applyPreset(preset.id)}
                       className={`relative px-3.5 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all ${
                         isActive
-                          ? 'text-white border border-primary/40 shadow-[0_0_14px_rgba(168,85,247,0.3)]'
+                          ? 'text-white border border-primary/40 shadow-[0_0_14px_rgba(245,158,11,0.3)]'
                           : 'text-zinc-400 hover:text-white bg-white/[0.04] border border-white/5 hover:border-white/10'
                       }`}
                     >
@@ -167,7 +167,7 @@ export function EqualizerModal() {
                       <span
                         className={`text-[10px] font-mono font-bold transition-colors ${
                           gain > 0
-                            ? 'text-purple-300'
+                            ? 'text-amber-300'
                             : gain < 0
                             ? 'text-rose-300'
                             : 'text-zinc-500'
@@ -189,7 +189,7 @@ export function EqualizerModal() {
                               height: `${percent}%`,
                               background:
                                 gain > 0
-                                  ? 'linear-gradient(to top, rgba(168,85,247,0.5), #c084fc)'
+                                  ? 'linear-gradient(to top, rgba(245,158,11,0.6), #f59e0b)'
                                   : gain < 0
                                   ? 'linear-gradient(to top, #f43f5e, rgba(244,63,94,0.4))'
                                   : 'rgba(255,255,255,0.3)',
@@ -214,7 +214,7 @@ export function EqualizerModal() {
 
                         {/* Visual Slider Thumb */}
                         <div
-                          className="absolute w-4 h-4 rounded-full bg-white border border-purple-400 shadow-md pointer-events-none transform transition-transform group-hover:scale-125"
+                          className="absolute w-4 h-4 rounded-full bg-white border border-amber-400 shadow-md pointer-events-none transform transition-transform group-hover:scale-125"
                           style={{
                             bottom: `calc(${percent}% - 8px)`,
                           }}
@@ -237,10 +237,10 @@ export function EqualizerModal() {
               <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/8 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                    <Zap className="w-4 h-4 text-purple-400" />
+                    <Zap className="w-4 h-4 text-amber-400" />
                     <span>Punchy Bass Boost</span>
                   </div>
-                  <span className="text-xs font-mono font-bold text-purple-300">
+                  <span className="text-xs font-mono font-bold text-amber-300">
                     {bassBoost}%
                   </span>
                 </div>
@@ -259,10 +259,10 @@ export function EqualizerModal() {
               <div className="p-3.5 rounded-2xl bg-white/[0.03] border border-white/8 flex flex-col gap-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-1.5 text-xs font-bold text-white">
-                    <Volume2 className="w-4 h-4 text-purple-400" />
+                    <Volume2 className="w-4 h-4 text-amber-400" />
                     <span>Preamp Headroom</span>
                   </div>
-                  <span className="text-xs font-mono font-bold text-purple-300">
+                  <span className="text-xs font-mono font-bold text-amber-300">
                     {preamp > 0 ? `+${preamp}` : preamp} dB
                   </span>
                 </div>

@@ -474,7 +474,7 @@ export async function searchCategorized(
       const res = await yt.music.search(query, { type: 'artist' });
       const artists = (res.artists?.contents || []).map((ar: any) => ({
         id: ar.id,
-        name: ar.name || ar.title?.toString() || 'Unknown Artist',
+        name: ar.name?.toString() || ar.title?.toString() || ar.author?.name?.toString() || 'Unknown Artist',
         subscribers: ar.subscribers?.toString() || '',
         thumbnail:
           ar.thumbnail?.contents?.[0]?.url || ar.thumbnails?.[0]?.url || '',
