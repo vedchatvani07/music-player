@@ -75,67 +75,6 @@ pub async fn get_anonymous_visitor_data(client: &reqwest::Client) -> Option<Stri
     None
 }
 
-pub fn load_cookie_header_from_file_or_string(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    // 1. If it looks like a direct cookie header string (e.g. "SID=...; HSID=...")
-    if trimmed.contains('=') && !trimmed.contains('\n') && !trimmed.contains('\t') && !std::path::Path::new(trimmed).exists() {
-        return Some(trimmed.to_string());
-    }
-
-    // 2. If it's a file path pointing to a Netscape cookies.txt file
-    let path = std::path::Path::new(trimmed);
-    if path.is_file() {
-        if let Ok(content) = std::fs::read_to_string(path) {
-            let mut cookies = Vec::new();
-            for line in content.lines() {
-                let l = line.trim();
-                if l.is_empty() || l.starts_with('#') {
-                    continue;
-                }
-                let parts: Vec<&str> = l.split('\t').collect();
-                if parts.len() >= 7 {
-                    let name = parts[5].trim();
-                    let val = parts[6].trim();
-                    if !name.is_empty() && !val.is_empty() {
-                        cookies.push(format!("{}={}", name, val));
-                    }
-                }
-            }
-            if !cookies.is_empty() {
-                return Some(cookies.join("; "));
-            }
-        }
-    }
-
-    // 3. Fallback: if raw content contains multiple lines with tabs (pasted Netscape cookies content)
-    if trimmed.contains('\t') {
-        let mut cookies = Vec::new();
-        for line in trimmed.lines() {
-            let l = line.trim();
-            if l.is_empty() || l.starts_with('#') {
-                continue;
-            }
-            let parts: Vec<&str> = l.split('\t').collect();
-            if parts.len() >= 7 {
-                let name = parts[5].trim();
-                let val = parts[6].trim();
-                if !name.is_empty() && !val.is_empty() {
-                    cookies.push(format!("{}={}", name, val));
-                }
-            }
-        }
-        if !cookies.is_empty() {
-            return Some(cookies.join("; "));
-        }
-    }
-
-    None
-}
-
 pub async fn resolve_innertube_with_diagnostics(
     video_id: &str,
     cookie_header: Option<&str>,
@@ -146,9 +85,9 @@ pub async fn resolve_innertube_with_diagnostics(
     }
 
     let cfg = super::config::get_providers_config().await;
-    let clients = cfg.youtube.clients;
-    let itag_prio = cfg.youtube.itag_priority;
-    let cookie_itag_prio = cfg.youtube.cookie_itag_priority;
+    let clients = cfg.youtube.clients.clone();
+    let itag_prio = cfg.youtube.itag_priority.clone();
+    let cookie_itag_prio = cfg.youtube.cookie_itag_priority.clone();
 
     let http_client = match reqwest::Client::builder()
         .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
@@ -432,7 +371,125 @@ pub async fn resolve_innertube_with_diagnostics(
         last_err = format!("Client {} candidate streams failed HTTP 206 Range probe", spec.name);
     }
 
+    if let Some(piped_stream) = resolve_piped_fallback(&cfg, clean_id, &mut diagnostics).await {
+        return (Ok(piped_stream), diagnostics);
+    }
+
     (Err(last_err), diagnostics)
+}
+
+async fn resolve_piped_fallback(
+    cfg: &super::config::ProvidersConfig,
+    video_id: &str,
+    diagnostics: &mut Vec<ClientAttemptDiagnostic>,
+) -> Option<InnerTubeStream> {
+    let piped_cfg = cfg.piped.as_ref()?;
+    let instances = &piped_cfg.instances;
+    if instances.is_empty() {
+        return None;
+    }
+
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_millis(2000))
+        .timeout(Duration::from_millis(2500))
+        .build()
+        .ok()?;
+
+    for inst in instances {
+        let t_inst = std::time::Instant::now();
+        let inst_clean = inst.trim_end_matches('/');
+        let url = format!("{}/streams/{}", inst_clean, video_id);
+
+        let resp = match client
+            .get(&url)
+            .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                diagnostics.push(ClientAttemptDiagnostic {
+                    client_name: format!("piped:{}", inst_clean),
+                    status: "HTTP_ERR".to_string(),
+                    reason: format!("Piped returned HTTP {}", r.status()),
+                    elapsed_ms: t_inst.elapsed().as_millis(),
+                    candidate_itags: Vec::new(),
+                });
+                continue;
+            }
+            Err(e) => {
+                diagnostics.push(ClientAttemptDiagnostic {
+                    client_name: format!("piped:{}", inst_clean),
+                    status: "NET_ERR".to_string(),
+                    reason: format!("Piped request error: {}", e),
+                    elapsed_ms: t_inst.elapsed().as_millis(),
+                    candidate_itags: Vec::new(),
+                });
+                continue;
+            }
+        };
+
+        if let Ok(json) = resp.json::<Value>().await {
+            if let Some(audio_streams) = json.get("audioStreams").and_then(|a| a.as_array()) {
+                let mut best_stream: Option<(String, String, u64)> = None;
+                for stream in audio_streams {
+                    let stream_url = match stream.get("url").and_then(|u| u.as_str()) {
+                        Some(u) if !u.is_empty() => u.to_string(),
+                        _ => continue,
+                    };
+                    let mime = stream.get("mimeType").and_then(|m| m.as_str()).unwrap_or("audio/webm").to_string();
+                    let bitrate = stream.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(128000);
+                    let is_opus = mime.contains("opus");
+                    let score = bitrate + if is_opus { 1000000 } else { 0 };
+
+                    if let Some((_, _, best_score)) = &best_stream {
+                        if score > *best_score {
+                            best_stream = Some((stream_url, mime, score));
+                        }
+                    } else {
+                        best_stream = Some((stream_url, mime, score));
+                    }
+                }
+
+                if let Some((s_url, mime, _)) = best_stream {
+                    let probe_res = client.get(&s_url)
+                        .header(reqwest::header::RANGE, "bytes=0-1024")
+                        .send()
+                        .await;
+                    if let Ok(p_resp) = probe_res {
+                        let st = p_resp.status().as_u16();
+                        if st == 200 || st == 206 {
+                            let content_range = p_resp.headers().get("content-range")
+                                .and_then(|v| v.to_str().ok())
+                                .unwrap_or("0-1024")
+                                .to_string();
+                            let mut headers = HashMap::new();
+                            headers.insert("User-Agent".to_string(), "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36".to_string());
+                            diagnostics.push(ClientAttemptDiagnostic {
+                                client_name: format!("piped:{}", inst_clean),
+                                status: "OK".to_string(),
+                                reason: format!("Piped HTTP {} Range: {}", st, content_range),
+                                elapsed_ms: t_inst.elapsed().as_millis(),
+                                candidate_itags: vec![251],
+                            });
+                            return Some(InnerTubeStream {
+                                url: s_url,
+                                headers,
+                                codec_label: "Piped Studio Audio".to_string(),
+                                client_used: format!("piped:{}", inst_clean),
+                                itag: 251,
+                                mime_type: mime,
+                                probe_status: st,
+                                content_range,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    None
 }
 
 pub async fn resolve_innertube_direct(

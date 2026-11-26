@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 2,
   "updatedAt": "2026-11-26T00:00:00Z",
   "youtube": {
     "clients": [
@@ -43,14 +43,26 @@
       }
     ],
     "itagPriority": [251, 140, 250, 249],
-    "cookieItagPriority": [774, 141, 251, 140]
+    "cookieItagPriority": [251, 140, 250, 249]
   },
   "jiosaavn": {
     "apiBase": "https://www.jiosaavn.com/api.php",
     "referer": "https://www.jiosaavn.com/",
     "preferredBitrate": 320
   },
-  "lossless": {
-    "defaultQuality": "HI_RES_LOSSLESS"
+  "piped": {
+    "instances": [
+      "https://pipedapi.kavin.rocks",
+      "https://api.piped.privacydev.net",
+      "https://pipedapi.tokhmi.xyz"
+    ],
+    "instancesDirectoryUrl": "https://piped-instances.kavin.rocks/"
+  },
+  "radio": {
+    "servers": [
+      "https://de1.api.radio-browser.info",
+      "https://at1.api.radio-browser.info",
+      "https://nl1.api.radio-browser.info"
+    ]
   }
 }

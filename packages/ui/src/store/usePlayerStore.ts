@@ -20,6 +20,7 @@ export interface Track {
   previewUrl?: string;
   isStreamable?: boolean;
   isAutoplay?: boolean; // Track origin: true for background autoplay recommendations, false/undefined for user queue
+  isLiveRadio?: boolean;
 }
 
 export const getTrackId = (track?: Track | null): string => {
@@ -64,10 +65,10 @@ export interface QueueSource {
 }
 
 export type RepeatMode = 'off' | 'all' | 'one';
-export type AudioProfile = 'studio_hd' | 'direct_320k' | 'lossless_flac';
+export type AudioProfile = 'studio_hd' | 'direct_320k';
 
 export interface TrackAvailableSource {
-  id: 'lossless_flac' | 'studio_hd' | 'direct_320k' | 'personal_server' | 'indie' | 'offline' | 'local';
+  id: 'studio_hd' | 'direct_320k' | 'soundcloud' | 'bandcamp' | 'archive' | 'radio' | 'offline' | 'local';
   label: string;
   qualityTag: string;
   name?: string;
@@ -842,8 +843,11 @@ if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAUR
       }
     }).catch(() => {});
     invoke<string | null>('db_get_setting', { key: 'preferred_audio_profile' }).then((val) => {
-      if (val && ['studio_hd', 'direct_320k', 'lossless_flac'].includes(val)) {
+      if (val && ['studio_hd', 'direct_320k'].includes(val)) {
         usePlayerStore.setState({ preferredAudioProfile: val as any });
+      } else if (val === 'lossless_flac') {
+        usePlayerStore.setState({ preferredAudioProfile: 'studio_hd' });
+        invoke('db_save_setting', { key: 'preferred_audio_profile', value: 'studio_hd' }).catch(() => {});
       }
     }).catch(() => {});
   }).catch(() => {});

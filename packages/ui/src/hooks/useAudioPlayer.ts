@@ -423,41 +423,6 @@ export async function tryResolveJioSaavn(cleanTrack: Track, timeoutMs = 3000): P
   return null;
 }
 
-export async function tryResolveLossless(cleanTrack: Track, timeoutMs = 3500): Promise<string | null> {
-  const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
-  if (!isTauri) return null;
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    // Try personal server first if configured
-    const personalPromise = invoke<string | null>('resolve_personal_server_stream', { query: `${cleanTrack.title} ${cleanTrack.artist || ''}`.trim() });
-    const personalUrl = await Promise.race([
-      personalPromise,
-      new Promise<null>((r) => setTimeout(() => r(null), 1200)),
-    ]);
-    if (personalUrl) {
-      return await ensurePlayableTauriUrl(personalUrl);
-    }
-
-    const losslessPromise = invoke<string | null>('resolve_lossless_stream', {
-      title: cleanTrack.title || '',
-      artist: cleanTrack.artist || '',
-      album: cleanTrack.album || null,
-      isrc: (cleanTrack as any).isrc || null,
-      durationSecs: cleanTrack.duration || null,
-    });
-    const losslessUrl = await Promise.race([
-      losslessPromise,
-      new Promise<null>((r) => setTimeout(() => r(null), timeoutMs)),
-    ]);
-    if (losslessUrl) {
-      return await ensurePlayableTauriUrl(losslessUrl);
-    }
-  } catch (e) {
-    console.warn('[AudioPlayer] tryResolveLossless error:', e);
-  }
-  return null;
-}
-
 const sourceProbeCache = new Map<string, any[]>();
 
 export async function probeAvailableSources(track: Track): Promise<any[]> {
@@ -469,14 +434,29 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
     return cached;
   }
 
+  // If live radio station, only Radio source is available
+  if ((track as any).isLiveRadio || track.provider === 'radio') {
+    const radioSource: any[] = [{
+      id: 'radio',
+      label: 'Live Radio',
+      qualityTag: 'Live Broadcast',
+      name: 'Live Radio',
+      quality: 'Live Broadcast',
+      latencyMs: 10,
+    }];
+    sourceProbeCache.set(trackId, radioSource);
+    usePlayerStore.getState().setAvailableSourcesForCurrentTrack(radioSource as any);
+    return radioSource;
+  }
+
   const sources: any[] = [];
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
 
-  // 1. YouTube Studio HD is standard baseline for virtually all tracks
+  // 1. YouTube Studio HD
   sources.push({
     id: 'studio_hd',
-    name: 'YouTube Music (Studio HD)',
-    quality: 'Opus · 160kbps',
+    name: 'YouTube Music',
+    quality: 'High Definition',
     isAvailable: true,
     latencyMs: 320,
   });
@@ -495,7 +475,7 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
             sources.push({
               id: 'direct_320k',
               name: 'JioSaavn Direct',
-              quality: 'AAC · 320kbps',
+              quality: 'Direct 320 kbps',
               isAvailable: true,
               latencyMs: 220,
             });
@@ -514,8 +494,8 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
             if (diskPath) {
               sources.unshift({
                 id: 'offline',
-                name: 'Offline Storage',
-                quality: 'Lossless Local',
+                name: 'Saved Offline',
+                quality: 'Device Storage',
                 isAvailable: true,
                 latencyMs: 5,
               });
@@ -524,23 +504,42 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
         })());
       }
 
-      // Check Lossless FLAC / Hi-Fi provider
+      // Check SoundCloud
       if (isTauri) {
         tasks.push((async () => {
           try {
             const { invoke } = await import('@tauri-apps/api/core');
-            const losslessUrl = await invoke<string | null>('resolve_lossless_stream', {
+            const res = await invoke<{ url: string; qualityTag: string } | null>('resolve_soundcloud_stream', {
               title: track.title,
-              artist: track.artist,
-              album: track.album || null,
-              isrc: (track as any).isrc || null,
-              durationSecs: track.duration || null,
+              artist: track.artist || '',
             });
-            if (losslessUrl) {
+            if (res && res.url) {
               sources.push({
-                id: 'lossless_flac',
-                name: 'Hi-Fi Lossless (FLAC)',
-                quality: 'FLAC · 24-bit',
+                id: 'soundcloud',
+                name: 'SoundCloud',
+                quality: res.qualityTag || 'HQ Stream',
+                isAvailable: true,
+                latencyMs: 400,
+              });
+            }
+          } catch {}
+        })());
+      }
+
+      // Check Bandcamp
+      if (isTauri) {
+        tasks.push((async () => {
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            const res = await invoke<{ url: string; qualityTag: string } | null>('resolve_bandcamp_stream', {
+              title: track.title,
+              artist: track.artist || '',
+            });
+            if (res && res.url) {
+              sources.push({
+                id: 'bandcamp',
+                name: 'Bandcamp',
+                quality: res.qualityTag || '128 kbps MP3',
                 isAvailable: true,
                 latencyMs: 450,
               });
@@ -549,21 +548,22 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
         })());
       }
 
-      // Check SoundCloud / Indie if remix or indie
-      if (isTauri && (track.title?.toLowerCase().includes('remix') || track.title?.toLowerCase().includes('cover') || track.provider === 'soundcloud')) {
+      // Check Internet Archive
+      if (isTauri) {
         tasks.push((async () => {
           try {
             const { invoke } = await import('@tauri-apps/api/core');
-            const indieUrl = await invoke<string | null>('resolve_indie_stream', {
-              query: `${track.title} ${track.artist || ''}`.trim(),
+            const res = await invoke<{ url: string; qualityTag: string } | null>('resolve_archive_stream', {
+              title: track.title,
+              artist: track.artist || '',
             });
-            if (indieUrl) {
+            if (res && res.url) {
               sources.push({
-                id: 'soundcloud',
-                name: 'SoundCloud HQ',
-                quality: 'HQ Stream',
+                id: 'archive',
+                name: 'Internet Archive',
+                quality: res.qualityTag || 'Archive Audio',
                 isAvailable: true,
-                latencyMs: 550,
+                latencyMs: 500,
               });
             }
           } catch {}
@@ -593,10 +593,10 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
   const curTime = active.currentTime || 0;
   const wasPlaying = usePlayerStore.getState().isPlaying;
   const { toast } = await import('sonner');
-  const toastId = toast.loading(`Switching audio stream to ${sourceId}...`);
+  const toastId = toast.loading(`Switching audio stream...`);
 
   let newUrl: string | null = null;
-  let label = 'YouTube';
+  let label = 'YouTube Music';
 
   try {
     if (sourceId === 'offline') {
@@ -608,41 +608,49 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
         const diskPath = await invoke<string | null>('get_cached_audio_path', { trackId: cleanId });
         if (diskPath) newUrl = convertFileSrc(diskPath);
       }
-      label = 'Offline Storage';
+      label = 'Saved Offline';
     } else if (sourceId === 'direct_320k') {
       const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
       newUrl = await DirectMusicProvider.resolveDirectAudioUrl(currentTrack);
       label = 'JioSaavn 320k';
-    } else if (sourceId === 'lossless_flac') {
-      const { invoke } = await import('@tauri-apps/api/core');
-      newUrl = await invoke<string | null>('resolve_lossless_stream', {
-        title: currentTrack.title,
-        artist: currentTrack.artist,
-        album: currentTrack.album || null,
-        isrc: (currentTrack as any).isrc || null,
-        durationSecs: currentTrack.duration || null,
-      });
-      label = 'Hi-Fi Lossless (FLAC)';
     } else if (sourceId === 'soundcloud') {
       const { invoke } = await import('@tauri-apps/api/core');
-      newUrl = await invoke<string | null>('resolve_indie_stream', {
-        query: `${currentTrack.title} ${currentTrack.artist || ''}`.trim(),
+      const res = await invoke<{ url: string } | null>('resolve_soundcloud_stream', {
+        title: currentTrack.title,
+        artist: currentTrack.artist || '',
       });
-      label = 'SoundCloud HQ';
+      newUrl = res?.url || null;
+      label = 'SoundCloud';
+    } else if (sourceId === 'bandcamp') {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const res = await invoke<{ url: string } | null>('resolve_bandcamp_stream', {
+        title: currentTrack.title,
+        artist: currentTrack.artist || '',
+      });
+      newUrl = res?.url || null;
+      label = 'Bandcamp';
+    } else if (sourceId === 'archive') {
+      const { invoke } = await import('@tauri-apps/api/core');
+      const res = await invoke<{ url: string } | null>('resolve_archive_stream', {
+        title: currentTrack.title,
+        artist: currentTrack.artist || '',
+      });
+      newUrl = res?.url || null;
+      label = 'Internet Archive';
     } else {
       // studio_hd (default YouTube InnerTube)
       newUrl = await tryResolveYoutube(currentTrack, 4000);
-      label = 'YouTube Studio HD';
+      label = 'YouTube Music';
     }
 
     if (!newUrl) {
-      toast.error(`Source unavailable for this track`, { id: toastId });
+      toast.error(`Source unavailable for this song`, { id: toastId });
       return false;
     }
 
     const playable = await ensurePlayableTauriUrl(newUrl);
     if (!playable) {
-      toast.error(`Failed to connect to source`, { id: toastId });
+      toast.error(`Failed to connect to audio source`, { id: toastId });
       return false;
     }
 
@@ -795,39 +803,6 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     if (ytUrl) {
       usePlayerStore.getState().setActiveStreamSource('YouTube');
       return ytUrl;
-    }
-  }
-
-  // ── Profile: Lossless FLAC First ─────────────────────────────────────────
-  if (profile === 'lossless_flac') {
-    const flacUrl = await tryResolveLossless(cleanTrack, 3500);
-    if (flacUrl) {
-      usePlayerStore.getState().setActiveStreamSource('Hi-Fi Lossless');
-      meloLog('RESOLVE_TIMING', {
-        title: cleanTrack.title,
-        source: 'Hi-Fi Lossless',
-        offlineMs,
-        jiosaavnMs,
-        ytdlpMs,
-        totalMs: Math.round(performance.now() - t0),
-      });
-      return flacUrl;
-    }
-    if (isStrict) {
-      console.warn(`[AudioPlayer] Strict Source Mode active: Lossless track unavailable, skipping cross-source failover.`);
-      return null;
-    }
-    // Failover to YouTube Studio HD
-    const ytUrl = await tryResolveYoutube(cleanTrack, 3000);
-    if (ytUrl) {
-      usePlayerStore.getState().setActiveStreamSource('YouTube');
-      return ytUrl;
-    }
-    // Failover to JioSaavn 320k
-    const jioUrl = await tryResolveJioSaavn(cleanTrack, 3000);
-    if (jioUrl) {
-      usePlayerStore.getState().setActiveStreamSource('JioSaavn 320k');
-      return jioUrl;
     }
   }
 
@@ -1830,6 +1805,12 @@ function ensureGlobalListeners() {
       maybeSaveSessionSnapshot(false);
       if (el.currentTime > 0) {
         clearPlaybackStallTimer();
+      }
+
+      const currentTr = usePlayerStore.getState().currentTrack;
+      const isLive = Boolean((currentTr as any)?.isLiveRadio || currentTr?.provider === 'radio' || !isFinite(el.duration));
+      if (isLive) {
+        return;
       }
 
       const currentSec = el.currentTime || 0;

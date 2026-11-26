@@ -33,11 +33,12 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
 
   if (!currentTrack) return null;
 
-  const currentDisplayLabel = activeStreamSource || 'Studio HD';
+  const isLiveRadio = Boolean((currentTrack as any).isLiveRadio || currentTrack.provider === 'radio');
+  const currentDisplayLabel = isLiveRadio ? 'Live Radio' : (activeStreamSource || 'YouTube Music');
 
   const handleManualProbe = async (e: React.MouseEvent) => {
     e.stopPropagation();
-    if (!currentTrack || isProbing) return;
+    if (!currentTrack || isProbing || isLiveRadio) return;
     setIsProbing(true);
     try {
       await probeAvailableSources(currentTrack);
@@ -47,6 +48,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
   };
 
   const handleSelectSource = async (sourceId: string) => {
+    if (isLiveRadio) return;
     setIsOpen(false);
     await switchCurrentTrackSource(sourceId);
   };
@@ -57,7 +59,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
       <button
         onClick={() => setIsOpen(!isOpen)}
         className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer bg-white/10 hover:bg-white/15 text-emerald-300 border-emerald-500/30 select-none shadow-sm tracking-wide"
-        title="Audio Stream Source & Available Codecs (Click to Switch)"
+        title={isLiveRadio ? 'Live Radio Stream' : 'Audio Source & Available Services (Click to Switch)'}
       >
         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
         <span className="truncate max-w-[110px]">{currentDisplayLabel}</span>
@@ -85,21 +87,23 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                 <span className="text-xs font-bold tracking-tight">Audio Sources</span>
               </div>
               <div className="flex items-center gap-1">
-                <button
-                  onClick={handleManualProbe}
-                  disabled={isProbing}
-                  className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                  title="Re-probe available sources for this track"
-                >
-                  <RefreshCcw className={`w-3 h-3 ${isProbing ? 'animate-spin text-emerald-400' : ''}`} />
-                </button>
+                {!isLiveRadio && (
+                  <button
+                    onClick={handleManualProbe}
+                    disabled={isProbing}
+                    className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    title="Check available sources for this song"
+                  >
+                    <RefreshCcw className={`w-3 h-3 ${isProbing ? 'animate-spin text-emerald-400' : ''}`} />
+                  </button>
+                )}
                 <button
                   onClick={() => {
                     setIsOpen(false);
                     openSettingsModal();
                   }}
                   className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-                  title="Audio Source Settings & Accounts"
+                  title="Audio Settings"
                 >
                   <Settings className="w-3 h-3" />
                 </button>
@@ -108,14 +112,29 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
 
             {/* List of Probed Available Sources */}
             <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
-              {availableSourcesForCurrentTrack && availableSourcesForCurrentTrack.length > 0 ? (
+              {isLiveRadio ? (
+                <div className="w-full flex items-center justify-between p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-white">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-emerald-500/20 text-emerald-400 shrink-0">
+                      <Radio className="w-3.5 h-3.5 animate-pulse" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold truncate leading-tight">Live Radio Broadcast</p>
+                      <p className="text-[10px] text-zinc-400 leading-tight mt-0.5">Continuous live stream</p>
+                    </div>
+                  </div>
+                  <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                </div>
+              ) : availableSourcesForCurrentTrack && availableSourcesForCurrentTrack.length > 0 ? (
                 availableSourcesForCurrentTrack.map((source: TrackAvailableSource) => {
                   const isActive =
                     (activeStreamSource && activeStreamSource.toLowerCase().includes(source.id.toLowerCase())) ||
-                    (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD')) ||
+                    (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD' || activeStreamSource?.includes('YouTube'))) ||
                     (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
-                    (source.id === 'lossless_flac' && activeStreamSource?.includes('Lossless')) ||
-                    (source.id === 'offline' && activeStreamSource?.includes('Offline'));
+                    (source.id === 'offline' && activeStreamSource?.includes('Offline')) ||
+                    (source.id === 'soundcloud' && activeStreamSource?.includes('SoundCloud')) ||
+                    (source.id === 'bandcamp' && activeStreamSource?.includes('Bandcamp')) ||
+                    (source.id === 'archive' && activeStreamSource?.includes('Archive'));
 
                   return (
                     <button
@@ -133,9 +152,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                             isActive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 text-zinc-400'
                           }`}
                         >
-                          {source.id === 'lossless_flac' ? (
-                            <Sparkles className="w-3.5 h-3.5" />
-                          ) : source.id === 'direct_320k' ? (
+                          {source.id === 'direct_320k' ? (
                             <Zap className="w-3.5 h-3.5" />
                           ) : (
                             <Music2 className="w-3.5 h-3.5" />
@@ -148,18 +165,13 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                        {source.latencyMs !== undefined && (
-                          <span className="text-[9px] font-mono text-zinc-400 bg-white/5 px-1.5 py-0.5 rounded">
-                            {source.latencyMs < 50 ? '<50ms' : `${source.latencyMs}ms`}
-                          </span>
-                        )}
                         {isActive && <Check className="w-3.5 h-3.5 text-emerald-400" />}
                       </div>
                     </button>
                   );
                 })
               ) : (
-                // Default fast ladder while probing
+                // Default sources while probing
                 <>
                   <button
                     onClick={() => handleSelectSource('studio_hd')}
@@ -170,8 +182,8 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                         <Music2 className="w-3.5 h-3.5" />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-xs font-semibold truncate">YouTube Music (Studio HD)</p>
-                        <p className="text-[10px] text-zinc-400">Opus · 160kbps (InnerTube ~0.3s)</p>
+                        <p className="text-xs font-semibold truncate">YouTube Music</p>
+                        <p className="text-[10px] text-zinc-400">High Definition Audio</p>
                       </div>
                     </div>
                     <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -187,7 +199,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       </div>
                       <div className="min-w-0">
                         <p className="text-xs font-semibold truncate">JioSaavn Direct</p>
-                        <p className="text-[10px] text-zinc-400">AAC · 320kbps (DES Direct)</p>
+                        <p className="text-[10px] text-zinc-400">Direct 320 kbps Stream</p>
                       </div>
                     </div>
                   </button>
@@ -197,7 +209,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
 
             {/* Footer Tip */}
             <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
-              <span>Mid-track instant swap</span>
+              <span>Switch audio sources instantly</span>
               <button
                 onClick={() => {
                   setIsOpen(false);
@@ -205,7 +217,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                 }}
                 className="text-emerald-400 hover:underline cursor-pointer font-medium"
               >
-                Configure Accounts
+                Settings
               </button>
             </div>
           </motion.div>

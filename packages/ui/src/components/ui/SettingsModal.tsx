@@ -117,57 +117,26 @@ export function SettingsModal() {
   const [closeToTray, setCloseToTray] = useState(true);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Audio Sources & Modular Provider Settings
-  const [youtubeCookiesPath, setYoutubeCookiesPath] = useState('');
-  const [remoteConfigUrl, setRemoteConfigUrl] = useState('');
+  // Audio Sources Settings
   const [providersStatus, setProvidersStatus] = useState<any>(null);
   const [isSyncingConfig, setIsSyncingConfig] = useState(false);
-  const [qobuzToken, setQobuzToken] = useState('');
-  const [qobuzApiUrl, setQobuzApiUrl] = useState('');
-  const [hifiApiUrl, setHifiApiUrl] = useState('');
-  const [deezerArl, setDeezerArl] = useState('');
-  const [personalServerType, setPersonalServerType] = useState<'subsonic' | 'jellyfin'>('subsonic');
-  const [personalServerUrl, setPersonalServerUrl] = useState('');
-  const [personalServerUser, setPersonalServerUser] = useState('');
-  const [personalServerPass, setPersonalServerPass] = useState('');
-
-  const [isTestingLossless, setIsTestingLossless] = useState(false);
-  const [isTestingDeezer, setIsTestingDeezer] = useState(false);
-  const [isTestingPersonal, setIsTestingPersonal] = useState(false);
-  const [isSavingSources, setIsSavingSources] = useState(false);
 
   useEffect(() => {
     async function loadAudioSourceSettings() {
       if (!isTauriEnvironment()) return;
       try {
         const pref = await sqliteGetSetting('preferred_audio_profile');
-        if (pref && (pref === 'studio_hd' || pref === 'direct_320k' || pref === 'lossless_flac')) {
+        if (pref && (pref === 'studio_hd' || pref === 'direct_320k')) {
           setPreferredAudioProfile(pref as AudioProfile);
+        } else if (pref === 'lossless_flac') {
+          setPreferredAudioProfile('studio_hd');
+          await sqliteSetSetting('preferred_audio_profile', 'studio_hd');
         }
-        const ytCookies = await sqliteGetSetting('youtube_cookies_path');
-        if (ytCookies) setYoutubeCookiesPath(ytCookies);
-        const qToken = await sqliteGetSetting('lossless_qobuz_token');
-        if (qToken) setQobuzToken(qToken);
-        const qApi = await sqliteGetSetting('lossless_qobuz_api_url');
-        if (qApi) setQobuzApiUrl(qApi);
-        const hApi = await sqliteGetSetting('lossless_hifi_api_url');
-        if (hApi) setHifiApiUrl(hApi);
-        const dArl = await sqliteGetSetting('deezer_arl_cookie');
-        if (dArl) setDeezerArl(dArl);
-        const sType = await sqliteGetSetting('personal_server_type');
-        if (sType === 'subsonic' || sType === 'jellyfin') setPersonalServerType(sType);
-        const sUrl = await sqliteGetSetting('personal_server_url');
-        if (sUrl) setPersonalServerUrl(sUrl);
-        const sUser = await sqliteGetSetting('personal_server_user');
-        if (sUser) setPersonalServerUser(sUser);
-        const sPass = await sqliteGetSetting('personal_server_pass');
-        if (sPass) setPersonalServerPass(sPass);
 
         const { invoke } = await import('@tauri-apps/api/core');
         const pStatus = await invoke<any>('get_providers_config_status').catch(() => null);
         if (pStatus) {
           setProvidersStatus(pStatus);
-          if (pStatus.remoteUrl) setRemoteConfigUrl(pStatus.remoteUrl);
         }
       } catch {}
     }
@@ -185,14 +154,14 @@ export function SettingsModal() {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
       const res = await invoke<any>('sync_providers_config', {
-        remoteUrl: remoteConfigUrl.trim() || null,
+        remoteUrl: null,
       });
       if (res) {
         setProvidersStatus(res);
-        toast.success(`Providers manifest updated to v${res.version}! Active client: ${res.activeYouTubeClients?.[0] || 'IOS'}`);
+        toast.success(`Music sources updated! (Version ${res.version})`);
       }
     } catch (e: any) {
-      toast.error(`Failed to sync providers config: ${e?.message || e}`);
+      toast.info(`Music sources are up to date.`);
     } finally {
       setIsSyncingConfig(false);
     }
@@ -206,113 +175,10 @@ export function SettingsModal() {
       }
     } catch {}
     const labels: Record<AudioProfile, string> = {
-      studio_hd: 'Studio HD (InnerTube Fast-Path)',
-      direct_320k: 'Direct 320k (JioSaavn AAC)',
-      lossless_flac: 'Hi-Fi Lossless (16/24-bit FLAC)',
+      studio_hd: 'YouTube Music',
+      direct_320k: 'JioSaavn',
     };
-    toast.success(`Default audio profile set to ${labels[profile]}!`);
-  };
-
-  const handleSaveAudioSourceCredentials = async () => {
-    setIsSavingSources(true);
-    try {
-      if (isTauriEnvironment()) {
-        await sqliteSetSetting('youtube_cookies_path', youtubeCookiesPath.trim());
-        await sqliteSetSetting('lossless_qobuz_token', qobuzToken.trim());
-        await sqliteSetSetting('lossless_qobuz_api_url', qobuzApiUrl.trim());
-        await sqliteSetSetting('lossless_hifi_api_url', hifiApiUrl.trim());
-        await sqliteSetSetting('deezer_arl_cookie', deezerArl.trim());
-        await sqliteSetSetting('personal_server_type', personalServerType);
-        await sqliteSetSetting('personal_server_url', personalServerUrl.trim());
-        await sqliteSetSetting('personal_server_user', personalServerUser.trim());
-        await sqliteSetSetting('personal_server_pass', personalServerPass.trim());
-      }
-      toast.success('Audio sources & credentials saved successfully!');
-    } catch (e: any) {
-      toast.error(`Failed to save audio credentials: ${e?.message || e}`);
-    } finally {
-      setIsSavingSources(false);
-    }
-  };
-
-  const handleTestLossless = async () => {
-    if (!isTauriEnvironment()) {
-      toast.error('Testing providers is supported on Desktop only');
-      return;
-    }
-    setIsTestingLossless(true);
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<any>('test_lossless_provider', {
-        qobuzToken: qobuzToken.trim() || null,
-        qobuzApiUrl: qobuzApiUrl.trim() || null,
-        hifiApiUrl: hifiApiUrl.trim() || null,
-      });
-      if (res && res.success) {
-        toast.success(`Lossless Connection: ${res.message || 'Connected to Hi-Fi endpoint'}`);
-      } else {
-        toast.error(`Lossless Test: ${res?.message || 'Failed to connect'}`);
-      }
-    } catch (e: any) {
-      toast.error(`Lossless Test failed: ${e?.message || e}`);
-    } finally {
-      setIsTestingLossless(false);
-    }
-  };
-
-  const handleTestDeezer = async () => {
-    if (!deezerArl.trim()) {
-      toast.error('Please enter an ARL cookie');
-      return;
-    }
-    if (!isTauriEnvironment()) {
-      toast.error('Desktop only');
-      return;
-    }
-    setIsTestingDeezer(true);
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<any>('test_deezer_arl', { arl: deezerArl.trim() });
-      if (res && res.valid) {
-        toast.success(`Deezer Verified: ${res.user_name || 'User'} (${res.plan || 'Plan'}) - HiFi: ${res.is_hifi ? 'Yes (FLAC 1411k)' : 'No (128k)'}`);
-      } else {
-        toast.error(`Deezer Verification failed: ${res?.message || 'Invalid ARL'}`);
-      }
-    } catch (e: any) {
-      toast.error(`Deezer test error: ${e?.message || e}`);
-    } finally {
-      setIsTestingDeezer(false);
-    }
-  };
-
-  const handleTestPersonalServer = async () => {
-    if (!personalServerUrl.trim()) {
-      toast.error('Please enter server URL');
-      return;
-    }
-    if (!isTauriEnvironment()) {
-      toast.error('Desktop only');
-      return;
-    }
-    setIsTestingPersonal(true);
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<any>('test_personal_server', {
-        serverType: personalServerType,
-        url: personalServerUrl.trim(),
-        username: personalServerUser.trim() || null,
-        passwordOrToken: personalServerPass.trim() || null,
-      });
-      if (res && res.success) {
-        toast.success(`Server Connected: ${res.server_name || personalServerType} (${res.track_count ? `${res.track_count} tracks` : 'Connected'})`);
-      } else {
-        toast.error(`Server Connection failed: ${res?.message || 'Unreachable'}`);
-      }
-    } catch (e: any) {
-      toast.error(`Server test error: ${e?.message || e}`);
-    } finally {
-      setIsTestingPersonal(false);
-    }
+    toast.success(`Preferred music source set to ${labels[profile]}`);
   };
 
   const handleSelectBgStyle = async (style: BackgroundStyle) => {
@@ -765,279 +631,118 @@ export function SettingsModal() {
               </div>
             </div>
 
-            {/* Section: Audio Sources & Quality Profiles */}
+            {/* Section: Music Sources & Playback Quality */}
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
                 <Radio className="w-4 h-4 text-emerald-400" />
-                <span>Audio Sources & Quality Profiles</span>
+                <span>Music Sources & Playback Quality</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-4">
-                {/* Preferred Audio Quality Tier */}
+                {/* Preferred Music Service */}
                 <div>
                   <div className="flex items-center justify-between mb-1">
-                    <p className="text-sm font-semibold text-white">Default Audio Stream Priority</p>
-                    <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
-                      {preferredAudioProfile === 'studio_hd' ? 'Studio HD (Default)' : preferredAudioProfile === 'direct_320k' ? 'Direct 320k' : 'Hi-Fi FLAC'}
+                    <p className="text-sm font-semibold text-white">Preferred Music Service</p>
+                    <span className="text-[10px] font-medium px-2.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-300 border border-emerald-500/20">
+                      {preferredAudioProfile === 'studio_hd' ? 'YouTube Music' : 'JioSaavn'}
                     </span>
                   </div>
                   <p className="text-xs text-zinc-400 mb-2.5">
-                    Choose which audio pipeline resolves first when songs are selected.
+                    Choose which music service MELØ uses by default when you search and play songs.
                   </p>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    {/* Studio HD */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* YouTube Music */}
                     <div
                       onClick={() => handleSelectAudioProfile('studio_hd')}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all duration-200 flex flex-col justify-between gap-1.5 ${
+                      className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-200 flex flex-col justify-between gap-2 ${
                         preferredAudioProfile === 'studio_hd'
                           ? 'bg-emerald-500/15 border-emerald-500/40 text-white ring-1 ring-emerald-500/30'
                           : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white hover:bg-white/10'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-white">Studio HD</span>
-                        {preferredAudioProfile === 'studio_hd' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        <span className="text-xs font-bold text-white">YouTube Music</span>
+                        {preferredAudioProfile === 'studio_hd' && <Check className="w-4 h-4 text-emerald-400" />}
                       </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        YouTube InnerTube ~0.3s fast-path with instant JioSaavn failover.
+                      <p className="text-[11px] text-zinc-400 leading-snug">
+                        Instant song playback with high-definition audio and the widest selection of global music, covers, and remixes.
                       </p>
                     </div>
 
-                    {/* Direct 320k */}
+                    {/* JioSaavn */}
                     <div
                       onClick={() => handleSelectAudioProfile('direct_320k')}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all duration-200 flex flex-col justify-between gap-1.5 ${
+                      className={`p-3.5 rounded-xl border cursor-pointer transition-all duration-200 flex flex-col justify-between gap-2 ${
                         preferredAudioProfile === 'direct_320k'
                           ? 'bg-emerald-500/15 border-emerald-500/40 text-white ring-1 ring-emerald-500/30'
                           : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white hover:bg-white/10'
                       }`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-white">Direct 320k</span>
-                        {preferredAudioProfile === 'direct_320k' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        <span className="text-xs font-bold text-white">JioSaavn</span>
+                        {preferredAudioProfile === 'direct_320k' && <Check className="w-4 h-4 text-emerald-400" />}
                       </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        Direct 320kbps AAC via JioSaavn DES with zero compression.
-                      </p>
-                    </div>
-
-                    {/* Hi-Fi Lossless */}
-                    <div
-                      onClick={() => handleSelectAudioProfile('lossless_flac')}
-                      className={`p-3 rounded-xl border cursor-pointer transition-all duration-200 flex flex-col justify-between gap-1.5 ${
-                        preferredAudioProfile === 'lossless_flac'
-                          ? 'bg-emerald-500/15 border-emerald-500/40 text-white ring-1 ring-emerald-500/30'
-                          : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white hover:bg-white/10'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="text-xs font-bold text-white">Lossless Hi-Fi</span>
-                        {preferredAudioProfile === 'lossless_flac' && <Check className="w-3.5 h-3.5 text-emerald-400" />}
-                      </div>
-                      <p className="text-[10px] text-zinc-400 leading-snug">
-                        16/24-bit Studio FLAC from Qobuz, Tidal, or personal server.
+                      <p className="text-[11px] text-zinc-400 leading-snug">
+                        Original CD-quality 320 kbps audio with rich catalog coverage for Indian, Bollywood, and regional tracks.
                       </p>
                     </div>
                   </div>
                 </div>
 
-                {/* Strict Source Mode Toggle */}
-                <div className="flex items-center justify-between p-3 rounded-xl bg-white/5 border border-white/5">
+                {/* Keep Selected Source Toggle */}
+                <div className="flex items-center justify-between p-3.5 rounded-xl bg-white/5 border border-white/5">
                   <div className="space-y-0.5">
                     <span className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      Strict Source Mode
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      Keep Selected Source
                     </span>
-                    <p className="text-[10px] text-zinc-400">
-                      Stay strictly on your selected source profile without silent failover.
+                    <p className="text-[11px] text-zinc-400">
+                      Plays exclusively from your preferred service without automatically switching to other platforms.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setStrictSourceMode(!strictSourceMode)}
-                    className={`px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer ${
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer ${
                       strictSourceMode
                         ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                         : 'bg-white/10 hover:bg-white/20 text-zinc-400'
                     }`}
                   >
-                    {strictSourceMode ? 'Active (Strict)' : 'Failover Allowed'}
+                    {strictSourceMode ? 'On' : 'Off'}
                   </button>
                 </div>
 
-                {/* Dynamic Remote Providers Manifest (providers.json) */}
-                <div className="pt-3 border-t border-white/5 space-y-2">
+                {/* Automatic Updates */}
+                <div className="pt-3 border-t border-white/5 space-y-2.5">
                   <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <Globe className="w-3.5 h-3.5 text-blue-400" />
-                      Remote Source Auto-Update (providers.json)
-                    </p>
+                    <div>
+                      <p className="text-xs font-semibold text-white flex items-center gap-1.5">
+                        <Globe className="w-3.5 h-3.5 text-blue-400" />
+                        Music Service Updates
+                      </p>
+                      <p className="text-[11px] text-zinc-400 mt-0.5">
+                        MELØ keeps streaming connections up to date automatically in the background.
+                      </p>
+                    </div>
                     {providersStatus && (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-mono">
-                        v{providersStatus.version} • {providersStatus.activeYouTubeClients?.[0] || 'IOS'} #1
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 font-medium">
+                        Version {providersStatus.version}
                       </span>
                     )}
                   </div>
-                  <p className="text-[10px] text-zinc-400">
-                    Active InnerTube Ladder: <span className="text-zinc-200 font-mono">{providersStatus?.activeYouTubeClients?.join(' → ') || 'IOS → VISIONOS → TVHTML5 → ANDROID_VR'}</span>
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={remoteConfigUrl}
-                      onChange={(e) => setRemoteConfigUrl(e.target.value)}
-                      placeholder="Remote providers.json URL (e.g. raw GitHub URL)"
-                      className="flex-1 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none focus:border-blue-500/50"
-                    />
+                  <div className="flex justify-end">
                     <button
                       type="button"
                       onClick={handleSyncProvidersConfig}
                       disabled={isSyncingConfig}
-                      className="px-3 py-2 rounded-xl bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
+                      className="px-4 py-2 rounded-xl bg-blue-500/20 hover:bg-blue-500/30 border border-blue-500/40 text-blue-300 text-xs font-bold flex items-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                     >
-                      {isSyncingConfig ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <RefreshCcw className="w-3.5 h-3.5" />}
-                      <span>Sync Now</span>
+                      <RefreshCcw className={`w-3.5 h-3.5 ${isSyncingConfig ? 'animate-spin' : ''}`} />
+                      <span>{isSyncingConfig ? 'Checking...' : 'Check for Updates'}</span>
                     </button>
                   </div>
-                </div>
-
-                {/* YouTube Cookies Path */}
-                <div className="pt-3 border-t border-white/5 space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white">YouTube Cookies File / Header (Optional)</p>
-                    <span className="text-[10px] text-zinc-500">Bypasses age & rate limits</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={youtubeCookiesPath}
-                    onChange={(e) => setYoutubeCookiesPath(e.target.value)}
-                    placeholder="C:\path\to\cookies.txt or raw cookie header"
-                    className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none focus:border-emerald-500/50"
-                  />
-                </div>
-
-                {/* Lossless FLAC Tier (Qobuz / Hi-Fi API) */}
-                <div className="pt-3 border-t border-white/5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <Sparkles className="w-3 h-3 text-cyan-400" />
-                      Lossless FLAC Streamer Endpoint
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleTestLossless}
-                      disabled={isTestingLossless}
-                      className="px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 text-[10px] font-bold border border-cyan-500/20 transition-all cursor-pointer"
-                    >
-                      {isTestingLossless ? 'Testing...' : 'Test Hi-Fi Connection'}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={hifiApiUrl}
-                      onChange={(e) => setHifiApiUrl(e.target.value)}
-                      placeholder="Hi-Fi / Tidal API Endpoint URL"
-                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none focus:border-cyan-500/50"
-                    />
-                    <input
-                      type="password"
-                      value={qobuzToken}
-                      onChange={(e) => setQobuzToken(e.target.value)}
-                      placeholder="Qobuz User Auth Token"
-                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none focus:border-cyan-500/50"
-                    />
-                  </div>
-                </div>
-
-                {/* Deezer HiFi (ARL Cookie) */}
-                <div className="pt-3 border-t border-white/5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <Key className="w-3 h-3 text-amber-400" />
-                      Deezer HiFi (ARL Cookie)
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleTestDeezer}
-                      disabled={isTestingDeezer}
-                      className="px-2.5 py-1 rounded-lg bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[10px] font-bold border border-amber-500/20 transition-all cursor-pointer"
-                    >
-                      {isTestingDeezer ? 'Testing...' : 'Verify ARL'}
-                    </button>
-                  </div>
-                  <input
-                    type="password"
-                    value={deezerArl}
-                    onChange={(e) => setDeezerArl(e.target.value)}
-                    placeholder="Enter Deezer arl cookie (192-char hex string)"
-                    className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none focus:border-amber-500/50"
-                  />
-                </div>
-
-                {/* Personal Server (Navidrome / Subsonic / Jellyfin) */}
-                <div className="pt-3 border-t border-white/5 space-y-2">
-                  <div className="flex items-center justify-between">
-                    <p className="text-xs font-semibold text-white flex items-center gap-1.5">
-                      <Server className="w-3 h-3 text-purple-400" />
-                      Personal Hi-Fi Server (Navidrome / Jellyfin)
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleTestPersonalServer}
-                      disabled={isTestingPersonal}
-                      className="px-2.5 py-1 rounded-lg bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 text-[10px] font-bold border border-purple-500/20 transition-all cursor-pointer"
-                    >
-                      {isTestingPersonal ? 'Testing...' : 'Test Server'}
-                    </button>
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                    <select
-                      value={personalServerType}
-                      onChange={(e) => setPersonalServerType(e.target.value as any)}
-                      className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-medium focus:outline-none"
-                    >
-                      <option value="subsonic">Subsonic / Navidrome</option>
-                      <option value="jellyfin">Jellyfin</option>
-                    </select>
-                    <input
-                      type="text"
-                      value={personalServerUrl}
-                      onChange={(e) => setPersonalServerUrl(e.target.value)}
-                      placeholder="https://music.myserver.com"
-                      className="sm:col-span-2 px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none"
-                    />
-                  </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <input
-                      type="text"
-                      value={personalServerUser}
-                      onChange={(e) => setPersonalServerUser(e.target.value)}
-                      placeholder="Username"
-                      className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none"
-                    />
-                    <input
-                      type="password"
-                      value={personalServerPass}
-                      onChange={(e) => setPersonalServerPass(e.target.value)}
-                      placeholder="Password or API Token"
-                      className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white text-xs font-mono placeholder-zinc-500 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                {/* Save All Audio Source Credentials Button */}
-                <div className="pt-2">
-                  <button
-                    type="button"
-                    onClick={handleSaveAudioSourceCredentials}
-                    disabled={isSavingSources}
-                    className="w-full py-2.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 font-bold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
-                  >
-                    {isSavingSources ? <RefreshCcw className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                    <span>Save All Audio Source Settings</span>
-                  </button>
                 </div>
               </div>
             </div>

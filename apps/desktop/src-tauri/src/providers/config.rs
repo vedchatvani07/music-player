@@ -3,6 +3,9 @@ use std::sync::OnceLock;
 use std::time::Duration;
 use tokio::sync::RwLock;
 
+pub const DEFAULT_PROVIDERS_CONFIG_URL: &str =
+    "https://raw.githubusercontent.com/vedchatvani07/music-player/main/providers.json";
+
 pub const EMBEDDED_PROVIDERS_JSON: &str = include_str!("../../../../../providers.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -33,7 +36,7 @@ pub struct YouTubeConfig {
     pub clients: Vec<YouTubeClientConfig>,
     #[serde(rename = "itagPriority")]
     pub itag_priority: Vec<u64>,
-    #[serde(rename = "cookieItagPriority")]
+    #[serde(rename = "cookieItagPriority", default)]
     pub cookie_itag_priority: Vec<u64>,
 }
 
@@ -47,9 +50,17 @@ pub struct JioSaavnConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct LosslessConfig {
-    #[serde(rename = "defaultQuality")]
-    pub default_quality: String,
+pub struct PipedConfig {
+    #[serde(default)]
+    pub instances: Vec<String>,
+    #[serde(rename = "instancesDirectoryUrl", default)]
+    pub instances_directory_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RadioConfig {
+    #[serde(default)]
+    pub servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,7 +70,10 @@ pub struct ProvidersConfig {
     pub updated_at: String,
     pub youtube: YouTubeConfig,
     pub jiosaavn: JioSaavnConfig,
-    pub lossless: LosslessConfig,
+    #[serde(default)]
+    pub piped: Option<PipedConfig>,
+    #[serde(default)]
+    pub radio: Option<RadioConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,9 +151,9 @@ pub async fn apply_config(cfg: ProvidersConfig, synced_at: Option<String>) {
 }
 
 pub async fn fetch_remote_config(remote_url: &str) -> Result<(ProvidersConfig, String, String), String> {
-    let trimmed_url = remote_url.trim();
-    if trimmed_url.is_empty() {
-        return Err("Remote URL cannot be empty".to_string());
+    let mut target_url = remote_url.trim();
+    if target_url.is_empty() {
+        target_url = DEFAULT_PROVIDERS_CONFIG_URL;
     }
 
     let client = reqwest::Client::builder()
@@ -148,7 +162,7 @@ pub async fn fetch_remote_config(remote_url: &str) -> Result<(ProvidersConfig, S
         .build()
         .map_err(|e| format!("Failed to create HTTP client: {}", e))?;
 
-    let resp = client.get(trimmed_url)
+    let resp = client.get(target_url)
         .header(reqwest::header::USER_AGENT, "MELO-Desktop-ConfigSync/1.0")
         .send()
         .await
@@ -178,7 +192,7 @@ pub async fn get_status(remote_url: Option<String>) -> ProvidersConfigStatus {
         version: cfg.version,
         updated_at: cfg.updated_at.clone(),
         synced_at,
-        remote_url,
+        remote_url: remote_url.or_else(|| Some(DEFAULT_PROVIDERS_CONFIG_URL.to_string())),
         active_youtube_clients: cfg.youtube.clients.iter().map(|c| c.name.clone()).collect(),
     }
 }
@@ -199,9 +213,11 @@ mod tests {
     fn test_embedded_providers_json_validity() {
         let cfg: ProvidersConfig = serde_json::from_str(EMBEDDED_PROVIDERS_JSON)
             .expect("Embedded providers.json must parse into ProvidersConfig");
-        assert!(cfg.version >= 1);
+        assert!(cfg.version >= 2);
         assert!(!cfg.youtube.clients.is_empty());
         assert_eq!(cfg.youtube.clients[0].name, "IOS", "IOS must be client #1 in providers.json");
         assert_eq!(cfg.youtube.itag_priority[0], 251, "itag 251 (Opus 160k) must be #1 priority");
+        assert!(cfg.piped.is_some(), "Piped config should be present");
+        assert!(cfg.radio.is_some(), "Radio config should be present");
     }
 }

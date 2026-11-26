@@ -1804,26 +1804,11 @@ async fn resolve_ytdlp_stream(
         }
     }
 
-    // 2.5. Native Rust InnerTube Fast-Path (VISIONOS -> ANDROID_MUSIC -> ANDROID_VR in ~0.3-1.0s)
-    let (cookie_val, cookie_file_path) = {
-        let conn_res = _state.conn.lock();
-        if let Ok(conn) = conn_res {
-            let c_val = conn.query_row("SELECT value FROM settings WHERE key = 'youtube_cookies'", [], |r| r.get::<_, String>(0)).ok();
-            let c_path = conn.query_row("SELECT value FROM settings WHERE key = 'youtube_cookies_path'", [], |r| r.get::<_, String>(0)).ok();
-            (c_val, c_path)
-        } else {
-            (None, None)
-        }
-    };
-
-    let cookie_header = cookie_val.as_deref()
-        .or(cookie_file_path.as_deref())
-        .and_then(providers::youtube::load_cookie_header_from_file_or_string);
-
+    // 2.5. Native Rust InnerTube Fast-Path
     if let Some(ref vid) = maybe_yt_id {
         eprintln!("[RESOLVE_STREAM] Trying fast Native Rust InnerTube ladder for YouTube ID: '{}'", vid);
         let t0 = std::time::Instant::now();
-        match providers::youtube::resolve_innertube_direct(vid, cookie_header.as_deref()).await {
+        match providers::youtube::resolve_innertube_direct(vid, None).await {
             Ok(inner) => {
                 let stream_url = register_audio_stream_target(&inner.url, inner.headers);
                 let elapsed_ms = t0.elapsed().as_millis();
@@ -1915,7 +1900,7 @@ async fn resolve_ytdlp_stream(
         }
     };
     eprintln!("[RESOLVE_STREAM] Invoking yt-dlp binary at {:?} with target: {}", ytdlp_bin, target_arg);
-    let mut extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, true, cookie_file_path.as_deref()).await;
+    let mut extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, true, None).await;
 
     if let Err(ref err_msg) = extract_result {
         if err_msg.contains("no such option")
@@ -1923,7 +1908,7 @@ async fn resolve_ytdlp_stream(
             || err_msg.contains("unknown option")
         {
             eprintln!("[YT-DLP] --js-runtimes not supported by bundled binary. Retrying without and updating...");
-            extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, false, cookie_file_path.as_deref()).await;
+            extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, false, None).await;
             let updater_app = app.clone();
             tauri::async_runtime::spawn(async move {
                 let _ = ensure_fresh_ytdlp(&updater_app).await;
@@ -1938,7 +1923,7 @@ async fn resolve_ytdlp_stream(
             if let Some(fresh_bin) = ensure_fresh_ytdlp(&app).await {
                 if fresh_bin != ytdlp_bin {
                     eprintln!("[RESOLVE_STREAM] Retrying with fresh yt-dlp binary at {:?}", fresh_bin);
-                    extract_result = run_ytdlp_extract(&fresh_bin, &target_arg, true, cookie_file_path.as_deref()).await;
+                    extract_result = run_ytdlp_extract(&fresh_bin, &target_arg, true, None).await;
                 }
             }
         } else {
@@ -2694,140 +2679,71 @@ async fn import_ytdlp_playlist(app: tauri::AppHandle, url: String) -> Result<YtD
 
 // ── Multi-Source Lossless & Extra Providers ────────────────────────────────
 
-#[tauri::command]
-async fn test_lossless_provider(
-    _state: tauri::State<'_, DbState>,
-    provider: String,
-    config: serde_json::Value,
-) -> Result<serde_json::Value, String> {
-    providers::lossless::test_lossless_provider(&provider, &config).await
-}
+// ── Free Native Audio Providers ─────────────────────────────────────────────
 
 #[tauri::command]
-async fn resolve_lossless_stream(
-    state: tauri::State<'_, DbState>,
-    title: String,
-    artist: String,
-    isrc: Option<String>,
-) -> Result<serde_json::Value, String> {
-    let config = {
-        let conn_res = state.conn.lock();
-        if let Ok(conn) = conn_res {
-            let mut map = serde_json::Map::new();
-            if let Ok(mut stmt) = conn.prepare("SELECT key, value FROM settings WHERE key LIKE 'qobuz_%' OR key LIKE 'hifi_%' OR key LIKE 'deezer_%' OR key = 'arl'") {
-                if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                    for item in rows.flatten() {
-                        map.insert(item.0, serde_json::Value::String(item.1));
-                    }
-                }
-            }
-            serde_json::Value::Object(map)
-        } else {
-            serde_json::Value::Object(serde_json::Map::new())
-        }
-    };
-
-    let mut res = providers::lossless::resolve_lossless_stream(&title, &artist, isrc.as_deref(), &config).await?;
-    if let Some(stream_url) = res.get("url").and_then(|u| u.as_str()) {
-        let proxy_url = register_audio_stream_target(stream_url, HashMap::new());
-        if let Some(obj) = res.as_object_mut() {
-            obj.insert("url".to_string(), serde_json::Value::String(proxy_url));
-        }
-    }
-    Ok(res)
-}
-
-#[tauri::command]
-async fn test_deezer_arl(arl: String) -> Result<serde_json::Value, String> {
-    providers::deezer::test_deezer_arl(&arl).await
-}
-
-#[tauri::command]
-async fn test_personal_server(
-    server_type: String,
-    url: String,
-    username: Option<String>,
-    token_or_key: Option<String>,
-) -> Result<serde_json::Value, String> {
-    providers::subsonic::test_personal_server(&server_type, &url, username.as_deref(), token_or_key.as_deref()).await
-}
-
-#[tauri::command]
-async fn resolve_personal_server_stream(
-    state: tauri::State<'_, DbState>,
+async fn resolve_soundcloud_stream(
     title: String,
     artist: String,
 ) -> Result<serde_json::Value, String> {
-    let (server_type, url, username, token_or_key) = {
-        let conn_res = state.conn.lock();
-        if let Ok(conn) = conn_res {
-            let s_type = conn.query_row("SELECT value FROM settings WHERE key = 'personal_server_type'", [], |r| r.get::<_, String>(0)).unwrap_or_else(|_| "subsonic".to_string());
-            let s_url = conn.query_row("SELECT value FROM settings WHERE key = 'personal_server_url'", [], |r| r.get::<_, String>(0)).unwrap_or_default();
-            let s_user = conn.query_row("SELECT value FROM settings WHERE key = 'personal_server_username'", [], |r| r.get::<_, String>(0)).ok();
-            let s_token = conn.query_row("SELECT value FROM settings WHERE key = 'personal_server_token'", [], |r| r.get::<_, String>(0)).ok();
-            (s_type, s_url, s_user, s_token)
-        } else {
-            ("subsonic".to_string(), String::new(), None, None)
-        }
-    };
-
-    if url.is_empty() {
-        return Err("Personal server not configured".to_string());
-    }
-
-    let mut res = providers::subsonic::resolve_personal_server_stream(
-        &server_type,
-        &url,
-        username.as_deref(),
-        token_or_key.as_deref(),
-        &title,
-        &artist,
-    ).await?;
-
-    if let Some(stream_url) = res.get("url").and_then(|u| u.as_str()) {
-        let proxy_url = register_audio_stream_target(stream_url, HashMap::new());
-        if let Some(obj) = res.as_object_mut() {
-            obj.insert("url".to_string(), serde_json::Value::String(proxy_url));
-        }
-    }
-
-    Ok(res)
-}
-
-#[tauri::command]
-async fn resolve_indie_stream(
-    app: tauri::AppHandle,
-    title: String,
-    artist: String,
-) -> Result<serde_json::Value, String> {
-    let ytdlp_bin = resolve_ytdlp_binary_path(&app)?;
-    let (stream_url, quality_tag) = providers::indie::resolve_indie_stream(&ytdlp_bin, &title, &artist).await?;
+    let (stream_url, quality_tag) = providers::soundcloud::resolve_soundcloud_stream(&title, &artist).await?;
     let proxy_url = register_audio_stream_target(&stream_url, HashMap::new());
     Ok(serde_json::json!({
         "url": proxy_url,
         "qualityTag": quality_tag,
-        "source": "indie"
+        "source": "soundcloud"
     }))
 }
 
 #[tauri::command]
+async fn resolve_bandcamp_stream(
+    title: String,
+    artist: String,
+) -> Result<serde_json::Value, String> {
+    let stream_url = providers::bandcamp::resolve_bandcamp_stream(&title, &artist).await?;
+    let proxy_url = register_audio_stream_target(&stream_url, HashMap::new());
+    Ok(serde_json::json!({
+        "url": proxy_url,
+        "qualityTag": "Bandcamp · 128k MP3",
+        "source": "bandcamp"
+    }))
+}
+
+#[tauri::command]
+async fn resolve_archive_stream(
+    title: String,
+    artist: String,
+) -> Result<serde_json::Value, String> {
+    let (stream_url, quality_tag) = providers::archive::resolve_archive_stream(&title, &artist).await?;
+    let proxy_url = register_audio_stream_target(&stream_url, HashMap::new());
+    Ok(serde_json::json!({
+        "url": proxy_url,
+        "qualityTag": quality_tag,
+        "source": "archive"
+    }))
+}
+
+#[tauri::command]
+async fn search_radio_stations(
+    query: Option<String>,
+    tag: Option<String>,
+    country: Option<String>,
+    limit: Option<u32>,
+) -> Result<Vec<providers::radio::RadioStation>, String> {
+    providers::radio::search_radio_stations(query, tag, country, limit).await
+}
+
+#[tauri::command]
+async fn register_radio_click(station_id: String) -> Result<(), String> {
+    providers::radio::register_radio_click(&station_id).await
+}
+
+#[tauri::command]
 async fn resolve_innertube_stream(
-    state: tauri::State<'_, DbState>,
     video_id: String,
 ) -> Result<serde_json::Value, String> {
-    let cookie_setting = {
-        let conn_res = state.conn.lock();
-        if let Ok(conn) = conn_res {
-            let c_val = conn.query_row("SELECT value FROM settings WHERE key = 'youtube_cookies'", [], |r| r.get::<_, String>(0)).ok();
-            let c_path = conn.query_row("SELECT value FROM settings WHERE key = 'youtube_cookies_path'", [], |r| r.get::<_, String>(0)).ok();
-            c_val.or(c_path)
-        } else {
-            None
-        }
-    };
-    let cookie_header = cookie_setting.as_deref().and_then(providers::youtube::load_cookie_header_from_file_or_string);
     let t0 = std::time::Instant::now();
-    let inner = providers::youtube::resolve_innertube_direct(&video_id, cookie_header.as_deref()).await?;
+    let inner = providers::youtube::resolve_innertube_direct(&video_id, None).await?;
     let stream_url = register_audio_stream_target(&inner.url, inner.headers);
     Ok(serde_json::json!({
         "url": stream_url,
@@ -2870,7 +2786,7 @@ async fn sync_providers_config(
             if !trimmed.is_empty() {
                 trimmed.to_string()
             } else {
-                return Err("Remote URL cannot be empty".to_string());
+                providers::config::DEFAULT_PROVIDERS_CONFIG_URL.to_string()
             }
         } else {
             let conn_res = state.conn.lock().map_err(|e| e.to_string())?;
@@ -2878,7 +2794,7 @@ async fn sync_providers_config(
                 "SELECT value FROM settings WHERE key = 'providers_config_url'",
                 [],
                 |r| r.get::<_, String>(0),
-            ).map_err(|_| "No remote providers_config_url configured in settings".to_string())?
+            ).unwrap_or_else(|_| providers::config::DEFAULT_PROVIDERS_CONFIG_URL.to_string())
         }
     };
 
@@ -3141,8 +3057,8 @@ pub fn run() {
             let cfg_updater_app = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let db = cfg_updater_app.state::<DbState>();
-                let maybe_url = {
-                    if let Ok(conn) = db.conn.lock() {
+                let target_url = {
+                    let maybe_url = if let Ok(conn) = db.conn.lock() {
                         conn.query_row(
                             "SELECT value FROM settings WHERE key = 'providers_config_url'",
                             [],
@@ -3150,31 +3066,30 @@ pub fn run() {
                         ).ok()
                     } else {
                         None
-                    }
+                    };
+                    maybe_url.unwrap_or_else(|| providers::config::DEFAULT_PROVIDERS_CONFIG_URL.to_string())
                 };
 
-                if let Some(target_url) = maybe_url {
-                    let trimmed = target_url.trim().to_string();
-                    if !trimmed.is_empty() {
-                        let _ = tokio::time::timeout(
-                            std::time::Duration::from_secs(5),
-                            async {
-                                if let Ok((new_cfg, raw_text, now_str)) = providers::config::fetch_remote_config(&trimmed).await {
-                                    providers::config::apply_config(new_cfg, Some(now_str.clone())).await;
-                                    if let Ok(conn) = db.conn.lock() {
-                                        let _ = conn.execute(
-                                            "INSERT INTO settings (key, value) VALUES ('providers_config_json', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
-                                            rusqlite::params![raw_text],
-                                        );
-                                        let _ = conn.execute(
-                                            "INSERT INTO settings (key, value) VALUES ('providers_config_synced_at', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
-                                            rusqlite::params![now_str],
-                                        );
-                                    }
+                let trimmed = target_url.trim().to_string();
+                if !trimmed.is_empty() {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        async {
+                            if let Ok((new_cfg, raw_text, now_str)) = providers::config::fetch_remote_config(&trimmed).await {
+                                providers::config::apply_config(new_cfg, Some(now_str.clone())).await;
+                                if let Ok(conn) = db.conn.lock() {
+                                    let _ = conn.execute(
+                                        "INSERT INTO settings (key, value) VALUES ('providers_config_json', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                                        rusqlite::params![raw_text],
+                                    );
+                                    let _ = conn.execute(
+                                        "INSERT INTO settings (key, value) VALUES ('providers_config_synced_at', ?1) ON CONFLICT(key) DO UPDATE SET value = ?1",
+                                        rusqlite::params![now_str],
+                                    );
                                 }
                             }
-                        ).await;
-                    }
+                        }
+                    ).await;
                 }
             });
 
@@ -3239,12 +3154,11 @@ pub fn run() {
             proxy_audio_url,
             fetch_jiosaavn_api,
             exit_app,
-            test_lossless_provider,
-            resolve_lossless_stream,
-            test_deezer_arl,
-            test_personal_server,
-            resolve_personal_server_stream,
-            resolve_indie_stream,
+            resolve_soundcloud_stream,
+            resolve_bandcamp_stream,
+            resolve_archive_stream,
+            search_radio_stations,
+            register_radio_click,
             resolve_innertube_stream,
             get_providers_config_status,
             sync_providers_config,

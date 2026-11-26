@@ -113,6 +113,9 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const isLiveRadio = Boolean((currentTrack as any)?.isLiveRadio || currentTrack?.provider === 'radio');
+    if (isLiveRadio) return;
+
     const duration = getAudioDuration();
     if (duration <= 0) return;
 
@@ -295,7 +298,16 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
       const shownSec = Math.floor(shownFraction * (duration > 0 ? duration : 0));
       const durSec = Math.floor(duration);
 
-      if (shownSec !== anim.lastCurSec || durSec !== anim.lastDurSec) {
+      const isLiveRadio = Boolean((currentTrack as any)?.isLiveRadio || currentTrack?.provider === 'radio');
+
+      if (isLiveRadio) {
+        if (currentTimeTextRef.current && currentTimeTextRef.current.textContent !== 'LIVE') {
+          currentTimeTextRef.current.textContent = 'LIVE';
+        }
+        if (durationTextRef.current && durationTextRef.current.textContent !== 'RADIO') {
+          durationTextRef.current.textContent = 'RADIO';
+        }
+      } else if (shownSec !== anim.lastCurSec || durSec !== anim.lastDurSec) {
         anim.lastCurSec = shownSec;
         anim.lastDurSec = durSec;
 

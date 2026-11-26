@@ -15,6 +15,7 @@ import { PlaylistDetailPage } from "./pages/PlaylistDetailPage";
 import { NowPlayingPage } from "./pages/NowPlayingPage";
 import { LyricsPage } from "./pages/LyricsPage";
 import { LoginPage } from "./pages/LoginPage";
+import { RadioPage } from "./pages/RadioPage";
 import { AnimatePresence, motion } from "framer-motion";
 import { Toaster } from "sonner";
 import "./App.css";
@@ -32,6 +33,9 @@ function AppRouter() {
     }
     if (cleanPath.startsWith("/search")) {
       return <SearchPage />;
+    }
+    if (cleanPath.startsWith("/radio")) {
+      return <RadioPage />;
     }
     if (cleanPath.startsWith("/library/downloaded")) {
       return <DownloadedPage />;
