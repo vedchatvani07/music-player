@@ -25,9 +25,8 @@ export const EqualizerBars: React.FC<EqualizerBarsProps> = ({
 
   const { container, barWidth } = sizeMap[size] || sizeMap.md;
 
-  // Warm analog gold gradient matching vintage studio meters & amber tubes
-  const defaultGradient =
-    'bg-gradient-to-t from-orange-600 via-primary to-amber-300 shadow-[0_0_8px_rgba(245,158,11,0.6)]';
+  // Clean, crisp white equalizer bars matching Apple Music & minimalist aesthetics
+  const defaultGradient = 'bg-white';
   const colorClass = barColor || defaultGradient;
 
   return (

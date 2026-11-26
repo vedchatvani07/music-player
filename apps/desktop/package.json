@@ -9,7 +9,6 @@
     "preview": "vite preview",
     "tauri": "tauri",
     "hallmark": "hallmark audit",
-    "hallmark:card": "hallmark audit src/components/YourCardComponent.tsx",
     "hallmark:track": "hallmark audit ../../packages/ui/src/components/ui/TrackCard.tsx",
     "hallmark:album": "hallmark audit ../../packages/ui/src/components/ui/AlbumCard.tsx",
     "hallmark:artist": "hallmark audit ../../packages/ui/src/components/ui/ArtistCard.tsx"
@@ -17,6 +16,7 @@
   "dependencies": {
     "@melo/ui": "*",
     "@tauri-apps/api": "^2",
+    "@tauri-apps/plugin-http": "^2.8.0",
     "@tauri-apps/plugin-opener": "^2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",

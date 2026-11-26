@@ -23,7 +23,7 @@ export const ArtistCard: React.FC<ArtistCardProps> = ({ artist }) => {
 
   return (
     <Link
-      href={`/artist/${encodeURIComponent(artist.id)}`}
+      href={`/artist/${encodeURIComponent(artist.name || artist.id)}`}
       onMouseEnter={handleMouseEnter}
       className="group flex flex-col items-center p-4 rounded-2xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-primary/40 transition-all duration-300 hover:shadow-[0_8px_30px_rgba(236,72,153,0.15)] text-center cursor-pointer"
     >

@@ -2,7 +2,7 @@
 
 import React from 'react';
 import { Library, Music2 } from 'lucide-react';
-import { Track } from '@/store/usePlayerStore';
+import { Track, getTrackArt } from '@/store/usePlayerStore';
 
 interface PlaylistCoverProps {
   tracks?: Track[] | any[];
@@ -12,7 +12,13 @@ interface PlaylistCoverProps {
 
 export function PlaylistCover({ tracks = [], className = '', size = 'md' }: PlaylistCoverProps) {
   // Extract up to 4 album arts with valid URLs
-  const validTracks = tracks.filter((t) => Boolean(t && t.albumArt));
+  const validTracks = (tracks || [])
+    .map((t) => {
+      if (!t) return null;
+      const art = getTrackArt(t);
+      return art ? { ...t, albumArt: art } : null;
+    })
+    .filter(Boolean) as Track[];
   const count = validTracks.length;
 
   if (count >= 4) {

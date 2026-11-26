@@ -354,7 +354,7 @@ export default function SearchPage() {
                     <div className="flex flex-col sm:flex-row items-center sm:items-start gap-6 p-6 rounded-2xl bg-white/[0.04] border border-white/10 hover:border-primary/40 transition-all max-w-xl shadow-xl">
                       {/* Circular Avatar */}
                       <Link
-                        href={`/artist/${encodeURIComponent(topResult.id)}`}
+                        href={`/artist/${encodeURIComponent(topResult.name || topResult.id)}`}
                         className="relative w-28 h-28 rounded-full overflow-hidden shrink-0 border-2 border-primary/50 shadow-lg group"
                       >
                         {topResult.thumbnail ? (
@@ -379,7 +379,7 @@ export default function SearchPage() {
                           Artist
                         </span>
                         <Link
-                          href={`/artist/${encodeURIComponent(topResult.id)}`}
+                          href={`/artist/${encodeURIComponent(topResult.name || topResult.id)}`}
                           className="text-2xl font-black text-white hover:text-primary transition-colors line-clamp-1 mb-1"
                         >
                           {topResult.name}
@@ -391,7 +391,7 @@ export default function SearchPage() {
                         )}
 
                         <Link
-                          href={`/artist/${encodeURIComponent(topResult.id)}`}
+                          href={`/artist/${encodeURIComponent(topResult.name || topResult.id)}`}
                           className="inline-flex items-center gap-2 px-5 py-2 rounded-full bg-gradient-to-tr from-purple-400 via-primary to-purple-200 text-black font-bold text-xs shadow-md hover:scale-105 transition-transform"
                         >
                           <span>View Artist</span>

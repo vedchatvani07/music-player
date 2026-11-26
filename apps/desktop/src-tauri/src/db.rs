@@ -173,6 +173,11 @@ impl DbState {
                 last_synced_at INTEGER NOT NULL,
                 etag           TEXT
             );
+
+            CREATE INDEX IF NOT EXISTS idx_history_played_at ON history(played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_history_track_id ON history(track_id);
+            CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pos ON playlist_tracks(playlist_id, position);
+            CREATE INDEX IF NOT EXISTS idx_favorites_added ON favorites(added_at DESC);
             "#,
         )?;
 
@@ -190,6 +195,55 @@ impl DbState {
         let _ = conn.execute("UPDATE favorites SET updated_at = added_at WHERE updated_at = 0 OR updated_at IS NULL", []);
         let _ = conn.execute("UPDATE favorites SET is_deleted = 0 WHERE is_deleted IS NULL", []);
 
+        // Self-healing migration: Backfill albumArt for any playlist tracks missing cover art
+        if let Ok(mut stmt) = conn.prepare("SELECT playlist_id, track_id, track_json FROM playlist_tracks WHERE track_json NOT LIKE '%albumArt%'") {
+            let rows: Vec<(String, String, String)> = stmt.query_map([], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            }).map(|it| it.filter_map(|r| r.ok()).collect()).unwrap_or_default();
+
+            for (pl_id, tr_id, tr_json) in rows {
+                if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&tr_json) {
+                    let tid = val.get("providerTrackId")
+                        .or_else(|| val.get("id"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                        .unwrap_or(tr_id.clone());
+
+                    if tid.len() == 11 {
+                        val["albumArt"] = serde_json::Value::String(format!("https://i.ytimg.com/vi/{}/hqdefault.jpg", tid));
+                        if val.get("provider").is_none() {
+                            val["provider"] = serde_json::Value::String("youtube".to_string());
+                        }
+                        if val.get("providerTrackId").is_none() {
+                            val["providerTrackId"] = serde_json::Value::String(tid.clone());
+                        }
+                        let _ = conn.execute(
+                            "UPDATE playlist_tracks SET track_json = ?1 WHERE playlist_id = ?2 AND track_id = ?3",
+                            params![serde_json::to_string(&val).unwrap_or(tr_json), pl_id, tr_id],
+                        );
+                    }
+                }
+            }
+        }
+
+        // Backfill playlists cover_image if empty using first track
+        let _ = conn.execute(
+            r#"
+            UPDATE playlists
+            SET cover_image = (
+                SELECT json_extract(track_json, '$.albumArt')
+                FROM playlist_tracks
+                WHERE playlist_tracks.playlist_id = playlists.id
+                  AND playlist_tracks.is_deleted = 0
+                  AND json_extract(track_json, '$.albumArt') IS NOT NULL
+                ORDER BY position ASC
+                LIMIT 1
+            )
+            WHERE cover_image IS NULL OR cover_image = ''
+            "#,
+            [],
+        );
+
         Ok(Self {
             conn: Mutex::new(conn),
             db_path: path.to_path_buf(),
@@ -200,7 +254,7 @@ impl DbState {
 // ── Database Operations & Tauri Commands ─────────────────────────────────────
 
 #[tauri::command]
-pub fn db_get_setting(state: tauri::State<'_, DbState>, key: String) -> Result<Option<String>, String> {
+pub async fn db_get_setting(state: tauri::State<'_, DbState>, key: String) -> Result<Option<String>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn.prepare("SELECT value FROM settings WHERE key = ?1").map_err(|e| e.to_string())?;
     let res = stmt.query_row(params![key], |r| r.get(0));
@@ -212,7 +266,7 @@ pub fn db_get_setting(state: tauri::State<'_, DbState>, key: String) -> Result<O
 }
 
 #[tauri::command]
-pub fn db_set_setting(state: tauri::State<'_, DbState>, key: String, value: String) -> Result<(), String> {
+pub async fn db_set_setting(state: tauri::State<'_, DbState>, key: String, value: String) -> Result<(), String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     conn.execute(
         "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = ?2",
@@ -222,7 +276,7 @@ pub fn db_set_setting(state: tauri::State<'_, DbState>, key: String, value: Stri
 }
 
 #[tauri::command]
-pub fn db_save_playlist(
+pub async fn db_save_playlist(
     state: tauri::State<'_, DbState>,
     id: String,
     name: String,
@@ -260,7 +314,25 @@ pub fn db_save_playlist(
 }
 
 #[tauri::command]
-pub fn db_get_playlists(state: tauri::State<'_, DbState>) -> Result<Vec<LocalPlaylist>, String> {
+pub async fn update_playlist_name(
+    state: tauri::State<'_, DbState>,
+    playlist_id: String,
+    new_name: String,
+) -> Result<bool, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "UPDATE playlists SET name = ?1, updated_at = ?2 WHERE id = ?3",
+        params![new_name, now, playlist_id],
+    ).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub async fn db_get_playlists(state: tauri::State<'_, DbState>) -> Result<Vec<LocalPlaylist>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT id, name, description, cover_image, created_at, updated_at FROM playlists WHERE is_deleted = 0 ORDER BY updated_at DESC")
@@ -287,7 +359,7 @@ pub fn db_get_playlists(state: tauri::State<'_, DbState>) -> Result<Vec<LocalPla
 }
 
 #[tauri::command]
-pub fn db_delete_playlist(state: tauri::State<'_, DbState>, id: String) -> Result<bool, String> {
+pub async fn db_delete_playlist(state: tauri::State<'_, DbState>, id: String) -> Result<bool, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -309,7 +381,7 @@ pub fn db_delete_playlist(state: tauri::State<'_, DbState>, id: String) -> Resul
 }
 
 #[tauri::command]
-pub fn db_add_track_to_playlist(
+pub async fn db_add_track_to_playlist(
     state: tauri::State<'_, DbState>,
     playlist_id: String,
     track_id: String,
@@ -360,7 +432,7 @@ pub fn db_add_track_to_playlist(
 }
 
 #[tauri::command]
-pub fn db_remove_track_from_playlist(
+pub async fn db_remove_track_from_playlist(
     state: tauri::State<'_, DbState>,
     playlist_id: String,
     track_id: String,
@@ -385,7 +457,7 @@ pub fn db_remove_track_from_playlist(
 }
 
 #[tauri::command]
-pub fn db_set_playlist_tracks(
+pub async fn db_set_playlist_tracks(
     state: tauri::State<'_, DbState>,
     playlist_id: String,
     tracks: Vec<String>,
@@ -448,7 +520,7 @@ pub fn db_set_playlist_tracks(
 }
 
 #[tauri::command]
-pub fn db_get_playlist_tracks(state: tauri::State<'_, DbState>, playlist_id: String) -> Result<Vec<String>, String> {
+pub async fn db_get_playlist_tracks(state: tauri::State<'_, DbState>, playlist_id: String) -> Result<Vec<String>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT track_json FROM playlist_tracks WHERE playlist_id = ?1 AND is_deleted = 0 ORDER BY position ASC")
@@ -463,7 +535,7 @@ pub fn db_get_playlist_tracks(state: tauri::State<'_, DbState>, playlist_id: Str
 }
 
 #[tauri::command]
-pub fn db_toggle_favorite(
+pub async fn db_toggle_favorite(
     state: tauri::State<'_, DbState>,
     track_id: String,
     track_json: String,
@@ -511,7 +583,7 @@ pub fn db_toggle_favorite(
 }
 
 #[tauri::command]
-pub fn db_get_favorites(state: tauri::State<'_, DbState>) -> Result<Vec<String>, String> {
+pub async fn db_get_favorites(state: tauri::State<'_, DbState>) -> Result<Vec<String>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare("SELECT track_json FROM favorites WHERE is_deleted = 0 ORDER BY updated_at DESC")
@@ -526,35 +598,161 @@ pub fn db_get_favorites(state: tauri::State<'_, DbState>) -> Result<Vec<String>,
 }
 
 #[tauri::command]
-pub fn db_add_history(state: tauri::State<'_, DbState>, track_id: String, track_json: String) -> Result<(), String> {
+pub async fn db_add_history(state: tauri::State<'_, DbState>, track_id: String, track_json: String) -> Result<(), String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
-    // Delete old instances of this track so it is moved to the front and doesn't duplicate
-    let _ = conn.execute(
-        "DELETE FROM history WHERE track_id = ?1",
-        params![&track_id],
-    );
-
+    // Keep history additive for play stats, while maintaining fast queries
     conn.execute(
         "INSERT INTO history (track_id, track_json, played_at) VALUES (?1, ?2, ?3)",
         params![track_id, track_json, now],
     ).map_err(|e| e.to_string())?;
+
+    // Prune excessive ancient history (> 10,000 items) only when count exceeds threshold to avoid unindexed scans on every play
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0)).unwrap_or(0);
+    if count > 10500 {
+        let _ = conn.execute(
+            "DELETE FROM history WHERE id NOT IN (SELECT id FROM history ORDER BY played_at DESC LIMIT 10000)",
+            [],
+        );
+    }
+
     Ok(())
 }
 
 #[tauri::command]
-pub fn db_get_history(state: tauri::State<'_, DbState>, limit: Option<i32>) -> Result<Vec<String>, String> {
+pub async fn db_get_history(state: tauri::State<'_, DbState>, limit: Option<i32>) -> Result<Vec<String>, String> {
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let max = limit.unwrap_or(50);
     let mut stmt = conn
-        .prepare("SELECT track_json FROM history ORDER BY played_at DESC LIMIT ?1")
+        .prepare(
+            r#"
+            SELECT track_json, COUNT(*) as play_count, MAX(played_at) as last_played
+            FROM history
+            GROUP BY track_id
+            ORDER BY MAX(played_at) DESC
+            LIMIT ?1
+            "#,
+        )
         .map_err(|e| e.to_string())?;
 
-    let rows = stmt.query_map(params![max], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map(params![max], |r| {
+        let json_str: String = r.get(0)?;
+        let play_count: i64 = r.get(1)?;
+        let last_played: i64 = r.get(2)?;
+        Ok((json_str, play_count, last_played))
+    }).map_err(|e| e.to_string())?;
+
+    let mut list = Vec::new();
+    for row in rows {
+        let (json_str, play_count, last_played) = row.map_err(|e| e.to_string())?;
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("playCount".to_string(), serde_json::json!(play_count));
+                obj.insert("playedAt".to_string(), serde_json::json!(last_played));
+                let dur = obj.get("duration").and_then(|d| d.as_f64()).unwrap_or(180.0);
+                let total_sec = (play_count as f64) * dur;
+                obj.insert("totalSecondsStreamed".to_string(), serde_json::json!(total_sec));
+                obj.insert("minutesStreamed".to_string(), serde_json::json!((total_sec / 60.0).round().max(1.0) as i64));
+            }
+            if let Ok(updated_str) = serde_json::to_string(&val) {
+                list.push(updated_str);
+                continue;
+            }
+        }
+        list.push(json_str);
+    }
+    Ok(list)
+}
+
+/// Smart Dynamic Playlist: Top 25 most played tracks from the past 30 days
+#[tauri::command]
+pub async fn db_get_most_played_month(state: tauri::State<'_, DbState>, limit: Option<i32>) -> Result<Vec<String>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let max = limit.unwrap_or(25);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // 30 days cutoff in milliseconds
+    let cutoff = now.saturating_sub(30 * 24 * 60 * 60 * 1000);
+
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT track_json, COUNT(*) as play_count, MAX(played_at) as last_played
+            FROM history
+            WHERE played_at >= ?1
+            GROUP BY track_id
+            ORDER BY COUNT(*) DESC, MAX(played_at) DESC
+            LIMIT ?2
+            "#,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt.query_map(params![cutoff, max], |r| {
+        let json_str: String = r.get(0)?;
+        let play_count: i64 = r.get(1)?;
+        let last_played: i64 = r.get(2)?;
+        Ok((json_str, play_count, last_played))
+    }).map_err(|e| e.to_string())?;
+
+    let mut list = Vec::new();
+    for row in rows {
+        let (json_str, play_count, last_played) = row.map_err(|e| e.to_string())?;
+        if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&json_str) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("playCount".to_string(), serde_json::json!(play_count));
+                obj.insert("playedAt".to_string(), serde_json::json!(last_played));
+                let dur = obj.get("duration").and_then(|d| d.as_f64()).unwrap_or(180.0);
+                let total_sec = (play_count as f64) * dur;
+                obj.insert("totalSecondsStreamed".to_string(), serde_json::json!(total_sec));
+                obj.insert("minutesStreamed".to_string(), serde_json::json!((total_sec / 60.0).round().max(1.0) as i64));
+            }
+            if let Ok(updated_str) = serde_json::to_string(&val) {
+                list.push(updated_str);
+                continue;
+            }
+        }
+        list.push(json_str);
+    }
+    Ok(list)
+}
+
+/// Smart Dynamic Playlist: Songs in Liked/Favorites not played in > 3 weeks (21 days)
+#[tauri::command]
+pub async fn db_get_forgotten_favorites(state: tauri::State<'_, DbState>, limit: Option<i32>) -> Result<Vec<String>, String> {
+    let conn = state.conn.lock().map_err(|e| e.to_string())?;
+    let max = limit.unwrap_or(50);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    // 21 days cutoff in milliseconds
+    let cutoff = now.saturating_sub(21 * 24 * 60 * 60 * 1000);
+
+    let mut stmt = conn
+        .prepare(
+            r#"
+            SELECT f.track_json
+            FROM favorites f
+            LEFT JOIN (
+                SELECT track_id, MAX(played_at) as last_played
+                FROM history
+                GROUP BY track_id
+            ) h ON f.track_id = h.track_id
+            WHERE f.is_deleted = 0
+              AND (h.last_played IS NULL OR h.last_played < ?1)
+            ORDER BY COALESCE(h.last_played, f.added_at) ASC
+            LIMIT ?2
+            "#,
+        )
+        .map_err(|e| e.to_string())?;
+
+    let rows = stmt.query_map(params![cutoff, max], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
     let mut list = Vec::new();
     for track_str in rows {
         list.push(track_str.map_err(|e| e.to_string())?);
@@ -566,7 +764,7 @@ pub fn db_get_history(state: tauri::State<'_, DbState>, limit: Option<i32>) -> R
 
 /// Exports local changes (or full database state if since_timestamp == 0) for cloud sync
 #[tauri::command]
-pub fn db_export_sync_data(
+pub async fn db_export_sync_data(
     state: tauri::State<'_, DbState>,
     since_timestamp: Option<i64>,
 ) -> Result<SyncPayload, String> {
@@ -678,7 +876,7 @@ pub fn db_export_sync_data(
 
 /// Atomically merges remote changes into local database using row-level timestamps (Last-Write-Wins)
 #[tauri::command]
-pub fn db_merge_sync_data(
+pub async fn db_merge_sync_data(
     state: tauri::State<'_, DbState>,
     payload: SyncPayload,
 ) -> Result<MergeStats, String> {
@@ -868,7 +1066,7 @@ pub fn db_merge_sync_data(
 
 /// Reads the local database.sqlite binary for uploading to Google Drive AppData
 #[tauri::command]
-pub fn db_export_sqlite(state: tauri::State<'_, DbState>) -> Result<Vec<u8>, String> {
+pub async fn db_export_sqlite(state: tauri::State<'_, DbState>) -> Result<Vec<u8>, String> {
     // Flush WAL checkpoints to main db file before snapshotting
     let conn = state.conn.lock().map_err(|e| e.to_string())?;
     let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);");
@@ -879,7 +1077,7 @@ pub fn db_export_sqlite(state: tauri::State<'_, DbState>) -> Result<Vec<u8>, Str
 
 /// Restores the local database.sqlite from Google Drive backup
 #[tauri::command]
-pub fn db_import_sqlite(state: tauri::State<'_, DbState>, data: Vec<u8>) -> Result<bool, String> {
+pub async fn db_import_sqlite(state: tauri::State<'_, DbState>, data: Vec<u8>) -> Result<bool, String> {
     if data.is_empty() {
         return Err("Cannot import empty database".to_string());
     }

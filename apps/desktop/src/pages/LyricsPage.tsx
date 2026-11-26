@@ -100,11 +100,11 @@ export function LyricsPage() {
       {/* Main Lyrics Area */}
       <div className="flex-grow overflow-hidden relative">
         {isLoading ? (
-          <div className="p-8 space-y-5 animate-pulse max-w-xl">
+          <div className="p-8 space-y-5 max-w-xl">
             {[1, 2, 3, 4, 5, 6, 7].map((i) => (
               <div
                 key={i}
-                className="h-8 bg-white/5 rounded-lg"
+                className="h-8 melo-skeleton rounded-lg"
                 style={{ width: `${Math.min(95, 40 + i * 9)}%` }}
               />
             ))}

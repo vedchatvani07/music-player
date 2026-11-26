@@ -29,14 +29,14 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
-type SearchCategory = 'all' | 'song' | 'album' | 'artist' | 'playlist';
+type SearchCategory = 'all' | 'songs' | 'albums' | 'artists' | 'playlists' | 'song' | 'album' | 'artist' | 'playlist';
 
 const CATEGORIES: { id: SearchCategory; label: string }[] = [
   { id: 'all', label: 'All' },
-  { id: 'song', label: 'Songs' },
-  { id: 'album', label: 'Albums' },
-  { id: 'artist', label: 'Artists' },
-  { id: 'playlist', label: 'Community Playlists' },
+  { id: 'songs', label: 'Songs' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'artists', label: 'Artists' },
+  { id: 'playlists', label: 'Community Playlists' },
 ];
 
 function useDebounce<T>(value: T, delay: number): T {
@@ -164,14 +164,37 @@ export function SearchPage() {
   const albums = results?.albums || [];
   const artists = results?.artists || [];
   const playlists = results?.playlists || [];
-  const topResult = results?.topResult;
+
+  const cleanQueryCore = (searchTrigger || debouncedQuery).trim().toLowerCase().replace(/^the\s+/i, '').trim();
+  const topArtistMatch =
+    artists.find(
+      (a) =>
+        a.name.toLowerCase().trim() === (searchTrigger || debouncedQuery).trim().toLowerCase() ||
+        a.name.toLowerCase().replace(/^the\s+/i, '').trim() === cleanQueryCore
+    ) ||
+    (artists.length > 0 &&
+    cleanQueryCore.length >= 3 &&
+    artists[0].name.toLowerCase().replace(/^the\s+/i, '').trim().startsWith(cleanQueryCore)
+      ? artists[0]
+      : null);
+
+  const topResult =
+    category === 'all' && topArtistMatch
+      ? {
+          type: 'artist' as const,
+          id: topArtistMatch.name,
+          name: topArtistMatch.name,
+          subscribers: topArtistMatch.subscribers,
+          thumbnail: topArtistMatch.thumbnail,
+        }
+      : results?.topResult;
 
   const handleTopResultClick = () => {
     if (!topResult) return;
     const isArtist = topResult.type === 'artist' || (!topResult.providerTrackId && !topResult.albumArt && (topResult.subscribers || topResult.name));
     
     if (isArtist) {
-      const artistKey = topResult.id || topResult.name || topResult.title;
+      const artistKey = topResult.name || topResult.id || topResult.title;
       if (artistKey) {
         router.push(`/artist/${encodeURIComponent(artistKey)}`);
       }
@@ -313,8 +336,8 @@ export function SearchPage() {
         </div>
       ) : searchTrigger && (
         <div className="space-y-10">
-          {/* Top Result + Quick Songs Grid */}
-          {(category === 'all' || category === 'song') && songs.length > 0 && (
+          {/* 1. Top Result + Quick Songs Grid (ONLY on 'all' or 'songs' tab) */}
+          {(category === 'all' || category === 'songs' || category === 'song') && (songs.length > 0 || topResult) && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               {topResult && (
                 <div 
@@ -362,7 +385,7 @@ export function SearchPage() {
                           e.stopPropagation();
                           handleTopResultClick();
                         }}
-                        className="w-fit px-5 py-2.5 rounded-full bg-gradient-to-r from-primary to-accent hover:from-primary/90 hover:to-accent/90 text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-primary/30 transition-all active:scale-95 cursor-pointer"
+                        className="w-fit px-5 py-2.5 rounded-full bg-primary hover:brightness-110 text-zinc-950 font-bold text-xs flex items-center gap-2 shadow-lg transition-all active:scale-95 cursor-pointer"
                       >
                         <span>View Artist</span>
                         <ChevronRight className="w-3.5 h-3.5" />
@@ -394,69 +417,105 @@ export function SearchPage() {
                 </div>
               )}
 
-              <div className={`space-y-2 ${topResult ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
-                <h3 className="text-lg font-bold text-white mb-3">Songs</h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {songs.slice(0, 6).map((track, idx) => (
-                    <div
-                      key={idx}
-                      onClick={() => setQueue(songs, idx, { type: 'custom', name: `Search: ${searchTrigger}` })}
-                      className="flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-all cursor-pointer group"
-                    >
-                      <img
-                        src={track.albumArt || (track as any).thumbnail || ''}
-                        alt={track.title}
-                        className="w-12 h-12 rounded-xl object-cover shrink-0"
-                      />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-sm font-semibold text-white truncate group-hover:text-primary transition-colors">{track.title}</p>
-                        <p className="text-xs text-zinc-400 truncate">{track.artist}</p>
+              {songs.length > 0 && (
+                <div className={`space-y-2 ${topResult ? 'lg:col-span-2' : 'lg:col-span-3'}`}>
+                  <h3 className="text-lg font-bold text-white mb-3">Songs</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {songs.slice(0, 6).map((track, idx) => (
+                      <div
+                        key={idx}
+                        onClick={() => setQueue(songs, idx, { type: 'custom', name: `Search: ${searchTrigger}` })}
+                        className="flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-all cursor-pointer group"
+                      >
+                        <img
+                          src={track.albumArt || (track as any).thumbnail || ''}
+                          alt={track.title}
+                          className="w-12 h-12 rounded-xl object-cover shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm font-semibold text-white truncate group-hover:text-primary transition-colors">{track.title}</p>
+                          <p className="text-xs text-zinc-400 truncate">{track.artist}</p>
+                        </div>
+                        <Play className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mr-2" />
                       </div>
-                      <Play className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mr-2" />
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
-          {/* Full Song Shelf */}
-          {songs.length > 6 && (
-            <div className="space-y-4">
-              <h3 className="text-xl font-bold text-white">All Matching Songs</h3>
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                {songs.map((track, idx) => (
-                  <TrackCard
-                    key={`${track.providerTrackId || track.id}-${idx}`}
-                    track={track}
-                    contextQueue={songs}
-                    trackIndex={idx}
-                    queueSource={{ type: 'custom', name: `Search: ${searchTrigger}` }}
-                  />
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Artists */}
-          {artists.length > 0 && (
+          {/* 2. Artists Section (Appears immediately below Top Result on 'all' tab, or exclusively on 'artists' tab) */}
+          {(category === 'all' || category === 'artists' || category === 'artist') && artists.length > 0 && (
             <div className="space-y-4">
               <h3 className="text-xl font-bold text-white">Artists</h3>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
                 {artists.map((artist, idx) => (
-                  <ArtistCard key={idx} artist={artist} />
+                  <div
+                    key={idx}
+                    onClick={() => router.push(`/artist/${encodeURIComponent(artist.name || artist.id)}`)}
+                    className="cursor-pointer"
+                  >
+                    <ArtistCard artist={artist} />
+                  </div>
                 ))}
               </div>
             </div>
           )}
 
-          {/* Albums */}
-          {albums.length > 0 && (
+          {/* 3. Albums Section (Appears below Artists on 'all' tab, or exclusively on 'albums' tab) */}
+          {(category === 'all' || category === 'albums' || category === 'album') && albums.length > 0 && (
             <div className="space-y-4">
               <h3 className="text-xl font-bold text-white">Albums</h3>
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
                 {albums.map((album, idx) => (
                   <AlbumCard key={idx} album={album} />
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 4. Community Playlists (Appears below Albums on 'all' tab, or exclusively on 'playlists' tab) */}
+          {(category === 'all' || category === 'playlists' || category === 'playlist') && playlists.length > 0 && (
+            <div className="space-y-4">
+              <h3 className="text-xl font-bold text-white">Community Playlists</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-4">
+                {playlists.map((pl, idx) => (
+                  <div
+                    key={idx}
+                    onClick={() => router.push(`/library/${encodeURIComponent(pl.id)}`)}
+                    className="p-4 rounded-2xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-primary/40 transition-all cursor-pointer group"
+                  >
+                    <div className="w-full aspect-square rounded-xl overflow-hidden mb-3 bg-zinc-800 relative">
+                      {pl.thumbnail ? (
+                        <img src={pl.thumbnail} alt={pl.title} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                          <ListMusic className="w-8 h-8" />
+                        </div>
+                      )}
+                    </div>
+                    <h4 className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors">{pl.title}</h4>
+                    <p className="text-xs text-zinc-400 truncate mt-0.5">{pl.author} • {pl.itemCount}</p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 5. All Matching Songs (Strictly guarded: ONLY on 'all' or 'songs' tab, at the bottom!) */}
+          {(category === 'all' || category === 'songs' || category === 'song') && (category === 'all' ? songs.length > 6 : songs.length > 0) && (
+            <div className="space-y-4">
+              <h3 className="text-xl font-bold text-white">All Matching Songs</h3>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                {(category === 'all' ? songs.slice(6) : songs).map((track, idx) => (
+                  <TrackCard
+                    key={`${track.providerTrackId || track.id}-${idx}`}
+                    track={track}
+                    contextQueue={songs}
+                    trackIndex={category === 'all' ? idx + 6 : idx}
+                    queueSource={{ type: 'custom', name: `Search: ${searchTrigger}` }}
+                  />
                 ))}
               </div>
             </div>

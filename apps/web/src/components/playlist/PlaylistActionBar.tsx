@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Play, Shuffle, Edit3, Trash2, Sparkles } from 'lucide-react';
+import { Play, Shuffle, Edit3, Trash2, Sparkles, FolderInput } from 'lucide-react';
 import { Track } from '@/store/usePlayerStore';
 
 interface PlaylistActionBarProps {
@@ -10,6 +10,7 @@ interface PlaylistActionBarProps {
   onSmartShuffle: () => void;
   onEdit?: () => void;
   onDelete?: () => void;
+  onImport?: () => void;
   isPlayingThis?: boolean;
 }
 
@@ -29,6 +30,7 @@ export function PlaylistActionBar({
   onSmartShuffle,
   onEdit,
   onDelete,
+  onImport,
   isPlayingThis = false,
 }: PlaylistActionBarProps) {
   const count = tracks.length;
@@ -63,6 +65,17 @@ export function PlaylistActionBar({
             <span className="relative inline-flex rounded-full h-1.5 w-1.5 bg-emerald-500"></span>
           </span>
         </button>
+
+        {/* Import Songs */}
+        {onImport && (
+          <button
+            onClick={onImport}
+            className="p-3 rounded-full bg-white/5 hover:bg-white/10 text-muted-foreground hover:text-white border border-white/10 hover:scale-105 active:scale-95 transition-all"
+            title="Import songs from Spotify / YouTube / Apple Music into this playlist"
+          >
+            <FolderInput className="w-4 h-4" />
+          </button>
+        )}
 
         {/* Edit Playlist */}
         {onEdit && (

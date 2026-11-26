@@ -27,6 +27,11 @@
   --animate-spin-vinyl: spin-disc 2.8s linear infinite;
 }
 
+:root {
+  --primary-glow: rgba(245, 158, 11, 0.45);
+  --primary-glow-subtle: rgba(245, 158, 11, 0.2);
+}
+
 body {
   background-color: var(--color-background);
   color: var(--color-foreground);
@@ -35,9 +40,8 @@ body {
   padding: 0;
   overflow-x: hidden;
   background-image: 
-    radial-gradient(ellipse 80% 50% at 50% -20%, rgba(245, 158, 11, 0.04), transparent 70%),
-    radial-gradient(ellipse 60% 40% at 90% 80%, rgba(234, 88, 12, 0.02), transparent 60%);
-  background-attachment: fixed;
+    radial-gradient(ellipse 80% 50% at 50% -20%, var(--primary-glow-subtle, rgba(245, 158, 11, 0.04)), transparent 70%),
+    radial-gradient(ellipse 60% 40% at 90% 80%, rgba(255, 255, 255, 0.015), transparent 60%);
 }
 
 /* ── Liquid Glass Design System (Optically Saturated, Crystalline Translucent) ── */
@@ -62,13 +66,12 @@ body {
       0 8px 32px 0 rgba(0, 0, 0, 0.45);
     border-radius: 9999px; /* pill shape */
     
-    /* Deep blur + optical saturation */
-    -webkit-backdrop-filter: blur(28px) saturate(135%);
-    backdrop-filter: blur(28px) saturate(135%);
+    /* Fast optical blur */
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
     
     /* Hardware acceleration */
     transform: translateZ(0);
-    will-change: transform, width, height, border-radius;
     overflow: hidden;
     transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -93,27 +96,24 @@ body {
     -webkit-backdrop-filter: blur(20px) saturate(140%);
     backdrop-filter: blur(20px) saturate(140%);
     transform: translateZ(0);
-    will-change: transform;
   }
 
   .liquid-glass-card {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.06) 0%, rgba(255, 255, 255, 0.01) 100%), rgba(24, 24, 27, 0.65);
+    background: rgba(24, 24, 27, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.10);
     box-shadow: 
       inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.15),
       0 10px 30px -5px rgba(0, 0, 0, 0.50);
     transform: translateZ(0);
-    will-change: transform, border-color, box-shadow;
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .liquid-glass-card:hover {
     background: linear-gradient(135deg, rgba(255, 255, 255, 0.09) 0%, rgba(255, 255, 255, 0.02) 100%), rgba(39, 39, 42, 0.75);
-    border-color: rgba(245, 158, 11, 0.35);
+    border-color: rgba(255, 255, 255, 0.22);
     box-shadow: 
       inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.22),
-      0 14px 40px -8px rgba(0, 0, 0, 0.60),
-      0 0 20px -4px rgba(245, 158, 11, 0.15);
+      0 14px 40px -8px rgba(0, 0, 0, 0.70);
     transform: translateY(-2px);
   }
 
@@ -131,19 +131,19 @@ body {
     box-shadow: 
       inset 0 1px 1px rgba(255, 255, 255, 0.20),
       0 4px 12px rgba(0, 0, 0, 0.25);
-    -webkit-backdrop-filter: blur(28px) saturate(135%);
-    backdrop-filter: blur(28px) saturate(135%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
     border-radius: 9999px;
     transform: translateZ(0);
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
   .liquid-glass-pill:hover {
-    background: rgba(245, 158, 11, 0.15);
-    border-color: rgba(245, 158, 11, 0.40);
+    background: rgba(255, 255, 255, 0.12);
+    border-color: rgba(255, 255, 255, 0.28);
     box-shadow: 
-      inset 0 1px 1px rgba(255, 255, 255, 0.30),
-      0 0 16px rgba(245, 158, 11, 0.25);
+      inset 0 1px 1px rgba(255, 255, 255, 0.25),
+      0 4px 16px rgba(0, 0, 0, 0.40);
   }
 
   .liquid-glass-dropdown {
@@ -211,11 +211,10 @@ body {
 
   .glass-card:hover {
     background: rgba(39, 39, 42, 0.80);
-    border-color: rgba(245, 158, 11, 0.35);
+    border-color: rgba(255, 255, 255, 0.22);
     box-shadow: 
       inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.25),
-      0 18px 45px -8px rgba(0, 0, 0, 0.55),
-      0 0 20px -4px rgba(245, 158, 11, 0.15);
+      0 18px 45px -8px rgba(0, 0, 0, 0.65);
     transform: translateY(-2px);
   }
 
@@ -230,9 +229,9 @@ body {
   }
 
   .glass-pill:hover {
-    background: rgba(245, 158, 11, 0.15);
-    border-color: rgba(245, 158, 11, 0.40);
-    box-shadow: 0 0 16px rgba(245, 158, 11, 0.25);
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.28);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
   }
 }
 
@@ -312,10 +311,10 @@ body {
 
 @keyframes neon-breath {
   0%, 100% {
-    filter: drop-shadow(0 0 5px rgba(245, 158, 11, 0.6)) drop-shadow(0 0 12px rgba(251, 191, 36, 0.4));
+    filter: drop-shadow(0 0 5px var(--primary-glow, rgba(245, 158, 11, 0.6))) drop-shadow(0 0 12px var(--primary-glow-subtle, rgba(251, 191, 36, 0.4)));
   }
   50% {
-    filter: drop-shadow(0 0 9px rgba(251, 191, 36, 0.8)) drop-shadow(0 0 20px rgba(245, 158, 11, 0.5));
+    filter: drop-shadow(0 0 9px var(--primary-glow, rgba(251, 191, 36, 0.8))) drop-shadow(0 0 20px var(--primary-glow-subtle, rgba(245, 158, 11, 0.5)));
   }
 }
 
@@ -337,6 +336,159 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.05);
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(245, 158, 11, 0.45);
-  box-shadow: 0 0 10px rgba(245, 158, 11, 0.35);
+  background: rgba(255, 255, 255, 0.3);
 }
+
+/* ── Minimalist Matte & Zero-Glow Mode ── */
+/* Keep authentic liquid glass optical blurs, but eradicate ALL artificial AI-slop glows & neon halos */
+:root[data-theme="minimal"],
+:root[data-bg="matte"],
+.theme-minimal,
+.theme-matte {
+  --color-primary: #f4f4f5;
+}
+
+/* Eliminate all Tailwind glow variables */
+:root[data-theme="minimal"] *,
+:root[data-bg="matte"] *,
+.theme-minimal *,
+.theme-matte * {
+  --tw-drop-shadow: none !important;
+  --tw-shadow-colored: 0 0 #0000 !important;
+  text-shadow: none !important;
+}
+
+/* Specifically eradicate all glow classes */
+:root[data-theme="minimal"] [class*="drop-shadow-"],
+:root[data-bg="matte"] [class*="drop-shadow-"],
+.theme-minimal [class*="drop-shadow-"],
+.theme-matte [class*="drop-shadow-"],
+:root[data-theme="minimal"] [class*="shadow-[0_0_"],
+:root[data-bg="matte"] [class*="shadow-[0_0_"],
+.theme-minimal [class*="shadow-[0_0_"],
+.theme-matte [class*="shadow-[0_0_"],
+:root[data-theme="minimal"] [class*="shadow-amber"],
+:root[data-bg="matte"] [class*="shadow-amber"],
+.theme-minimal [class*="shadow-amber"],
+.theme-matte [class*="shadow-amber"],
+:root[data-theme="minimal"] [class*="shadow-primary"],
+:root[data-bg="matte"] [class*="shadow-primary"],
+.theme-minimal [class*="shadow-primary"],
+.theme-matte [class*="shadow-primary"] {
+  box-shadow: none !important;
+  filter: none !important;
+}
+
+/* Hide oversized blurry radial background blobs */
+:root[data-theme="minimal"] [class*="blur-[120px]"],
+:root[data-theme="minimal"] [class*="blur-[140px]"],
+:root[data-bg="matte"] [class*="blur-[120px]"],
+:root[data-bg="matte"] [class*="blur-[140px]"],
+.theme-minimal [class*="blur-[120px]"],
+.theme-minimal [class*="blur-[140px]"],
+.theme-matte [class*="blur-[120px]"],
+.theme-matte [class*="blur-[140px]"] {
+  display: none !important;
+}
+
+/* ── 120FPS Pure-Compositor 3D Vinyl Gatefold Tilt (Zero Idle VRAM, Zero Paint Overhead) ── */
+.vinyl-stage-3d {
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:hover .vinyl-stage-3d,
+:root:not([data-motion="off"]) .group\/album:hover .vinyl-stage-3d {
+  will-change: transform;
+  transform: perspective(900px) translate3d(0, -3px, 0) rotateX(2.2deg) rotateY(-2.8deg);
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:active .vinyl-stage-3d,
+:root:not([data-motion="off"]) .group\/album:active .vinyl-stage-3d {
+  transform: perspective(900px) translate3d(0, -1px, 0) scale(0.985);
+}
+
+/* Pure GPU translate3d Specular Light Sweep (Zero background-position repaint!) */
+.vinyl-sheen-sweep {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.vinyl-sheen-sweep::before {
+  content: "";
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 62%
+  );
+  transform: translate3d(-70%, 0, 0);
+  opacity: 0;
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.25s ease;
+  will-change: transform, opacity;
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:hover .vinyl-sheen-sweep::before {
+  opacity: 1;
+  transform: translate3d(70%, 0, 0);
+}
+
+/* ── Fluid Organic Shimmer Skeleton (Anti-AI-Slop Loading State) ──────── */
+@keyframes melo-shimmer-wave {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.melo-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-top-color: rgba(255, 255, 255, 0.12);
+  transform: translateZ(0);
+}
+
+.melo-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 45%,
+    rgba(255, 255, 255, 0.11) 50%,
+    rgba(255, 255, 255, 0.06) 55%,
+    transparent 100%
+  );
+  animation: melo-shimmer-wave 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+@keyframes melo-fly-queue {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(100vw - 140px), calc(100vh - 48px), 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.melo-scroll-section {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 320px;
+}
+
+

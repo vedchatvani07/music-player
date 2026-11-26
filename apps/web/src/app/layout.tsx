@@ -9,6 +9,7 @@ const inter = Inter({ subsets: ["latin"] });
 export const metadata: Metadata = {
   title: "MELØ",
   description: "Listen differently.",
+  referrer: "no-referrer",
 };
 
 export default function RootLayout({

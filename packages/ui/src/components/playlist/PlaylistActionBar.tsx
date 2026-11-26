@@ -42,7 +42,7 @@ export function PlaylistActionBar({
         <button
           onClick={onPlayAll}
           disabled={count === 0}
-          className="flex items-center gap-2 px-6 py-3 rounded-full bg-primary hover:bg-amber-300 text-zinc-950 font-semibold text-sm shadow-[0_4px_20px_rgba(245,158,11,0.25)] hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:hover:scale-100 disabled:cursor-not-allowed"
+          className="flex items-center gap-2 px-6 py-3 rounded-full bg-primary hover:brightness-110 text-zinc-950 font-semibold text-sm shadow-[0_4px_20px_var(--primary-glow-subtle)] hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:hover:scale-100 disabled:cursor-not-allowed"
           title="Play in order"
         >
           <Play className="w-4 h-4 fill-current" />
@@ -54,7 +54,7 @@ export function PlaylistActionBar({
           onClick={onSmartShuffle}
           disabled={count === 0}
           className="group relative flex items-center gap-2 px-5 py-3 rounded-full bg-white/10 hover:bg-white/15 text-white font-semibold text-sm border border-white/10 hover:border-primary/50 shadow-lg hover:scale-105 active:scale-95 transition-all duration-200 disabled:opacity-50 disabled:hover:scale-100 disabled:cursor-not-allowed"
-          title="Smart Shuffle with anti-clustering"
+          title="Smart Shuffle"
         >
           <Shuffle className="w-4 h-4 text-primary group-hover:rotate-180 transition-transform duration-500" />
           <span>Smart Shuffle</span>

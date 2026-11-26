@@ -27,6 +27,8 @@ import {
   Sliders,
   Moon,
   ChevronDown,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import { usePlayerStore, getTrackId } from '@/store/usePlayerStore';
 import { useUIStore } from '@/store/useUIStore';
@@ -78,6 +80,8 @@ export default function NowPlayingPage() {
     setCrossfadeDuration,
     dominantColors,
     setDominantColors,
+    repeatMode,
+    toggleRepeatMode,
   } = usePlayerStore();
 
   const extractedColors = useCoverColors(currentTrack?.albumArt);
@@ -95,6 +99,12 @@ export default function NowPlayingPage() {
     setIsNowPlayingClosing,
   } = useUIStore();
   const [isExiting, setIsExiting] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
+  const trackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id || currentTrack.title) : '';
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [trackId]);
+
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
   const {
     isActive: isSleepTimerActive,
@@ -122,6 +132,18 @@ export default function NowPlayingPage() {
           (currentTrack.providerTrackId || currentTrack.id)
       )
   );
+
+  const handleToggleRepeat = () => {
+    toggleRepeatMode();
+    const nextMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+    if (nextMode === 'all') {
+      toast.success('Repeat All enabled', { icon: '🔁' });
+    } else if (nextMode === 'one') {
+      toast.success('Repeat Current Track enabled', { icon: '🔂' });
+    } else {
+      toast.info('Repeat disabled');
+    }
+  };
 
   const handleFavoriteToggle = () => {
     if (!currentTrack) return;
@@ -341,11 +363,21 @@ export default function NowPlayingPage() {
                 isPlaying ? 'animate-spin-slow' : ''
               }`}
             >
-              {currentTrack.albumArt ? (
+              {currentTrack.albumArt && !coverFailed ? (
                 <img
                   src={currentTrack.albumArt}
-                  alt={currentTrack.title}
+                  alt=""
+                  fetchPriority="high"
+                  loading="eager"
                   className="w-full h-full object-cover select-none pointer-events-none"
+                  onError={(e) => {
+                    const target = e.currentTarget;
+                    if (target.src.includes('maxresdefault.jpg') || target.src.includes('sddefault.jpg')) {
+                      target.src = target.src.replace('/maxresdefault.jpg', '/hqdefault.jpg').replace('/sddefault.jpg', '/hqdefault.jpg');
+                      return;
+                    }
+                    setCoverFailed(true);
+                  }}
                 />
               ) : (
                 <div className="w-full h-full bg-zinc-900 flex items-center justify-center">
@@ -535,6 +567,34 @@ export default function NowPlayingPage() {
             title={isAutoplayEnabled ? 'Autoplay is active' : 'Autoplay is paused'}
           >
             <InfinityIcon className="w-5 h-5" />
+          </motion.button>
+
+          {/* Repeat Mode (off -> all -> one -> off) */}
+          <motion.button
+            whileHover={{ scale: 1.15, y: -2 }}
+            whileTap={{ scale: 0.9 }}
+            onClick={handleToggleRepeat}
+            className={`p-2 rounded-xl transition-all duration-200 relative ${
+              repeatMode !== 'off'
+                ? 'text-primary bg-primary/20 shadow-[0_0_12px_rgba(168,85,247,0.35)] border border-primary/30'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+            title={
+              repeatMode === 'all'
+                ? 'Repeat All is ON (Click for Repeat One)'
+                : repeatMode === 'one'
+                ? 'Repeat One Track is ON (Click to turn OFF)'
+                : 'Repeat is OFF (Click to Repeat All)'
+            }
+          >
+            {repeatMode === 'one' ? (
+              <Repeat1 className="w-5 h-5 text-primary stroke-[2.2]" />
+            ) : (
+              <Repeat className="w-5 h-5" />
+            )}
+            {repeatMode === 'all' && (
+              <span className="absolute bottom-1 right-1 w-1.5 h-1.5 rounded-full bg-primary ring-1 ring-black" />
+            )}
           </motion.button>
         </motion.div>
 
@@ -925,7 +985,7 @@ export default function NowPlayingPage() {
 
         {/* ── TAB 2: LYRICS ─────────────────────────────────────────────── */}
         {activeTab === 'lyrics' && (
-          <div className="flex-1 overflow-hidden p-4 relative">
+          <div className="flex-1 overflow-hidden relative">
             {isLyricsLoading ? (
               <div className="flex flex-col items-center justify-center h-full gap-3 py-16 text-zinc-400">
                 <Mic2 className="w-8 h-8 text-primary animate-pulse" />

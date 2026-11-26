@@ -13,8 +13,9 @@ import {
   GuestSyncModal,
   isTauriEnvironment
 } from '@melo/ui';
-import { ExternalLink, ShieldCheck, RefreshCw, AlertCircle, ArrowRight, User, Sparkles, CheckCircle2 } from 'lucide-react';
+import { ExternalLink, ShieldCheck, RefreshCw, AlertCircle, ArrowRight, User, Sparkles, CheckCircle2, X, ShieldAlert, FileText, ChevronLeft } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
+import { toast } from 'sonner';
 
 export function LoginPage() {
   const { setAuth } = useAuthStore();
@@ -26,6 +27,8 @@ export function LoginPage() {
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [listenerActive, setListenerActive] = useState(false);
   const [isSyncModalOpen, setIsSyncModalOpen] = useState(false);
+  const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [showLegalModal, setShowLegalModal] = useState<'terms' | 'privacy' | null>(null);
 
   const handleLoginSuccess = async (token: string, user: any) => {
     if (typeof window !== 'undefined') {
@@ -35,18 +38,24 @@ export function LoginPage() {
     
     if (isTauriEnvironment()) {
       try {
+        const { sqliteGetHistory } = await import('@melo/ui');
         const p = await sqliteGetPlaylists();
         const f = await sqliteGetFavorites();
-        if ((p && p.length > 0) || (f && f.length > 0)) {
-          setIsSyncModalOpen(true);
-          return;
+        const h = await sqliteGetHistory(10);
+        const hasGuestData = (p && p.length > 0) || (f && f.length > 0) || (h && h.length > 0);
+
+        setIsLoading(true);
+        if (hasGuestData) {
+          setErrorMessage('Syncing your local guest library & listening stats to Google Drive...');
+          // Two-way merge: pulls any existing remote cloud data, merges conflict-free with local guest SQLite, and uploads to Drive
+          await GDriveSyncEngine.uploadToDrive();
+          toast.success('Synced your library & stats to Google Drive!');
         } else {
-          setIsLoading(true);
           setErrorMessage('Restoring backup from Google Drive...');
           await GDriveSyncEngine.downloadFromDrive();
         }
       } catch (e) {
-        // ignore
+        console.warn('Post-login sync error:', e);
       } finally {
         setIsLoading(false);
         setErrorMessage(null);
@@ -88,6 +97,10 @@ export function LoginPage() {
   }, []);
 
   const handleStartGoogleAuth = async () => {
+    if (!acceptedTerms) {
+      toast.error('Please accept the Terms of Service & Privacy Policy to continue.');
+      return;
+    }
     try {
       setIsLoading(true);
       setErrorMessage(null);
@@ -110,6 +123,10 @@ export function LoginPage() {
 
   const handleCompleteGoogleLogin = async (e?: React.FormEvent, customCode?: string) => {
     if (e) e.preventDefault();
+    if (!acceptedTerms) {
+      toast.error('Please accept the Terms of Service & Privacy Policy to continue.');
+      return;
+    }
     const targetCode = (customCode || authCode).trim();
     if (!targetCode) {
       setErrorMessage('Please paste the authorization code provided by Google.');
@@ -134,6 +151,10 @@ export function LoginPage() {
   };
 
   const handleGuestContinue = () => {
+    if (!acceptedTerms) {
+      toast.error('Please accept the Terms of Service & Privacy Policy to continue.');
+      return;
+    }
     if (typeof window !== 'undefined') {
       localStorage.setItem('melo_has_visited', 'true');
     }
@@ -154,10 +175,20 @@ export function LoginPage() {
         transition={{ duration: 0.25 }}
         className="w-full max-w-md bg-zinc-900/95 border border-white/10 border-t-white/20 rounded-3xl p-8 shadow-2xl backdrop-blur-2xl relative overflow-hidden"
       >
+        {/* Back to Player Button */}
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="absolute top-5 left-5 p-2 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors z-20 cursor-pointer"
+          title="Return to Music Player"
+        >
+          <ChevronLeft className="w-5 h-5" />
+        </button>
+
         {/* Brand Header */}
         <div className="flex flex-col items-center text-center mb-8 relative z-10">
           <div className="w-16 h-16 rounded-2xl flex items-center justify-center mb-4">
-            <img src="/logo.png" alt="MELØ" className="w-full h-full object-contain drop-shadow-[0_0_20px_rgba(245,158,11,0.4)]" />
+            <img src="/logo.png" alt="MELØ" className="w-full h-full object-contain drop-shadow-[0_0_20px_var(--primary-glow)]" />
           </div>
           <h1 className="font-heading text-2xl sm:text-3xl font-black text-white tracking-tight">MELØ</h1>
           <p className="font-data text-xs text-zinc-400 mt-1">Listen differently. Serverless & decentralized.</p>
@@ -269,8 +300,47 @@ export function LoginPage() {
           )}
         </div>
 
+        {/* Terms & Privacy Agreement Tickbox */}
+        <div className="mt-4 pt-3 border-t border-white/10 space-y-2.5">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={acceptedTerms}
+              onChange={(e) => setAcceptedTerms(e.target.checked)}
+              className="mt-0.5 w-4 h-4 rounded border-white/20 bg-zinc-950 text-primary accent-primary focus:ring-0 cursor-pointer shrink-0"
+            />
+            <span className="text-[11px] text-zinc-300 leading-tight">
+              I agree to the{' '}
+              <button
+                type="button"
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowLegalModal('terms'); }}
+                className="text-primary hover:underline font-semibold cursor-pointer inline"
+              >
+                Terms of Service
+              </button>{' '}
+              and{' '}
+              <button
+                type="button"
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); setShowLegalModal('privacy'); }}
+                className="text-primary hover:underline font-semibold cursor-pointer inline"
+              >
+                Privacy Policy
+              </button>
+            </span>
+          </label>
+
+          {/* Corner IP Ban / Anti-Abuse Legal Disclaimer */}
+          <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-red-500/20 text-[10px] text-zinc-400 leading-relaxed text-left flex items-start gap-2">
+            <ShieldAlert className="w-3.5 h-3.5 text-red-400 shrink-0 mt-0.5" />
+            <span>
+              <strong className="text-red-300 font-medium">Security Notice: </strong>
+              Any automated botting, rate-limit abuse, or server exploitation will result in permanent IP banning and access revocation. By continuing, you agree that developers bear zero liability for enforcement actions.
+            </span>
+          </div>
+        </div>
+
         {/* Guest / Offline Mode Footer */}
-        <div className="mt-6 pt-5 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400">
+        <div className="mt-4 pt-4 border-t border-white/10 flex items-center justify-between text-xs text-zinc-400">
           <span>Just want to listen?</span>
           <button
             type="button"
@@ -282,6 +352,101 @@ export function LoginPage() {
           </button>
         </div>
       </motion.div>
+
+      {/* Terms & Privacy Interactive Modal */}
+      <AnimatePresence>
+        {showLegalModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="w-full max-w-xl bg-zinc-900 border border-white/15 rounded-3xl p-6 shadow-2xl space-y-4 max-h-[85vh] flex flex-col"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-primary" />
+                  <h3 className="font-heading text-lg font-bold text-white">
+                    {showLegalModal === 'terms' ? 'Terms of Service' : 'Privacy Policy'}
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowLegalModal(null)}
+                  className="p-1 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 transition-colors"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="overflow-y-auto pr-2 space-y-4 text-xs text-zinc-300 leading-relaxed font-sans">
+                {showLegalModal === 'terms' ? (
+                  <>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">1. Acceptance & Fair Use</h4>
+                      <p>
+                        By installing and using MELØ Music Player, you agree to these Terms. MELØ is designed for personal, non-commercial audio playback and organizational use.
+                      </p>
+                    </section>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">2. Strict Anti-Abuse &amp; Prohibited Actions</h4>
+                      <p>
+                        Users are strictly prohibited from launching automated botting tools, scraping backend audio endpoints, flooding API requests, bypassing rate limits, or reverse-engineering server infrastructures.
+                      </p>
+                    </section>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">3. Permanent IP Banning &amp; Zero Liability Waiver</h4>
+                      <p className="p-3 rounded-xl bg-red-950/30 border border-red-500/30 text-red-200">
+                        <strong>AUTOMATED ENFORCEMENT NOTICE:</strong> Any detected abuse, denial of service attacks, or malicious server queries will trigger immediate, irreversible IP address banning across all backend nodes. The software and services are provided &quot;as is&quot;, and the developers disclaim all legal liability for IP bans or revoked access resulting from terms violations. By proceeding, you waive any right to bring claims, disputes, or lawsuits against the developers.
+                      </p>
+                    </section>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">4. Third-Party Music Content</h4>
+                      <p>
+                        MELØ does not host or claim copyright ownership over external media streams fetched from public web sources (e.g. YouTube, JioSaavn, SoundCloud, Internet Archive).
+                      </p>
+                    </section>
+                  </>
+                ) : (
+                  <>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">1. Decentralized &amp; Privacy-First Architecture</h4>
+                      <p>
+                        MELØ does not monetize, sell, or collect telemetry on your music listening habits. Your playback history and playlists remain stored locally on your device via SQLite.
+                      </p>
+                    </section>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">2. Private Google Drive AppData</h4>
+                      <p>
+                        When linking Google Drive, MELØ uses the restricted AppData scope (<code className="text-sky-400">drive.appdata</code>) strictly to save encrypted personal backup snapshots. MELØ has zero access to any personal files, documents, or photos in your Drive.
+                      </p>
+                    </section>
+                    <section className="space-y-1">
+                      <h4 className="font-semibold text-white text-sm">3. Local Data Control</h4>
+                      <p>
+                        All cached data and credentials can be completely wiped from your machine at any time through Settings.
+                      </p>
+                    </section>
+                  </>
+                )}
+              </div>
+
+              <div className="pt-3 border-t border-white/10 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAcceptedTerms(true);
+                    setShowLegalModal(null);
+                  }}
+                  className="px-5 py-2 rounded-xl bg-primary hover:bg-amber-300 text-zinc-950 font-bold text-xs transition-colors cursor-pointer"
+                >
+                  I Understand &amp; Agree
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       <GuestSyncModal
         isOpen={isSyncModalOpen}

@@ -133,18 +133,33 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
       if (historyTracks.length > 0) {
         let totalDuration = 0;
         const artistMap: Record<string, { plays: number; thumbnail?: string; minutes: number }> = {};
+        const trackMap: Record<string, { track: Track; plays: number; totalSec: number }> = {};
+
         historyTracks.forEach((t) => {
-          totalDuration += t.duration || 180;
+          const dur = t.duration && t.duration > 10 ? t.duration : 180;
+          const plays = (t as any).playCount || 1;
+          const trackTotalSec = (t as any).totalSecondsStreamed || (plays * dur);
+          totalDuration += trackTotalSec;
           const a = (t.artist || 'Unknown Artist').split(/[,/&]/)[0].trim();
           if (!artistMap[a]) {
             artistMap[a] = { plays: 0, thumbnail: t.albumArt || (t as any).thumbnail, minutes: 0 };
           }
-          artistMap[a].plays += 1;
-          artistMap[a].minutes += Math.round((t.duration || 180) / 60);
+          artistMap[a].plays += plays;
+          artistMap[a].minutes += Math.max(1, Math.round(trackTotalSec / 60));
+
+          const trackKey = (t.providerTrackId || t.id || `${t.title}::${t.artist}`).trim().toLowerCase();
+          if (!trackMap[trackKey]) {
+            trackMap[trackKey] = { track: t, plays: 0, totalSec: 0 };
+          }
+          trackMap[trackKey].plays += plays;
+          trackMap[trackKey].totalSec += trackTotalSec;
+          if (!trackMap[trackKey].track.albumArt && t.albumArt) {
+            trackMap[trackKey].track.albumArt = t.albumArt;
+          }
         });
 
         const topArtists = Object.entries(artistMap)
-          .sort((a, b) => b[1].plays - a[1].plays)
+          .sort((a, b) => b[1].minutes - a[1].minutes || b[1].plays - a[1].plays)
           .slice(0, 5)
           .map(([name, data]) => ({
             name,
@@ -153,17 +168,23 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
             thumbnail: data.thumbnail,
           }));
 
+        const topTracks = Object.values(trackMap)
+          .sort((a, b) => b.totalSec - a.totalSec || b.plays - a.plays)
+          .slice(0, 10)
+          .map(({ track, plays, totalSec }) => ({
+            ...track,
+            playCount: plays,
+            minutesStreamed: Math.max(1, Math.round(totalSec / 60)),
+            totalSecondsStreamed: totalSec,
+          }));
+
         const totalMins = Math.round(totalDuration / 60) || historyTracks.length * 3;
         setFallbackStats({
           totalTracks: historyTracks.length,
           totalPlays: historyTracks.length,
           totalMinutes: totalMins,
           totalHours: (totalMins / 60).toFixed(1),
-          topTracks: historyTracks.map((t, i) => ({
-            ...t,
-            playCount: Math.max(1, 12 - i),
-            minutesStreamed: Math.round(((t.duration || 180) * Math.max(1, 12 - i)) / 60),
-          })),
+          topTracks,
           topArtists,
           persona: {
             title: 'The Sonic Sommelier',
@@ -246,6 +267,14 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
   const topArtist = effectiveStats?.topArtists?.[0];
   const persona = effectiveStats?.persona?.title ? effectiveStats.persona : getDynamicPersona(effectiveStats);
 
+  // Synchronize minutes strictly to hours so they are always mathematically aligned
+  const effectiveHours = effectiveStats?.totalHours 
+    || (effectiveStats?.totalMinutes ? (effectiveStats.totalMinutes / 60).toFixed(1) : '0.0');
+  const parsedHours = parseFloat(String(effectiveHours));
+  const effectiveMinutes = (!isNaN(parsedHours) && parsedHours > 0)
+    ? Math.round(parsedHours * 60)
+    : (effectiveStats?.totalMinutes || 0);
+
   // ── High-Res Native Canvas 2D Export ──────────────────────────────────────
   const handleDownloadCard = () => {
     const canvas = document.createElement('canvas');
@@ -262,9 +291,12 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, 1080, 1920);
 
+    const themeAccent = typeof document !== 'undefined' ? getComputedStyle(document.documentElement).getPropertyValue('--color-primary').trim() || '#38bdf8' : '#38bdf8';
+    const themeGlow = typeof document !== 'undefined' ? getComputedStyle(document.documentElement).getPropertyValue('--primary-glow').trim() || 'rgba(56, 189, 248, 0.45)' : 'rgba(56, 189, 248, 0.45)';
+
     // Glowing colorful aura orbs
     const orbGrad1 = ctx.createRadialGradient(250, 400, 50, 250, 400, 500);
-    orbGrad1.addColorStop(0, 'rgba(245, 158, 11, 0.45)');
+    orbGrad1.addColorStop(0, themeGlow);
     orbGrad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
     ctx.fillStyle = orbGrad1;
     ctx.beginPath();
@@ -288,7 +320,7 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.stroke();
 
     // Brand Header
-    ctx.fillStyle = '#f59e0b';
+    ctx.fillStyle = themeAccent;
     ctx.font = 'bold 36px sans-serif';
     ctx.fillText('MELØ MUSIC', 180, 360);
 
@@ -302,13 +334,13 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fillText('TOTAL MINUTES LISTENED', 180, 560);
     ctx.fillStyle = '#ffffff';
     ctx.font = '900 84px sans-serif';
-    ctx.fillText(`${(effectiveStats?.totalMinutes || 0).toLocaleString()} MINS`, 180, 650);
+    ctx.fillText(`${effectiveMinutes.toLocaleString()} MINS`, 180, 650);
 
     // Stat 2: Top Anthem
     ctx.fillStyle = 'rgba(255, 255, 255, 0.6)';
     ctx.font = 'bold 30px sans-serif';
     ctx.fillText('#1 TOP ANTHEM', 180, 770);
-    ctx.fillStyle = '#f59e0b';
+    ctx.fillStyle = themeAccent;
     ctx.font = 'bold 52px sans-serif';
     ctx.fillText((topTrack?.title || 'Celestial Beats').slice(0, 26), 180, 835);
     ctx.fillStyle = 'rgba(255, 255, 255, 0.8)';
@@ -324,8 +356,8 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
     ctx.fillText(topArtist?.name || 'Various Artists', 180, 1090);
 
     // Stat 4: Sonic Persona Badge
-    ctx.fillStyle = 'rgba(245, 158, 11, 0.25)';
-    ctx.strokeStyle = 'rgba(245, 158, 11, 0.5)';
+    ctx.fillStyle = themeGlow;
+    ctx.strokeStyle = themeAccent;
     ctx.lineWidth = 2;
     roundRect(ctx, 180, 1180, 720, 170, 30);
     ctx.fill();
@@ -428,18 +460,18 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                   exit={{ opacity: 0, y: -25 }}
                   className="flex flex-col items-center space-y-4"
                 >
-                  <div className="w-20 h-20 rounded-3xl bg-primary/20 border border-primary/40 flex items-center justify-center text-primary shadow-[0_0_30px_rgba(245,158,11,0.3)]">
+                  <div className="w-20 h-20 rounded-3xl bg-primary/20 border border-primary/40 flex items-center justify-center text-primary shadow-[0_0_30px_var(--primary-glow-subtle)]">
                     <Clock className="w-10 h-10" />
                   </div>
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                  <span className="text-xs font-bold uppercase tracking-wider text-primary">
                     Your Musical Footprint
                   </span>
                   <h2 className="text-4xl sm:text-5xl font-black text-white tracking-tight">
-                    {(effectiveStats?.totalMinutes || 0).toLocaleString()}
+                    {effectiveMinutes.toLocaleString()}
                     <span className="block text-2xl text-zinc-400 font-semibold mt-1">minutes</span>
                   </h2>
                   <p className="text-sm text-zinc-300 max-w-xs">
-                    That&apos;s roughly {effectiveStats?.totalHours || 0} hours of pure rhythm and soundscapes explored on MELØ.
+                    That&apos;s roughly {effectiveHours} hours of pure rhythm and soundscapes explored on MELØ.
                   </p>
                 </motion.div>
               )}
@@ -536,11 +568,11 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                   exit={{ opacity: 0, scale: 1.1 }}
                   className="flex flex-col items-center space-y-5"
                 >
-                  <div className="p-4 rounded-3xl bg-primary/20 border border-primary/40 shadow-[0_0_40px_rgba(245,158,11,0.3)]">
+                  <div className="p-4 rounded-3xl bg-primary/20 border border-primary/40 shadow-[0_0_40px_var(--primary-glow-subtle)]">
                     <Flame className="w-12 h-12 text-primary" />
                   </div>
 
-                  <span className="text-xs font-bold uppercase tracking-wider text-amber-200">
+                  <span className="text-xs font-bold uppercase tracking-wider text-primary">
                     Your Musical Identity
                   </span>
 
@@ -575,7 +607,7 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                       <span className="text-[10px] font-black uppercase tracking-widest text-amber-200">
                         MELØ Wrapped
                       </span>
-                      <span className="text-xs font-bold text-white">@{displayUserName}</span>
+                      <span className="text-xs font-bold text-white">{displayUserName}</span>
                     </div>
 
                     <div>

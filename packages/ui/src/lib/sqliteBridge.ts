@@ -1,4 +1,4 @@
-import { Track, getTrackId } from '../store/usePlayerStore';
+import { Track, getTrackId, getTrackArt } from '../store/usePlayerStore';
 
 export interface SqlitePlaylist {
   id: string;
@@ -74,7 +74,12 @@ export async function sqliteGetPlaylists(): Promise<SqlitePlaylist[]> {
         if (Array.isArray(rawTracks)) {
           tracks = rawTracks.map((str) => {
             try {
-              return JSON.parse(str);
+              const t = JSON.parse(str);
+              const art = getTrackArt(t);
+              if (art && !t.albumArt) {
+                t.albumArt = art;
+              }
+              return t;
             } catch {
               return null;
             }
@@ -84,7 +89,7 @@ export async function sqliteGetPlaylists(): Promise<SqlitePlaylist[]> {
         console.warn('Failed to get playlist tracks for', r.id, err);
       }
 
-      const resolvedCover = r.cover_image || (tracks[0]?.albumArt || undefined);
+      const resolvedCover = r.cover_image || getTrackArt(tracks[0]) || undefined;
 
       return {
         id: r.id,
@@ -103,6 +108,28 @@ export async function sqliteGetPlaylists(): Promise<SqlitePlaylist[]> {
   return playlistsWithTracks;
 }
 
+function sanitizeTrackForStorage(track: Track): Track {
+  const clean = { ...track };
+  if (clean.audioUrl && clean.audioUrl.includes('googlevideo.com')) {
+    delete clean.audioUrl;
+  }
+  if (clean.streamUrl && clean.streamUrl.includes('googlevideo.com')) {
+    delete clean.streamUrl;
+  }
+  return clean;
+}
+
+function sanitizeTrackFromStorage(track: Track | null): Track | null {
+  if (!track) return null;
+  if (track.audioUrl && track.audioUrl.includes('googlevideo.com')) {
+    track.audioUrl = undefined;
+  }
+  if (track.streamUrl && track.streamUrl.includes('googlevideo.com')) {
+    track.streamUrl = undefined;
+  }
+  return track;
+}
+
 export async function sqliteGetPlaylist(playlistId: string): Promise<SqlitePlaylist | null> {
   const invoke = await getInvoke();
   if (!invoke) return null;
@@ -113,11 +140,17 @@ export async function sqliteGetPlaylist(playlistId: string): Promise<SqlitePlayl
   const rawTracks: string[] = await invoke('db_get_playlist_tracks', { playlistId });
   const tracks: Track[] = rawTracks.map((str) => {
     try {
-      return JSON.parse(str);
+      const t = sanitizeTrackFromStorage(JSON.parse(str));
+      if (!t) return null;
+      const art = getTrackArt(t);
+      if (art && !t.albumArt) {
+        t.albumArt = art;
+      }
+      return t;
     } catch {
       return null;
     }
-  }).filter(Boolean);
+  }).filter(Boolean) as Track[];
 
   return {
     ...found,
@@ -171,14 +204,32 @@ export async function sqliteDeletePlaylist(id: string): Promise<boolean> {
   return res;
 }
 
+export async function sqliteRenamePlaylist(playlistId: string, newName: string): Promise<boolean> {
+  const trimmed = newName.trim();
+  if (!playlistId || !trimmed) return false;
+  const invoke = await getInvoke();
+  if (!invoke) return false;
+  try {
+    await invoke('update_playlist_name', { playlistId, newName: trimmed });
+    triggerSync();
+    return true;
+  } catch (e) {
+    console.warn('Failed to rename playlist via Tauri invoke:', e);
+    return false;
+  }
+}
+
 export async function sqliteAddTrackToPlaylist(playlistId: string, track: Track): Promise<void> {
   const invoke = await getInvoke();
   if (!invoke) return;
   const trackId = getTrackId(track);
+  const cleanTrack = sanitizeTrackForStorage(track);
+  const art = getTrackArt(cleanTrack);
+  if (art && !cleanTrack.albumArt) cleanTrack.albumArt = art;
   await invoke('db_add_track_to_playlist', {
     playlistId,
     trackId,
-    trackJson: JSON.stringify(track),
+    trackJson: JSON.stringify(cleanTrack),
   });
   triggerSync();
 }
@@ -194,7 +245,15 @@ export async function sqliteRemoveTrackFromPlaylist(playlistId: string, trackId:
 export async function sqliteSetPlaylistTracks(playlistId: string, tracks: Track[]): Promise<void> {
   const invoke = await getInvoke();
   if (!invoke) return;
-  const tracksJson = tracks.map((t) => JSON.stringify(t));
+  const cleanTracks = tracks.map((t) => {
+    const sanitized = sanitizeTrackForStorage(t);
+    const art = getTrackArt(sanitized);
+    return {
+      ...sanitized,
+      ...(art && !sanitized.albumArt ? { albumArt: art } : {}),
+    };
+  });
+  const tracksJson = cleanTracks.map((t) => JSON.stringify(t));
   await invoke('db_set_playlist_tracks', { playlistId, tracks: tracksJson });
   triggerSync();
 }
@@ -207,20 +266,21 @@ export async function sqliteGetFavorites(): Promise<Track[]> {
   const rows: string[] = await invoke('db_get_favorites');
   return rows.map((str) => {
     try {
-      return JSON.parse(str);
+      return sanitizeTrackFromStorage(JSON.parse(str));
     } catch {
       return null;
     }
-  }).filter(Boolean);
+  }).filter(Boolean) as Track[];
 }
 
 export async function sqliteToggleFavorite(track: Track): Promise<boolean> {
   const invoke = await getInvoke();
   if (!invoke) return false;
   const trackId = getTrackId(track);
+  const cleanTrack = sanitizeTrackForStorage(track);
   const res = await invoke('db_toggle_favorite', {
     trackId,
-    trackJson: JSON.stringify(track),
+    trackJson: JSON.stringify(cleanTrack),
   });
   triggerSync();
   return res;
@@ -232,9 +292,10 @@ export async function sqliteAddHistory(track: Track): Promise<void> {
   const invoke = await getInvoke();
   if (!invoke) return;
   const trackId = getTrackId(track);
+  const cleanTrack = sanitizeTrackForStorage(track);
   await invoke('db_add_history', {
     trackId,
-    trackJson: JSON.stringify(track),
+    trackJson: JSON.stringify(cleanTrack),
   });
   triggerSync();
 }
@@ -245,11 +306,89 @@ export async function sqliteGetHistory(limit: number = 50): Promise<Track[]> {
   const rows: string[] = await invoke('db_get_history', { limit });
   return rows.map((str) => {
     try {
-      return JSON.parse(str);
+      return sanitizeTrackFromStorage(JSON.parse(str));
     } catch {
       return null;
     }
-  }).filter(Boolean);
+  }).filter(Boolean) as Track[];
+}
+
+// ── Smart Dynamic Playlists ──────────────────────────────────────────────────
+
+export async function sqliteGetMostPlayedMonth(limit: number = 25): Promise<Track[]> {
+  const invoke = await getInvoke();
+  if (!invoke) {
+    // Web fallback using recent history
+    const history = await sqliteGetHistory(100);
+    return history.slice(0, limit);
+  }
+  try {
+    const rows: string[] = await invoke('db_get_most_played_month', { limit });
+    return rows.map((str) => {
+      try {
+        return sanitizeTrackFromStorage(JSON.parse(str));
+      } catch {
+        return null;
+      }
+    }).filter(Boolean) as Track[];
+  } catch (e) {
+    console.warn('Failed to load most played month', e);
+    return [];
+  }
+}
+
+export async function sqliteGetForgottenFavorites(limit: number = 50): Promise<Track[]> {
+  const invoke = await getInvoke();
+  if (!invoke) {
+    // Web fallback using favorites
+    const favs = await sqliteGetFavorites();
+    return favs.slice(0, limit);
+  }
+  try {
+    const rows: string[] = await invoke('db_get_forgotten_favorites', { limit });
+    return rows.map((str) => {
+      try {
+        return sanitizeTrackFromStorage(JSON.parse(str));
+      } catch {
+        return null;
+      }
+    }).filter(Boolean) as Track[];
+  } catch (e) {
+    console.warn('Failed to load forgotten favorites', e);
+    return [];
+  }
+}
+
+// ── Local Folder Music Scanner & Reader ─────────────────────────────────────
+
+export interface LocalScannedTrack {
+  id: string;
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  audio_url: string;
+  file_path: string;
+  file_size: number;
+  format: string;
+}
+
+export async function sqlitePickMusicFolder(): Promise<string | null> {
+  const invoke = await getInvoke();
+  if (!invoke) return null;
+  return invoke('pick_music_folder');
+}
+
+export async function sqliteScanLocalFolder(folderPath: string): Promise<LocalScannedTrack[]> {
+  const invoke = await getInvoke();
+  if (!invoke) return [];
+  return invoke('scan_local_music_folder', { folderPath });
+}
+
+export async function sqliteReadLocalFileBytes(filePath: string): Promise<number[]> {
+  const invoke = await getInvoke();
+  if (!invoke) return [];
+  return invoke('read_local_file_bytes', { filePath });
 }
 
 // ── Google Drive Sync / SQLite Export & Import ───────────────────────────────

@@ -26,7 +26,6 @@ body {
   background-image: 
     radial-gradient(ellipse 80% 50% at 50% -20%, rgba(139, 92, 246, 0.18), transparent 70%),
     radial-gradient(ellipse 60% 40% at 90% 80%, rgba(124, 58, 237, 0.12), transparent 60%);
-  background-attachment: fixed;
 }
 
 /* ── Liquid Glass Design System (Optically Saturated, Crystalline Translucent) ── */
@@ -51,13 +50,12 @@ body {
       0 8px 32px 0 rgba(0, 0, 0, 0.35);
     border-radius: 9999px; /* pill shape */
     
-    /* Deep blur + optical saturation */
-    -webkit-backdrop-filter: blur(28px) saturate(135%);
-    backdrop-filter: blur(28px) saturate(135%);
+    /* Fast optical blur */
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
     
     /* Hardware acceleration */
     transform: translateZ(0);
-    will-change: transform, width, height, border-radius;
     overflow: hidden;
     transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
   }
@@ -82,17 +80,15 @@ body {
     -webkit-backdrop-filter: blur(20px) saturate(140%);
     backdrop-filter: blur(20px) saturate(140%);
     transform: translateZ(0);
-    will-change: transform;
   }
 
   .liquid-glass-card {
-    background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%), rgba(18, 10, 36, 0.65);
+    background: rgba(24, 24, 27, 0.88);
     border: 1px solid rgba(255, 255, 255, 0.14);
     box-shadow: 
       inset 0 1px 1.5px 0 rgba(255, 255, 255, 0.18),
       0 10px 30px -5px rgba(0, 0, 0, 0.45);
     transform: translateZ(0);
-    will-change: transform, border-color, box-shadow;
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
   }
 
@@ -120,8 +116,8 @@ body {
     box-shadow: 
       inset 0 1px 1px rgba(255, 255, 255, 0.20),
       0 4px 12px rgba(0, 0, 0, 0.25);
-    -webkit-backdrop-filter: blur(28px) saturate(135%);
-    backdrop-filter: blur(28px) saturate(135%);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
     border-radius: 9999px;
     transform: translateZ(0);
     transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
@@ -303,3 +299,120 @@ body {
   background: rgba(167, 139, 250, 0.45);
   box-shadow: 0 0 10px rgba(139, 92, 246, 0.5);
 }
+
+/* ── 120FPS Pure-Compositor 3D Vinyl Gatefold Tilt (Zero Paint & Zero Idle VRAM) ── */
+.vinyl-stage-3d {
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:hover .vinyl-stage-3d {
+  will-change: transform;
+  transform: perspective(700px) translate3d(0, -8px, 0) rotateX(7deg) rotateY(-8deg) scale3d(1.03, 1.03, 1);
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:active .vinyl-stage-3d {
+  transform: perspective(700px) translate3d(0, -2px, 0) rotateX(2deg) rotateY(-2deg) scale3d(0.97, 0.97, 1);
+}
+
+/* Pure GPU translate3d Specular Light Sweep (Zero background-position repaint!) */
+.vinyl-sheen-sweep {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.vinyl-sheen-sweep::before {
+  content: "";
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    115deg,
+    transparent 38%,
+    rgba(255, 255, 255, 0.22) 50%,
+    transparent 62%
+  );
+  transform: translate3d(-70%, 0, 0);
+  opacity: 0;
+  transition: transform 0.52s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.25s ease;
+  will-change: transform, opacity;
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:hover .vinyl-sheen-sweep::before {
+  opacity: 1;
+  transform: translate3d(70%, 0, 0);
+}
+
+/* ── Fluid Organic Shimmer Skeleton (Anti-AI-Slop Loading State) ──────── */
+@keyframes melo-shimmer-wave {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+.melo-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-top-color: rgba(255, 255, 255, 0.12);
+  transform: translateZ(0);
+}
+
+.melo-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translate3d(-100%, 0, 0);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.06) 45%,
+    rgba(255, 255, 255, 0.11) 50%,
+    rgba(255, 255, 255, 0.06) 55%,
+    transparent 100%
+  );
+  animation: melo-shimmer-wave 1.8s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+@keyframes melo-fly-queue {
+  0% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate3d(calc(100vw - 140px), calc(100vh - 48px), 0) scale(0.35);
+    opacity: 0;
+  }
+}
+
+.melo-scroll-section {
+  content-visibility: auto;
+  contain-intrinsic-size: 1px 320px;
+}
+
+/* ── 120FPS Pure-Compositor 3D Vinyl Gatefold Tilt (Zero Idle VRAM, Zero Paint Overhead) ── */
+.vinyl-stage-3d {
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:hover .vinyl-stage-3d,
+:root:not([data-motion="off"]) .group\/album:hover .vinyl-stage-3d {
+  will-change: transform;
+  transform: perspective(900px) translate3d(0, -3px, 0) rotateX(2.2deg) rotateY(-2.8deg);
+}
+
+:root:not([data-motion="off"]) [data-vinyl-card="true"]:active .vinyl-stage-3d,
+:root:not([data-motion="off"]) .group\/album:active .vinyl-stage-3d {
+  transform: perspective(900px) translate3d(0, -1px, 0) scale(0.985);
+}
+
+

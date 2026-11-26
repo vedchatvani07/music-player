@@ -46,7 +46,7 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
   private proc: ChildProcess | null = null;
   private isReady = false;
   private pending = new Map<string, PendingRequest>();
-  private readonly queue: Array<{ id: string; priority: 'HIGH' | 'LOW' }> = []; // Items waiting for daemon to be ready
+  private readonly queue: Array<{ id: string; priority: 'HIGH' | 'LOW'; url?: string }> = []; // Items waiting for daemon to be ready
   private lineBuf = '';
   private destroyed = false;
   private restartTimer: NodeJS.Timeout | null = null;
@@ -99,7 +99,13 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private scheduleSaveCache() {
+  public setStreamCache(id: string, entry: CachedStream): void {
+    this.cache.set(id, entry);
+    this.scheduleSaveCache();
+    this.bufferFirstChunk(entry).catch(() => {});
+  }
+
+  public scheduleSaveCache() {
     if (this.saveDebounceTimer) return;
     this.saveDebounceTimer = setTimeout(() => {
       this.saveDebounceTimer = null;
@@ -137,19 +143,23 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
     if (this.destroyed || (this.proc && !this.proc.killed)) return;
 
     this.logger.log('Starting Python yt-dlp daemon process...');
-    const scriptPath = path.join(
-      process.cwd(),
-      'src',
-      'music',
-      'ytdlp-daemon.py',
-    );
+    const candidates = [
+      path.resolve(__dirname, 'ytdlp-daemon.py'),
+      path.resolve(__dirname, '..', '..', 'src', 'music', 'ytdlp-daemon.py'),
+      path.resolve(process.cwd(), 'apps', 'api', 'src', 'music', 'ytdlp-daemon.py'),
+      path.resolve(process.cwd(), 'src', 'music', 'ytdlp-daemon.py'),
+      path.resolve(__dirname, '..', '..', '..', 'apps', 'api', 'src', 'music', 'ytdlp-daemon.py'),
+    ];
+
+    const scriptPath = candidates.find((cand) => fs.existsSync(cand));
 
     // Ensure the script exists
-    if (!fs.existsSync(scriptPath)) {
-      this.logger.error(`Daemon script not found at ${scriptPath}`);
+    if (!scriptPath) {
+      this.logger.error(`Daemon script not found. Searched candidates: ${candidates.join(', ')}`);
       return;
     }
 
+    this.logger.log(`Found yt-dlp daemon script at: ${scriptPath}`);
     this.isReady = false;
     this.proc = spawn('python', [scriptPath], {
       // stdio: ['pipe', 'pipe', 'pipe']
@@ -172,35 +182,44 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
           continue;
         }
 
-        const pi = line.indexOf('|');
-        if (pi < 0) continue;
-        const id = line.slice(0, pi).trim();
-        const urlOrError = line.slice(pi + 1).trim();
+        const parts = line.split('|');
+        if (parts.length < 2) continue;
+        const id = parts[0].trim();
+        const urlOrStatus = parts[1].trim();
+        const extra = parts.slice(2).join('|').trim();
 
         const p = this.pending.get(id);
         if (p) {
           this.pending.delete(id);
           clearTimeout(p.timer);
 
-          if (id === 'ERROR') {
-            this.logger.error(`[YtDlpDaemon] Python Error: ${urlOrError}`);
+          if (id === 'ERROR' || urlOrStatus === 'ERROR') {
+            const errMsg = extra || urlOrStatus;
+            this.logger.error(`[YtDlpDaemon] Python Error for ${id}: ${errMsg}`);
             p.resolvers.forEach((resolve) => resolve(null));
             continue;
           }
 
-          if (urlOrError.startsWith('http')) {
+          if (urlOrStatus.startsWith('http')) {
             let expiresAt = Date.now() + 2 * 60 * 60 * 1000;
             try {
-              const expireParam = new URL(urlOrError).searchParams.get(
+              const expireParam = new URL(urlOrStatus).searchParams.get(
                 'expire',
               );
               if (expireParam)
                 expiresAt = parseInt(expireParam, 10) * 1000 - 5 * 60 * 1000;
             } catch {}
 
+            let parsedHeaders = { ...ANDROID_HEADERS };
+            if (extra) {
+              try {
+                parsedHeaders = { ...parsedHeaders, ...JSON.parse(extra) };
+              } catch {}
+            }
+
             const entry: CachedStream = {
-              url: urlOrError,
-              headers: { ...ANDROID_HEADERS },
+              url: urlOrStatus,
+              headers: parsedHeaders,
               expiresAt,
             };
             this.cache.set(id, entry);
@@ -210,7 +229,7 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
             this.bufferFirstChunk(entry).catch(() => {});
           } else {
             this.logger.warn(
-              `[YtDlpDaemon] Extraction failed for ${id}: ${urlOrError}`,
+              `[YtDlpDaemon] Extraction failed for ${id}: ${urlOrStatus}`,
             );
             p.resolvers.forEach((resolve) => resolve(null));
           }
@@ -249,8 +268,9 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
     while (this.queue.length > 0 && this.isReady && this.proc) {
       const item = this.queue.shift()!;
       try {
+        const target = item.url || (item.id.startsWith('http') || item.id.startsWith('scsearch') ? item.id : `https://www.youtube.com/watch?v=${item.id}`);
         this.proc.stdin!.write(
-          `${item.priority}|https://www.youtube.com/watch?v=${item.id}\n`,
+          `${item.priority}|${item.id}|${target}\n`,
         );
       } catch (e: any) {
         this.logger.error(`[YtDlpDaemon] stdin write failed: ${e.message}`);
@@ -334,11 +354,18 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
     });
   }
 
-  /** Resolve a video ID to a cached stream entry with priority. Coalesces concurrent calls into a single request. */
+  /** Resolve a video ID or target URL to a cached stream entry with priority. Coalesces concurrent calls into a single request. */
   async resolve(
     videoId: string,
     priority: 'HIGH' | 'LOW' = 'HIGH',
+    customUrl?: string,
   ): Promise<CachedStream | null> {
+    const targetUrl =
+      customUrl ||
+      (videoId.startsWith('http') || videoId.startsWith('scsearch')
+        ? videoId
+        : `https://www.youtube.com/watch?v=${videoId}`);
+
     // 1. Cache hit (< 1ms)
     const cached = this.cache.get(videoId);
     if (cached) {
@@ -358,9 +385,7 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
       // If user directly clicked play, bump priority in Python daemon
       if (priority === 'HIGH' && this.isReady && this.proc) {
         try {
-          this.proc.stdin!.write(
-            `HIGH|https://www.youtube.com/watch?v=${videoId}\n`,
-          );
+          this.proc.stdin!.write(`HIGH|${videoId}|${targetUrl}\n`);
         } catch {}
       }
       return new Promise<CachedStream | null>((res, rej) => {
@@ -374,36 +399,84 @@ export class YtDlpDaemonService implements OnModuleInit, OnModuleDestroy {
       this.startDaemon();
     }
 
-    return new Promise((resolve, reject) => {
+    if (!this.proc) {
+      this.logger.warn(
+        `[YtDlpDaemon] Python daemon not available, skipping to auto-fallback for ${videoId}`,
+      );
+      return null;
+    }
+
+    return new Promise((resolve) => {
       const timer = setTimeout(() => {
         const p = this.pending.get(videoId);
         this.pending.delete(videoId);
         if (p) {
-          p.rejecters.forEach((rej) =>
-            rej(new Error(`[YtDlpDaemon] Timeout (20s) for ${videoId}`)),
+          this.logger.warn(
+            `[YtDlpDaemon] Resolution timed out (7s) for ${videoId}. Gracefully triggering fallback...`,
           );
+          p.resolvers.forEach((res) => res(null));
         }
-      }, 20000);
+      }, 7000);
 
       this.pending.set(videoId, {
         resolvers: [resolve],
-        rejecters: [reject],
+        rejecters: [],
         timer,
       });
 
       if (this.isReady && this.proc) {
         try {
-          this.proc.stdin!.write(
-            `${priority}|https://www.youtube.com/watch?v=${videoId}\n`,
-          );
+          this.proc.stdin!.write(`${priority}|${videoId}|${targetUrl}\n`);
         } catch (e: any) {
           clearTimeout(timer);
           this.pending.delete(videoId);
-          reject(new Error(`[YtDlpDaemon] stdin write failed: ${e.message}`));
+          this.logger.error(`[YtDlpDaemon] stdin write failed: ${e.message}`);
+          resolve(null);
         }
       } else {
-        this.queue.push({ id: videoId, priority });
+        this.queue.push({ id: videoId, priority, url: targetUrl });
       }
     });
   }
+
+  /** Resolves a SoundCloud remix / phonk query using scsearch1: */
+  async resolveSoundCloud(
+    query: string,
+    priority: 'HIGH' | 'LOW' = 'HIGH',
+  ): Promise<CachedStream | null> {
+    const clean = query.trim().toLowerCase();
+    const reqId = `sc_${Buffer.from(clean).toString('hex').slice(0, 16)}`;
+    const scQuery = `scsearch1:${query}`;
+    this.logger.log(`[SoundCloud Fallback] Resolving query: "${query}" via ${scQuery}`);
+    return this.resolve(reqId, priority, scQuery);
+  }
+
+  /** Resolves a Bilibili video (BV id or direct URL) with required CDN headers */
+  async resolveBilibili(
+    bvidOrUrl: string,
+    priority: 'HIGH' | 'LOW' = 'HIGH',
+  ): Promise<CachedStream | null> {
+    const target = bvidOrUrl.startsWith('http')
+      ? bvidOrUrl
+      : `https://www.bilibili.com/video/${bvidOrUrl}`;
+    const bvid = bvidOrUrl.replace(/.*\/video\//, '').replace(/[/?#].*$/, '');
+    const reqId = `bili_${bvid || Buffer.from(bvidOrUrl).toString('hex').slice(0, 12)}`;
+    this.logger.log(`[Bilibili Resolver] Resolving: "${target}" (${reqId})`);
+    return this.resolve(reqId, priority, target);
+  }
+
+  /** Resolves a Niconico video (sm id or direct URL) */
+  async resolveNiconico(
+    smidOrUrl: string,
+    priority: 'HIGH' | 'LOW' = 'HIGH',
+  ): Promise<CachedStream | null> {
+    const target = smidOrUrl.startsWith('http')
+      ? smidOrUrl
+      : `https://www.nicovideo.jp/watch/${smidOrUrl}`;
+    const smid = smidOrUrl.replace(/.*\/watch\//, '').replace(/[/?#].*$/, '');
+    const reqId = `nico_${smid || Buffer.from(smidOrUrl).toString('hex').slice(0, 12)}`;
+    this.logger.log(`[Niconico Resolver] Resolving: "${target}" (${reqId})`);
+    return this.resolve(reqId, priority, target);
+  }
 }
+

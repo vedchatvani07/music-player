@@ -87,7 +87,7 @@ export function SectionPage() {
       {isShelvesLoading && items.length === 0 ? (
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
           {[1, 2, 3, 4, 5, 6].map((i) => (
-            <div key={i} className="h-64 bg-white/5 animate-pulse rounded-2xl" />
+            <div key={i} className="h-64 melo-skeleton rounded-2xl" />
           ))}
         </div>
       ) : (

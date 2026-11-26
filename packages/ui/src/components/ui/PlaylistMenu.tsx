@@ -155,8 +155,8 @@ export const PlaylistMenu: React.FC<PlaylistMenuProps> = ({
       for (const track of tracks) {
         const id = track.providerTrackId || track.id;
         if (id && !isDownloaded(id) && !isDownloading(id)) {
-          // Fire and forget (it handles its own queue)
-          downloadTrack(track).catch(console.error);
+          // Fire and forget (it handles its own queue and playlist subfolder)
+          downloadTrack(track, playlistName).catch(console.error);
         }
       }
     }

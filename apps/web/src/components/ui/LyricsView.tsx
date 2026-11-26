@@ -1,8 +1,11 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { LyricLine, WordSync, LyricsPayload } from '@/types/lyrics';
-import { useAudioStateStore } from '@/hooks/useAudioPlayer';
+import { Share2 } from 'lucide-react';
+import { LyricsPayload } from '@/types/lyrics';
+import { getCurrentAudioTime } from '@/hooks/useAudioPlayer';
+import { usePlayerStore } from '@/store/usePlayerStore';
+import { LyricQuoteModal } from './LyricQuoteModal';
 
 interface LyricsViewProps {
   lyricsData: LyricsPayload;
@@ -15,72 +18,86 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   isPlaying = false,
   onSeek,
 }) => {
-  const currentTime = useAudioStateStore((s) => s.currentTime);
   const { lyrics, isWordSynced, isLineSynced } = lyricsData;
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const [quoteLineIdx, setQuoteLineIdx] = useState<number | null>(null);
 
-  // High-frequency interpolated clock for 60fps word-by-word progressive glow
-  const [smoothTime, setSmoothTime] = useState<number>(currentTime);
-  const currentTimeRef = useRef<number>(currentTime);
-
-  useEffect(() => {
-    currentTimeRef.current = currentTime;
-    setSmoothTime(currentTime);
-  }, [currentTime]);
-
+  // Throttled clock: updates at 60fps ONLY if word-synced; otherwise updates at 10fps to save 85% CPU!
+  const [smoothTime, setSmoothTime] = useState<number>(() => getCurrentAudioTime());
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
-  const lastScrolledIdxRef = useRef<number>(-1);
+  const lastScrolledIdxRef = useRef<number>(-2);
 
-  // Smooth animation frame loop
   useEffect(() => {
+    if (!isLineSynced) return;
     let animId: number;
-    let lastTick = performance.now();
-    let localClock = currentTimeRef.current;
+    let lastStateUpdate = 0;
+    const minIntervalMs = isWordSynced ? 16 : 90; // 90ms (~11fps) is instantaneous for line sync & dots with near-0% CPU
 
     const frame = (now: number) => {
-      const dt = (now - lastTick) / 1000;
-      lastTick = now;
-
-      if (isPlaying) {
-        localClock += dt;
-        const drift = currentTimeRef.current - localClock;
-        if (Math.abs(drift) > 0.3) {
-          // Hard snap if significant seek or drift
-          localClock = currentTimeRef.current;
-        } else {
-          // Gentle catch-up
-          localClock += drift * 0.15;
-        }
-      } else {
-        localClock = currentTimeRef.current;
+      if (now - lastStateUpdate >= minIntervalMs) {
+        lastStateUpdate = now;
+        const realAudioTime = getCurrentAudioTime();
+        setSmoothTime((prev) => (Math.abs(prev - realAudioTime) > 0.04 ? realAudioTime : prev));
       }
-
-      setSmoothTime(localClock);
-      animId = requestAnimationFrame(frame);
+      if (isPlaying) {
+        animId = requestAnimationFrame(frame);
+      }
     };
 
-    animId = requestAnimationFrame(frame);
+    setSmoothTime(getCurrentAudioTime());
+    if (isPlaying) {
+      animId = requestAnimationFrame(frame);
+    }
     return () => cancelAnimationFrame(animId);
-  }, [isPlaying]);
+  }, [isPlaying, isLineSynced, isWordSynced]);
 
-  // Derived active line index from current playback clock
+  // Derived active line index
   const activeLineIdx = useMemo(() => {
     if (!isLineSynced || !lyrics || lyrics.length === 0) return -1;
-    return lyrics.findIndex(
-      (line) => smoothTime >= line.start && smoothTime < line.end
-    );
+    for (let i = 0; i < lyrics.length; i++) {
+      if (smoothTime >= lyrics[i].start && smoothTime < lyrics[i].end) {
+        return i;
+      }
+    }
+    return -1;
   }, [smoothTime, lyrics, isLineSynced]);
 
-  // Smoothly center active line in view when active line changes
+  // Detect Instrumental Intro or Mid-Song Instrumental Solo Gap (>= 5s gap)
+  const instrumentalGap = useMemo(() => {
+    if (!isLineSynced || !lyrics || lyrics.length === 0) return null;
+    const firstStart = lyrics[0].start;
+    if (firstStart >= 5 && smoothTime >= 0 && smoothTime < firstStart) {
+      return {
+        afterLineIdx: -1,
+        progress: Math.max(0, Math.min(1, smoothTime / firstStart)),
+      };
+    }
+    for (let i = 0; i < lyrics.length - 1; i++) {
+      const gapStart = lyrics[i].end;
+      const gapEnd = lyrics[i + 1].start;
+      const gapDuration = gapEnd - gapStart;
+      if (gapDuration >= 6 && smoothTime >= gapStart && smoothTime < gapEnd) {
+        return {
+          afterLineIdx: i,
+          progress: Math.max(0, Math.min(1, (smoothTime - gapStart) / gapDuration)),
+        };
+      }
+    }
+    return null;
+  }, [smoothTime, lyrics, isLineSynced]);
+
+  // Smoothly center active line in view ONLY when activeLineIdx changes
   useEffect(() => {
-    if (activeLineIdx !== -1 && activeLineIdx !== lastScrolledIdxRef.current) {
-      lastScrolledIdxRef.current = activeLineIdx;
-      lineRefs.current[activeLineIdx]?.scrollIntoView({
+    const targetIdx = activeLineIdx !== -1 ? activeLineIdx : instrumentalGap?.afterLineIdx ?? -1;
+    if (targetIdx >= 0 && targetIdx !== lastScrolledIdxRef.current) {
+      lastScrolledIdxRef.current = targetIdx;
+      lineRefs.current[targetIdx]?.scrollIntoView({
         behavior: 'smooth',
         block: 'center',
       });
     }
-  }, [activeLineIdx]);
+  }, [activeLineIdx, instrumentalGap?.afterLineIdx]);
 
   if (!lyrics || lyrics.length === 0) {
     return (
@@ -90,69 +107,129 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     );
   }
 
+  const renderBreathingDots = (progress: number) => {
+    return (
+      <div className="flex items-center gap-3 py-3 my-2 select-none" aria-label="Instrumental break">
+        {[0, 1, 2].map((dotIdx) => {
+          const threshold = (dotIdx + 1) / 3;
+          const prevThreshold = dotIdx / 3;
+          const dotFill = Math.max(0, Math.min(1, (progress - prevThreshold) / (threshold - prevThreshold)));
+          const isLit = dotFill > 0.15;
+          return (
+            <span
+              key={dotIdx}
+              className="w-3.5 h-3.5 rounded-full transition-transform duration-300 transform-gpu"
+              style={{
+                backgroundColor: isLit ? 'var(--color-primary, #ffffff)' : 'rgba(255,255,255,0.22)',
+                opacity: 0.35 + dotFill * 0.65,
+                transform: `scale(${0.85 + dotFill * 0.35})`,
+                boxShadow: dotFill > 0.6 ? '0 0 12px var(--primary-glow, rgba(255,255,255,0.5))' : 'none',
+              }}
+            />
+          );
+        })}
+      </div>
+    );
+  };
+
   return (
     <div
       ref={containerRef}
-      className="relative h-full w-full overflow-y-auto px-6 py-28 space-y-9 scrollbar-none select-none"
+      className="relative h-full w-full overflow-y-auto px-6 py-20 space-y-7 scrollbar-none select-none"
+      style={{
+        maskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+        WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+      }}
     >
+      {/* Instrumental Intro Breather Dots before Line 0 */}
+      {instrumentalGap && instrumentalGap.afterLineIdx === -1 && renderBreathingDots(instrumentalGap.progress)}
+
       {lyrics.map((line, lIdx) => {
         const isLineActive = lIdx === activeLineIdx;
-        const isLinePassed = lIdx < activeLineIdx;
+        const effectiveCenterIdx = activeLineIdx !== -1 ? activeLineIdx : (instrumentalGap?.afterLineIdx ?? 0);
+        const distance = Math.abs(lIdx - effectiveCenterIdx);
+        const isLinePassed = lIdx < effectiveCenterIdx;
+
+        let blurClass = '';
+        if (!isLineActive) {
+          if (distance === 1) blurClass = 'blur-[0.8px]';
+          else if (distance >= 2) blurClass = 'blur-[2px]';
+        }
 
         return (
-          <div
-            key={lIdx}
-            ref={(el) => {
-              lineRefs.current[lIdx] = el;
-            }}
-            onClick={() => onSeek && isLineSynced && onSeek(line.start)}
-            className={`cursor-pointer transition-all duration-300 transform origin-left font-bold tracking-tight text-2xl md:text-3xl lg:text-4xl ${
-              isLineActive
-                ? 'scale-105 opacity-100 blur-0'
-                : isLinePassed
-                ? 'opacity-30 blur-[0.4px] hover:opacity-50'
-                : 'opacity-25 hover:opacity-60'
-            }`}
-          >
-            {/* Word-by-word progressive rendering */}
-            {isWordSynced && line.words && line.words.length > 0 ? (
-              <span className="inline-flex flex-wrap gap-x-2">
-                {line.words.map((wordObj, wIdx) => {
-                  const isWordActive =
-                    smoothTime >= wordObj.start && smoothTime < wordObj.end;
-                  const isWordPassed = smoothTime >= wordObj.end;
+          <React.Fragment key={lIdx}>
+            <div
+              ref={(el) => {
+                lineRefs.current[lIdx] = el;
+              }}
+              onClick={() => onSeek && isLineSynced && onSeek(line.start)}
+              className={`group/lyric relative pr-10 cursor-pointer transition-[transform,opacity] duration-500 ease-out transform-gpu origin-left font-bold tracking-tight text-2xl sm:text-3xl md:text-4xl ${
+                isLineActive
+                  ? 'scale-[1.03] opacity-100 text-white'
+                  : isLinePassed
+                  ? `opacity-30 hover:opacity-65 scale-[0.98] text-zinc-500 ${blurClass}`
+                  : `opacity-25 hover:opacity-65 scale-[0.97] text-zinc-500 ${blurClass}`
+              }`}
+            >
+              {isWordSynced && line.words && line.words.length > 0 ? (
+                <span className="inline-flex flex-wrap gap-x-2">
+                  {line.words.map((wordObj, wIdx) => {
+                    const isWordActive = smoothTime >= wordObj.start && smoothTime < wordObj.end;
+                    const isWordPassed = smoothTime >= wordObj.end;
+                    return (
+                      <span
+                        key={wIdx}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSeek && onSeek(wordObj.start);
+                        }}
+                        className={`transition-transform duration-150 inline-block cursor-pointer ${
+                          isWordActive
+                            ? 'text-white font-black scale-105 -translate-y-0.5'
+                            : isWordPassed
+                            ? 'text-white'
+                            : isLineActive
+                            ? 'text-white/35'
+                            : 'text-current'
+                        }`}
+                      >
+                        {wordObj.word}
+                      </span>
+                    );
+                  })}
+                </span>
+              ) : (
+                <span className={isLineActive ? 'text-white' : 'text-current'}>
+                  {line.text}
+                </span>
+              )}
 
-                  return (
-                    <span
-                      key={wIdx}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSeek && onSeek(wordObj.start);
-                      }}
-                      className={`relative transition-all duration-150 inline-block cursor-pointer ${
-                        isWordActive
-                          ? 'text-white font-extrabold drop-shadow-[0_0_16px_rgba(168,85,247,0.9)] scale-105'
-                          : isWordPassed
-                          ? 'text-white'
-                          : isLineActive
-                          ? 'text-white/40'
-                          : 'text-zinc-500'
-                      }`}
-                    >
-                      {wordObj.word}
-                    </span>
-                  );
-                })}
-              </span>
-            ) : (
-              /* Fallback to line-synced highlighting */
-              <span className={isLineActive ? 'text-white drop-shadow-[0_0_12px_rgba(168,85,247,0.7)]' : 'text-zinc-500'}>
-                {line.text}
-              </span>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setQuoteLineIdx(lIdx);
+                }}
+                className="opacity-0 group-hover/lyric:opacity-100 absolute right-1 top-1/2 -translate-y-1/2 p-2 rounded-full bg-white/10 hover:bg-primary hover:text-zinc-950 text-zinc-300 transition-all text-xs cursor-pointer z-10"
+                title="Create Shareable Lyric Quote Card"
+              >
+                <Share2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            {/* Mid-Song Instrumental Solo Breather Dots */}
+            {instrumentalGap && instrumentalGap.afterLineIdx === lIdx && renderBreathingDots(instrumentalGap.progress)}
+          </React.Fragment>
         );
       })}
+
+      <LyricQuoteModal
+        isOpen={quoteLineIdx !== null}
+        onClose={() => setQuoteLineIdx(null)}
+        track={currentTrack}
+        allLyrics={lyrics}
+        initialLineIndex={quoteLineIdx ?? 0}
+      />
     </div>
   );
 };

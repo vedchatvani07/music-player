@@ -3,8 +3,9 @@
 import { useState } from 'react';
 import { usePlaylists, useCreatePlaylist, useAddTrackToPlaylist, useAddTracksToPlaylistBulk } from '@/hooks/queries';
 import { Track } from '@/store/usePlayerStore';
+import { isSameTrack } from '@/lib/trackDeduplication';
 import { toast } from 'sonner';
-import { X, Plus, Loader2 } from 'lucide-react';
+import { X, Plus, Loader2, AlertTriangle } from 'lucide-react';
 
 interface PlaylistModalProps {
   isOpen: boolean;
@@ -20,6 +21,7 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
 
   const [isCreating, setIsCreating] = useState(false);
   const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [duplicateConfirm, setDuplicateConfirm] = useState<{ playlistId: string; playlistName: string } | null>(null);
 
   if (!isOpen) return null;
 
@@ -36,7 +38,7 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
           const id = (newPlaylist as any)._id || (newPlaylist as any).id;
           
           if (track) {
-            await handleAddToPlaylist(id, newPlaylistName);
+            await handleAddToPlaylist(id, newPlaylistName, true);
           } else {
             toast.success('Playlist created!');
           }
@@ -46,9 +48,19 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
     );
   };
 
-  const handleAddToPlaylist = async (playlistId: string, playlistName: string) => {
+  const handleAddToPlaylist = async (playlistId: string, playlistName: string, force: boolean = false) => {
     if (!track) return;
     
+    // Check if the track already exists in this playlist
+    if (!force && !Array.isArray(track)) {
+      const targetPl = playlists?.find((p: any) => ((p._id || p.id) === playlistId));
+      const isAlreadyIn = targetPl?.tracks?.some((t: Track) => isSameTrack(t, track));
+      if (isAlreadyIn) {
+        setDuplicateConfirm({ playlistId, playlistName });
+        return;
+      }
+    }
+
     try {
       if (Array.isArray(track)) {
         await addTracksBulk.mutateAsync({ playlistId, tracks: track });
@@ -57,6 +69,7 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
         await addTrack.mutateAsync({ playlistId, track });
         toast.success(`Added to ${playlistName}`);
       }
+      setDuplicateConfirm(null);
       onClose();
     } catch (e) {
       toast.error('Failed to add to playlist');
@@ -122,6 +135,34 @@ export function PlaylistModal({ isOpen, onClose, track }: PlaylistModalProps) {
               <Plus className="w-5 h-5" />
               <span className="font-medium">New Playlist</span>
             </button>
+          )}
+
+          {duplicateConfirm && (
+            <div className="mb-4 p-4 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-white space-y-3 animate-in fade-in zoom-in-95 duration-150">
+              <div className="flex items-center gap-2 text-amber-400 font-semibold text-xs tracking-wide uppercase">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>Track Already in Playlist</span>
+              </div>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                <span className="font-bold text-white">"{!Array.isArray(track) ? track?.title : 'Track'}"</span> is already in <span className="font-bold text-white">"{duplicateConfirm.playlistName}"</span>. Do you want to add it anyway?
+              </p>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setDuplicateConfirm(null)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAddToPlaylist(duplicateConfirm.playlistId, duplicateConfirm.playlistName, true)}
+                  className="flex-1 py-2 px-3 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold transition-all shadow-md active:scale-95 cursor-pointer"
+                >
+                  Add Anyway
+                </button>
+              </div>
+            </div>
           )}
 
           <div className="space-y-2">

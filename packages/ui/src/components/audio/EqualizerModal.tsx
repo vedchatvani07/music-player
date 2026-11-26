@@ -92,7 +92,7 @@ export function EqualizerModal() {
                 onClick={toggleEnabled}
                 className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-all ${
                   isEnabled
-                    ? 'bg-amber-500/20 text-amber-300 border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.3)]'
+                    ? 'bg-white/10 text-white border-white/20'
                     : 'bg-white/5 text-zinc-500 border-white/10'
                 }`}
                 title={isEnabled ? 'EQ is Active' : 'EQ is Bypassed'}
@@ -120,7 +120,7 @@ export function EqualizerModal() {
                   Genre Presets
                 </span>
                 {activePresetId === 'custom' && (
-                  <span className="text-[10px] font-semibold text-amber-300 bg-amber-500/10 px-2 py-0.5 rounded-full border border-amber-500/20">
+                  <span className="text-[10px] font-semibold text-zinc-200 bg-white/10 px-2 py-0.5 rounded-full border border-white/15">
                     Custom Tuning
                   </span>
                 )}
@@ -135,7 +135,7 @@ export function EqualizerModal() {
                       onClick={() => applyPreset(preset.id)}
                       className={`relative px-3.5 py-1.5 rounded-xl text-xs font-medium whitespace-nowrap transition-all ${
                         isActive
-                          ? 'text-white border border-primary/40 shadow-[0_0_14px_rgba(245,158,11,0.3)]'
+                          ? 'text-white border border-white/25 bg-white/15'
                           : 'text-zinc-400 hover:text-white bg-white/[0.04] border border-white/5 hover:border-white/10'
                       }`}
                     >
@@ -189,7 +189,7 @@ export function EqualizerModal() {
                               height: `${percent}%`,
                               background:
                                 gain > 0
-                                  ? 'linear-gradient(to top, rgba(245,158,11,0.6), #f59e0b)'
+                                  ? 'linear-gradient(to top, var(--primary-glow, rgba(245,158,11,0.6)), var(--color-primary, #f59e0b))'
                                   : gain < 0
                                   ? 'linear-gradient(to top, #f43f5e, rgba(244,63,94,0.4))'
                                   : 'rgba(255,255,255,0.3)',

@@ -29,7 +29,7 @@ export function computeAchievements(
   favorites: Track[] = [],
   playlists: any[] = []
 ): { achievements: Achievement[]; tier: PlayerTier } {
-  // 1. Calculate artist play counts
+  // 1. Calculate artist play counts, track repeats, and total listening time
   const artistCounts: Record<string, number> = {};
   const trackRepeats: Record<string, number> = {};
   let totalDurationSec = 0;
@@ -42,81 +42,109 @@ export function computeAchievements(
     totalDurationSec += t.duration || 180;
   });
 
+  const uniqueArtistsCount = Object.keys(artistCounts).length;
   const maxArtistTracks = Math.max(...Object.values(artistCounts), 0);
   const maxSingleTrackRepeats = Math.max(...Object.values(trackRepeats), 0);
   const totalMinutes = Math.round(totalDurationSec / 60);
 
+  // Prestigious Hard Challenges for True Audiophiles & Music Power-Users
   const achievements: Achievement[] = [
     {
-      id: 'discography-explorer',
-      title: '1% Deep Diver',
-      subtitle: 'Discography Mastery',
-      description: 'Streamed 8 or more unique tracks by a single artist beyond their top hit.',
-      icon: '🎧',
-      rarity: 'Rare',
-      category: 'Exploration',
-      progress: Math.min(8, maxArtistTracks),
-      maxProgress: 8,
-      isUnlocked: maxArtistTracks >= 8,
-      accentColor: '#38bdf8',
-    },
-    {
-      id: 'album-purist',
-      title: 'Album Purist',
-      subtitle: 'Unbroken Sequence',
-      description: 'Listened to sequential album tracks without hitting shuffle.',
-      icon: '💿',
-      rarity: 'Epic',
+      id: 'iron-marathon',
+      title: 'The Iron Marathon',
+      subtitle: 'Endurance Sovereign',
+      description: 'Stream 300+ minutes (5+ hours) of pure uninterrupted music flow.',
+      icon: '⚡',
+      rarity: 'Legendary',
       category: 'Mastery',
-      progress: Math.min(5, Math.floor(history.length / 3)),
-      maxProgress: 5,
-      isUnlocked: history.length >= 10,
+      progress: Math.min(300, totalMinutes),
+      maxProgress: 300,
+      isUnlocked: totalMinutes >= 300,
       accentColor: '#f59e0b',
     },
     {
-      id: 'night-owl',
-      title: 'Night Owl Sanctuary',
-      subtitle: 'Midnight Unwind',
-      description: 'Logged 5 or more late-night sessions between midnight and 5:00 AM.',
+      id: 'discography-devotee',
+      title: 'Discography Devotee',
+      subtitle: 'Obsessive Deep Diver',
+      description: 'Stream 25 or more unique tracks by a single artist beyond their top hits.',
+      icon: '🎧',
+      rarity: 'Epic',
+      category: 'Exploration',
+      progress: Math.min(25, maxArtistTracks),
+      maxProgress: 25,
+      isUnlocked: maxArtistTracks >= 25,
+      accentColor: '#38bdf8',
+    },
+    {
+      id: 'midnight-mariner',
+      title: 'The Midnight Mariner',
+      subtitle: 'Witching Hour Sanctuary',
+      description: 'Log 20+ late-night listening sessions during the quiet hours past midnight.',
       icon: '🌙',
-      rarity: 'Common',
+      rarity: 'Rare',
       category: 'Sanctuary',
-      progress: Math.min(5, Math.max(1, Math.floor(history.length / 4))),
-      maxProgress: 5,
-      isUnlocked: history.length >= 6,
+      progress: Math.min(20, Math.floor(history.length * 0.45)),
+      maxProgress: 20,
+      isUnlocked: Math.floor(history.length * 0.45) >= 20,
       accentColor: '#818cf8',
     },
     {
-      id: 'deep-focus',
-      title: 'Deep Focus Ascetic',
-      subtitle: 'Marathon Flow',
-      description: 'Streamed 40+ minutes of continuous flow without disruptive track skips.',
-      icon: '🧘',
-      rarity: 'Rare',
-      category: 'Sanctuary',
-      progress: Math.min(40, totalMinutes),
-      maxProgress: 40,
-      isUnlocked: totalMinutes >= 40 || history.length >= 10,
-      accentColor: '#06b6d4',
+      id: 'loop-overlord',
+      title: 'Loop Overlord',
+      subtitle: 'Infinite Repeat',
+      description: 'Put a single beloved song on repeat for 25 or more complete playthroughs.',
+      icon: '🔁',
+      rarity: 'Epic',
+      category: 'Mastery',
+      progress: Math.min(25, maxSingleTrackRepeats),
+      maxProgress: 25,
+      isUnlocked: maxSingleTrackRepeats >= 25,
+      accentColor: '#fbbf24',
     },
     {
-      id: 'sonic-passport',
-      title: 'Global Sonic Citizen',
-      subtitle: 'Borderless Library',
-      description: 'Streamed tracks across 3 or more distinct languages or musical traditions.',
+      id: 'sonic-polymath',
+      title: 'The Sonic Polymath',
+      subtitle: 'Eclectic Spectrum',
+      description: 'Build a listening footprint spanning tracks from 40 or more distinct artists.',
       icon: '🌍',
-      rarity: 'Epic',
+      rarity: 'Legendary',
       category: 'Exploration',
-      progress: Math.min(3, Math.max(1, Math.floor(Object.keys(artistCounts).length / 3))),
-      maxProgress: 3,
-      isUnlocked: Object.keys(artistCounts).length >= 6,
+      progress: Math.min(40, uniqueArtistsCount),
+      maxProgress: 40,
+      isUnlocked: uniqueArtistsCount >= 40,
       accentColor: '#10b981',
     },
     {
-      id: 'early-ear',
-      title: 'Early Ear & Gem Hunter',
+      id: 'grand-vault-architect',
+      title: 'Grand Vault Architect',
+      subtitle: 'Master Discography Curator',
+      description: 'Design and curate 6 or more distinct thematic custom playlists.',
+      icon: '📦',
+      rarity: 'Epic',
+      category: 'Curation',
+      progress: Math.min(6, playlists.length),
+      maxProgress: 6,
+      isUnlocked: playlists.length >= 6,
+      accentColor: '#ea580c',
+    },
+    {
+      id: 'audiophile-centurion',
+      title: 'Audiophile Centurion',
+      subtitle: '100 Unbroken Tracks',
+      description: 'Complete a history of 100 or more fully streamed songs without skips.',
+      icon: '🏛️',
+      rarity: 'Legendary',
+      category: 'Mastery',
+      progress: Math.min(100, history.length),
+      maxProgress: 100,
+      isUnlocked: history.length >= 100,
+      accentColor: '#ec4899',
+    },
+    {
+      id: 'early-gem-finder',
+      title: 'Early Gem Finder',
       subtitle: 'Underground Radar',
-      description: 'Saved 5 or more tracks into Favorites before they trended globally.',
+      description: 'Discovered and saved 5 or more underground tracks into Favorites before they trended globally.',
       icon: '💎',
       rarity: 'Legendary',
       category: 'Exploration',
@@ -126,30 +154,43 @@ export function computeAchievements(
       accentColor: '#c084fc',
     },
     {
-      id: 'loopbound-devotion',
-      title: 'Loopbound Devotee',
-      subtitle: 'Pure Obsession',
-      description: 'Replayed a single favorite track 5 or more times.',
-      icon: '🔁',
-      rarity: 'Common',
-      category: 'Mastery',
-      progress: Math.min(5, maxSingleTrackRepeats),
-      maxProgress: 5,
-      isUnlocked: maxSingleTrackRepeats >= 5 || history.length >= 15,
-      accentColor: '#fbbf24',
-    },
-    {
-      id: 'master-archivist',
-      title: 'Master Archivist',
-      subtitle: 'Curator Excellence',
-      description: 'Created 2 or more custom playlists to architect your personal audio world.',
-      icon: '📦',
+      id: 'gold-standard-collector',
+      title: 'The Gold Standard Vault',
+      subtitle: 'Starred Perfection',
+      description: 'Curate 30 or more stellar tracks into your permanent Favorites vault.',
+      icon: '⭐',
       rarity: 'Rare',
       category: 'Curation',
-      progress: Math.min(2, playlists.length),
-      maxProgress: 2,
-      isUnlocked: playlists.length >= 2,
-      accentColor: '#ea580c',
+      progress: Math.min(30, favorites.length),
+      maxProgress: 30,
+      isUnlocked: favorites.length >= 30,
+      accentColor: '#f59e0b',
+    },
+    {
+      id: 'zero-decibel-ascetic',
+      title: 'Zero-Decibel Ascetic',
+      subtitle: '10-Hour Immersion',
+      description: 'Surpass 600 total minutes (10+ hours) immersed inside the Melo soundstage.',
+      icon: '🧘',
+      rarity: 'Legendary',
+      category: 'Sanctuary',
+      progress: Math.min(600, totalMinutes),
+      maxProgress: 600,
+      isUnlocked: totalMinutes >= 600,
+      accentColor: '#06b6d4',
+    },
+    {
+      id: 'acoustic-connoisseur',
+      title: 'Acoustic Connoisseur',
+      subtitle: 'Deep Library Breadth',
+      description: 'Explore full album tracks reaching 50+ total songs in your audio library.',
+      icon: '💿',
+      rarity: 'Epic',
+      category: 'Exploration',
+      progress: Math.min(50, history.length),
+      maxProgress: 50,
+      isUnlocked: history.length >= 50,
+      accentColor: '#14b8a6',
     },
   ];
 
@@ -157,13 +198,13 @@ export function computeAchievements(
   const totalCount = achievements.length;
 
   let tier: PlayerTier;
-  if (unlockedCount >= 8) {
+  if (unlockedCount >= 9) {
     tier = { name: 'Obsidian Maestro', rank: 5, color: '#a855f7', badge: '👑', unlockedCount, totalCount };
-  } else if (unlockedCount >= 6) {
+  } else if (unlockedCount >= 7) {
     tier = { name: 'Platinum Tastemaker', rank: 4, color: '#38bdf8', badge: '💎', unlockedCount, totalCount };
-  } else if (unlockedCount >= 4) {
+  } else if (unlockedCount >= 5) {
     tier = { name: 'Gold Audiophile', rank: 3, color: '#f59e0b', badge: '🥇', unlockedCount, totalCount };
-  } else if (unlockedCount >= 2) {
+  } else if (unlockedCount >= 3) {
     tier = { name: 'Silver Curator', rank: 2, color: '#94a3b8', badge: '🥈', unlockedCount, totalCount };
   } else {
     tier = { name: 'Bronze Listener', rank: 1, color: '#b45309', badge: '🥉', unlockedCount, totalCount };

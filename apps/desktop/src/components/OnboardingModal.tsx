@@ -37,56 +37,56 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'arijit-singh',
     name: 'Arijit Singh',
-    thumbnail: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/ac5350cff290edd5b69fa584b8b1bd4f/500x500-000000-80-0-0.jpg',
     subscribers: 'Bollywood & Soul',
     category: 'bollywood',
   },
   {
     id: 'atif-aslam',
     name: 'Atif Aslam',
-    thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/0ea90444148fff9c11d77f06a344724e/500x500-000000-80-0-0.jpg',
     subscribers: 'Romantic & Sufi',
     category: 'bollywood',
   },
   {
     id: 'shreya-ghoshal',
     name: 'Shreya Ghoshal',
-    thumbnail: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/3bb832d37d10ff2affcfa9afdc7c68a0/500x500-000000-80-0-0.jpg',
     subscribers: 'Melody Queen',
     category: 'bollywood',
   },
   {
     id: 'kk',
     name: 'KK',
-    thumbnail: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/e118eeb5332fe76610d4b355fdb61b03/500x500-000000-80-0-0.jpg',
     subscribers: 'Timeless Soul',
     category: 'bollywood',
   },
   {
     id: 'sonu-nigam',
     name: 'Sonu Nigam',
-    thumbnail: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/812220125c4f0db57050438b65afcf78/500x500-000000-80-0-0.jpg',
     subscribers: 'Classic Legend',
     category: 'bollywood',
   },
   {
     id: 'pritam',
     name: 'Pritam',
-    thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/d4914ccd414067cd5e2c108867079a85/500x500-000000-80-0-0.jpg',
     subscribers: 'Bollywood Hitmaker',
     category: 'bollywood',
   },
   {
     id: 'vishal-mishra',
     name: 'Vishal Mishra',
-    thumbnail: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://is1-ssl.mzstatic.com/image/thumb/Music211/v4/c6/6a/a3/c66aa366-4522-14b8-c629-7cfee5422fc0/Saiyaara_Album_Cover.jpg/600x600bb.jpg',
     subscribers: 'Soulful & Raw',
     category: 'bollywood',
   },
   {
     id: 'mohit-chauhan',
     name: 'Mohit Chauhan',
-    thumbnail: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/f9533880207ac5714b65e760e5686af8/500x500-000000-80-0-0.jpg',
     subscribers: 'Rockstar & Sufi',
     category: 'bollywood',
   },
@@ -95,63 +95,63 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'diljit-dosanjh',
     name: 'Diljit Dosanjh',
-    thumbnail: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/79b85e695e0ca6529e56bf3b628e92bd/500x500-000000-80-0-0.jpg',
     subscribers: 'G.O.A.T. & Global Punjabi',
     category: 'punjabi',
   },
   {
     id: 'sidhu-moose-wala',
     name: 'Sidhu Moose Wala',
-    thumbnail: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/f559ebe3851db26a6a47a76b1d95748f/500x500-000000-80-0-0.jpg',
     subscribers: '295 & Punjabi Legend',
     category: 'punjabi',
   },
   {
     id: 'ap-dhillon',
     name: 'AP Dhillon',
-    thumbnail: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/52594ac9fa763dc163ed13d21cb130ec/500x500-000000-80-0-0.jpg',
     subscribers: 'Brown Munde & Trap',
     category: 'punjabi',
   },
   {
     id: 'karan-aujla',
     name: 'Karan Aujla',
-    thumbnail: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/a91a1d5ea91e85e4f0966569b50e8d6a/500x500-000000-80-0-0.jpg',
     subscribers: 'Winning Speech & Softly',
     category: 'punjabi',
   },
   {
     id: 'shubh',
     name: 'Shubh',
-    thumbnail: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/66c1e15679704beb01c912eb6668de14/500x500-000000-80-0-0.jpg',
     subscribers: 'No Love & Still Rollin',
     category: 'punjabi',
   },
   {
     id: 'amrinder-gill',
     name: 'Amrinder Gill',
-    thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/5aeb79911edf58edd9b1829973a38f5c/500x500-000000-80-0-0.jpg',
     subscribers: 'Judaa & Nostalgia',
     category: 'punjabi',
   },
   {
     id: 'b-praak',
     name: 'B Praak',
-    thumbnail: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/efe513aabaa0a94c4db307ac3431b833/500x500-000000-80-0-0.jpg',
     subscribers: 'Filhall & Power Vocals',
     category: 'punjabi',
   },
   {
     id: 'honey-singh',
     name: 'Yo Yo Honey Singh',
-    thumbnail: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/7859b461c10352f02a11368905f0903f/500x500-000000-80-0-0.jpg',
     subscribers: 'Desi Kalakaar',
     category: 'punjabi',
   },
   {
     id: 'badshah',
     name: 'Badshah',
-    thumbnail: 'https://images.unsplash.com/photo-1522075469751-3a6694fb2f61?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/5b90b89299a7d42f81d79afa263a85d2/500x500-000000-80-0-0.jpg',
     subscribers: 'Commercial Club & Rap',
     category: 'punjabi',
   },
@@ -160,28 +160,28 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'divine',
     name: 'DIVINE',
-    thumbnail: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/500a263f7444ff211b379a36e9757a8e/500x500-000000-80-0-0.jpg',
     subscribers: 'Gully Gang & Kohinoor',
     category: 'hiphop',
   },
   {
     id: 'mc-stan',
     name: 'MC Stan',
-    thumbnail: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/5a6fc1cf6fa0f4edadeebfaace93f612/500x500-000000-80-0-0.jpg',
     subscribers: 'Insaan & Pune Trap',
     category: 'hiphop',
   },
   {
     id: 'seedhe-maut',
     name: 'Seedhe Maut',
-    thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/dbd4cd0d5c2e3f1000b742542d3d7a07/500x500-000000-80-0-0.jpg',
     subscribers: 'Nayaab & TBSM',
     category: 'hiphop',
   },
   {
     id: 'king',
     name: 'King',
-    thumbnail: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/a2abdf367a086764c0d8b0e8d8a6832c/500x500-000000-80-0-0.jpg',
     subscribers: 'Maan Meri Jaan & Pop',
     category: 'hiphop',
   },
@@ -190,21 +190,21 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'anuv-jain',
     name: 'Anuv Jain',
-    thumbnail: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/eb0c0e91c8ad621b41178e0d66c81057/500x500-000000-80-0-0.jpg',
     subscribers: 'Husn & Acoustic Soul',
     category: 'indie',
   },
   {
     id: 'prateek-kuhad',
     name: 'Prateek Kuhad',
-    thumbnail: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/7f69b3905ae630b3f7bcd826bd2dc46f/500x500-000000-80-0-0.jpg',
     subscribers: 'cold/mess & Indie Folk',
     category: 'indie',
   },
   {
     id: 'jasleen-royal',
     name: 'Jasleen Royal',
-    thumbnail: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/c83791c10f0ec33e1d8a18b1a8ff9f84/500x500-000000-80-0-0.jpg',
     subscribers: 'Heeriye & Indie Pop',
     category: 'indie',
   },
@@ -213,22 +213,22 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'anirudh-ravichander',
     name: 'Anirudh Ravichander',
-    thumbnail: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/9da0a547b39e99bc35c6a9724aef91bf/500x500-000000-80-0-0.jpg',
     subscribers: 'Rockstar of Tamil & Telugu',
     category: 'south',
   },
   {
     id: 'ar-rahman',
     name: 'A.R. Rahman',
-    thumbnail: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/bd34315ef977a62a9e28c1ab19bb8ac4/500x500-000000-80-0-0.jpg',
     subscribers: 'Mozart of Madras & Global Legend',
     category: 'south',
   },
   {
     id: 'sid-sriram',
     name: 'Sid Sriram',
-    thumbnail: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
-    subscribers: 'Carnatic Soul & Cinematic Hits',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/fbe3e1d17fc6958e047f011f74233f82/500x500-000000-80-0-0.jpg',
+    subscribers: 'Carnatic Soul & Hits',
     category: 'south',
   },
 
@@ -236,98 +236,77 @@ const STARTER_ARTISTS: ArtistChoice[] = [
   {
     id: 'the-weeknd',
     name: 'The Weeknd',
-    thumbnail: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/581693b4724a7fcfa754455101e13a44/500x500-000000-80-0-0.jpg',
     subscribers: 'Starboy & Blinding Lights',
     category: 'pop',
   },
   {
     id: 'taylor-swift',
     name: 'Taylor Swift',
-    thumbnail: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/cc2495870fe1a792ad0cdb05501ad5ec/500x500-000000-80-0-0.jpg',
     subscribers: 'Global Pop Phenomenon',
     category: 'pop',
   },
   {
     id: 'drake',
     name: 'Drake',
-    thumbnail: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/1051e7fd110f9d3e5e88cdc69c5f227b/500x500-000000-80-0-0.jpg',
     subscribers: 'Certified Lover Boy',
     category: 'pop',
   },
   {
     id: 'billie-eilish',
     name: 'Billie Eilish',
-    thumbnail: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/8eab1a9a644889aabaca1e193e05f984/500x500-000000-80-0-0.jpg',
     subscribers: 'Birds of a Feather',
     category: 'pop',
   },
   {
     id: 'bruno-mars',
     name: 'Bruno Mars',
-    thumbnail: 'https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/90f0b5b11df4f87ee878f38569b5995b/500x500-000000-80-0-0.jpg',
     subscribers: 'Die With A Smile & Funk',
     category: 'pop',
   },
   {
     id: 'dua-lipa',
     name: 'Dua Lipa',
-    thumbnail: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/877872aaf75694f11d53c318700ab2b5/500x500-000000-80-0-0.jpg',
     subscribers: 'Levitating & Disco Pop',
     category: 'pop',
   },
   {
     id: 'ed-sheeran',
     name: 'Ed Sheeran',
-    thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/d6bb84390641d8ae9118228d9544e53d/500x500-000000-80-0-0.jpg',
     subscribers: 'Shape of You & Acoustic',
     category: 'pop',
   },
   {
     id: 'justin-bieber',
     name: 'Justin Bieber',
-    thumbnail: 'https://images.unsplash.com/photo-1500648767791-00dcc994a43e?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/fe097f693cebf1f882e3da79e99e3bf9/500x500-000000-80-0-0.jpg',
     subscribers: 'Peaches & Global R&B',
     category: 'pop',
   },
   {
     id: 'eminem',
     name: 'Eminem',
-    thumbnail: 'https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/7fa738468c9a73ff98c1e1b78d622b81/500x500-000000-80-0-0.jpg',
     subscribers: 'Rap God & Houdini',
     category: 'hiphop',
   },
   {
     id: 'travis-scott',
     name: 'Travis Scott',
-    thumbnail: 'https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/8d8316146026d7e6ce377e314536df62/500x500-000000-80-0-0.jpg',
     subscribers: 'FE!N & Astroworld',
     category: 'hiphop',
   },
   {
-    id: 'bad-bunny',
-    name: 'Bad Bunny',
-    thumbnail: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=300&auto=format&fit=crop&q=80',
-    subscribers: 'Urbano Latino Superstar',
-    category: 'pop',
-  },
-  {
-    id: 'bts',
-    name: 'BTS',
-    thumbnail: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=300&auto=format&fit=crop&q=80',
-    subscribers: 'K-Pop Superstars',
-    category: 'pop',
-  },
-  {
-    id: 'blackpink',
-    name: 'Blackpink',
-    thumbnail: 'https://images.unsplash.com/photo-1517841905240-472988babdf9?w=300&auto=format&fit=crop&q=80',
-    subscribers: 'K-Pop Queens',
-    category: 'pop',
-  },
-  {
     id: 'coldplay',
     name: 'Coldplay',
-    thumbnail: 'https://images.unsplash.com/photo-1470225620780-dba8ba36b745?w=300&auto=format&fit=crop&q=80',
+    thumbnail: 'https://cdn-images.dzcdn.net/images/artist/3087954bca22f306324912e5ac8375c3/500x500-000000-80-0-0.jpg',
     subscribers: 'Yellow & Viva La Vida',
     category: 'pop',
   },
@@ -367,27 +346,45 @@ const ArtistCard = ({ artist, isSelected, toggleArtist }: { artist: ArtistChoice
           <img
             src={artist.thumbnail}
             alt={artist.name}
+            referrerPolicy="no-referrer"
+            loading="eager"
+            decoding="async"
             className="w-full h-full object-cover rounded-full bg-zinc-800"
             onError={(e) => {
               const target = e.target as HTMLImageElement;
-              if (!target.src.includes('ui-avatars.com')) {
+              if (!target.src.includes('mzstatic.com') && !target.src.includes('ui-avatars.com')) {
+                import('@melo/ui').then(({ fetchFastItunesArtwork }) => {
+                  fetchFastItunesArtwork(artist.name, artist.name).then((art) => {
+                    if (art) target.src = art;
+                    else target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(artist.name)}&background=27272a&color=fff&size=256&font-size=0.33`;
+                  }).catch(() => {
+                    target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(artist.name)}&background=27272a&color=fff&size=256&font-size=0.33`;
+                  });
+                }).catch(() => {
+                  target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(artist.name)}&background=27272a&color=fff&size=256&font-size=0.33`;
+                });
+              } else if (!target.src.includes('ui-avatars.com')) {
                 target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(artist.name)}&background=27272a&color=fff&size=256&font-size=0.33`;
               }
             }}
           />
         </div>
-        {isSelected && (
+        {isSelected ? (
           <div className="absolute top-0 right-0 w-5 h-5 rounded-full bg-primary text-black flex items-center justify-center shadow-lg">
             <Check className="w-3 h-3 stroke-[3]" />
+          </div>
+        ) : (
+          <div className="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-primary/20 border border-primary/40 text-primary flex items-center justify-center text-[9px] font-bold">
+            ✓
           </div>
         )}
       </div>
 
-      <span className="text-xs font-bold text-white group-hover:text-primary transition-colors line-clamp-1 w-full">
+      <span className="text-xs font-bold text-white group-hover:text-primary transition-colors line-clamp-1 w-full" title={artist.name}>
         {artist.name}
       </span>
       {artist.subscribers && (
-        <span className="text-[10px] text-zinc-500 line-clamp-1 mt-0.5">
+        <span className="text-[10px] text-zinc-400 line-clamp-1 mt-0.5 font-medium" title={artist.subscribers}>
           {artist.subscribers}
         </span>
       )}
@@ -434,7 +431,7 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
     });
   }, [isOpen, user]);
 
-  // Live Infinite Global Catalog Search via Apple iTunes API
+  // Live Infinite Global Catalog Search via Deezer & Apple iTunes API
   useEffect(() => {
     if (!searchQuery.trim() || searchQuery.trim().length < 2) {
       setLiveSearchResults([]);
@@ -445,43 +442,137 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
     const timer = setTimeout(async () => {
       setIsSearching(true);
       try {
-        const res = await api.get(`/music/search?q=${encodeURIComponent(searchQuery.trim())}&type=artist`);
-        if (res.data?.data?.artists) {
-          const artistsData = res.data.data.artists;
-          const uniqueArtists = new Map<string, ArtistChoice>();
-          
-          artistsData.forEach((item: any) => {
-            const rawName = typeof item.name === 'string' ? item.name : (item.name?.toString?.() || 'Unknown Artist');
-            let normalizedKey = rawName.toLowerCase().trim();
-            
-            // Deduplicate Topic and VEVO channels
-            normalizedKey = normalizedKey.replace(/ - topic$/, '').replace(/vevo$/, '').trim();
+        const q = searchQuery.trim();
+        const uniqueArtists = new Map<string, ArtistChoice>();
 
-            if (!uniqueArtists.has(normalizedKey)) {
-              let cleanName = rawName;
-              if (cleanName.toLowerCase().endsWith(' - topic')) cleanName = cleanName.slice(0, -8);
-              if (cleanName.toLowerCase().endsWith('vevo')) cleanName = cleanName.slice(0, -4);
+        let smartFetch: typeof fetch = fetch;
+        if (typeof window !== 'undefined') {
+          try {
+            const { fetch: tauriFetch } = await import('@tauri-apps/plugin-http');
+            if (typeof tauriFetch === 'function') smartFetch = tauriFetch as any;
+          } catch {}
+        }
 
-              uniqueArtists.set(normalizedKey, {
-                id: item.id,
-                name: cleanName,
-                thumbnail: item.thumbnail || `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=27272a&color=fff&size=256&font-size=0.33`,
-                subscribers: item.subscribers || 'Global Artist',
-              });
-            }
+        // 1. Deezer Global Catalog Search via smartFetch (Verified HD Portraits + Fan Count)
+        try {
+          const deezerRes = await smartFetch(`https://api.deezer.com/search/artist?q=${encodeURIComponent(q)}&limit=8`, {
+            signal: AbortSignal.timeout(3500),
           });
-          
-          const found = Array.from(uniqueArtists.values());
-          if (found.length > 0) {
-            setLiveSearchResults(found);
+          if (deezerRes.ok) {
+            const deezerData = await deezerRes.json();
+            for (const item of (deezerData.data || [])) {
+              const name = item.name?.trim();
+              if (name) {
+                const norm = name.toLowerCase();
+                const pic = item.picture_big || item.picture_medium || item.picture;
+                const fanCount = item.nb_fan ? `${Number(item.nb_fan).toLocaleString()} Fans` : 'Global Artist';
+
+                uniqueArtists.set(norm, {
+                  id: `deezer-${item.id}`,
+                  name,
+                  thumbnail: pic,
+                  subscribers: fanCount,
+                });
+              }
+            }
+          }
+        } catch (e) {
+          console.debug('Deezer search error:', e);
+        }
+
+        // 2. JioSaavn Autocomplete (Instant Indian & Global verified artist CDN images)
+        try {
+          const jioRes = await smartFetch(`https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&query=${encodeURIComponent(q)}`, {
+            signal: AbortSignal.timeout(3000),
+          });
+          if (jioRes.ok) {
+            const jioData = await jioRes.json();
+            for (const item of (jioData.artists?.data || [])) {
+              const name = (item.title || item.name || '').trim();
+              if (name) {
+                const norm = name.toLowerCase();
+                const pic = (item.image || '').replace('50x50', '500x500').replace('150x150', '500x500');
+                if (uniqueArtists.has(norm)) {
+                  if (!uniqueArtists.get(norm)!.thumbnail && pic) {
+                    uniqueArtists.get(norm)!.thumbnail = pic;
+                  }
+                } else {
+                  uniqueArtists.set(norm, {
+                    id: item.id || `jio-${name}`,
+                    name,
+                    thumbnail: pic,
+                    subscribers: item.description || 'Verified Artist',
+                  });
+                }
+              }
+            }
+          }
+        } catch {}
+
+        // 3. Apple iTunes Artist & Song Search (Fuzzy spelling matching: 'weekend' -> 'The Weeknd')
+        try {
+          const itunesRes = await smartFetch(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&entity=song&limit=6`, {
+            signal: AbortSignal.timeout(3000),
+          });
+          if (itunesRes.ok) {
+            const itunesData = await itunesRes.json();
+            for (const item of (itunesData.results || [])) {
+              const name = item.artistName?.trim();
+              if (name) {
+                const norm = name.toLowerCase();
+                const pic = item.artworkUrl100 ? item.artworkUrl100.replace('100x100bb', '600x600bb') : '';
+                if (!uniqueArtists.has(norm)) {
+                  uniqueArtists.set(norm, {
+                    id: `itunes-${item.artistId}`,
+                    name,
+                    thumbnail: pic,
+                    subscribers: item.primaryGenreName || 'Verified Artist',
+                  });
+                } else if (!uniqueArtists.get(norm)!.thumbnail && pic) {
+                  uniqueArtists.get(norm)!.thumbnail = pic;
+                }
+              }
+            }
+          }
+        } catch {}
+
+        // Resolve any remaining missing thumbnails with artist portrait lookups
+        const list = Array.from(uniqueArtists.values());
+        for (const artist of list) {
+          if (!artist.thumbnail) {
+            try {
+              const picRes = await smartFetch(`https://api.deezer.com/search/artist?q=${encodeURIComponent(artist.name)}&limit=1`, {
+                signal: AbortSignal.timeout(2000),
+              });
+              if (picRes.ok) {
+                const picData = await picRes.json();
+                if (picData.data?.[0]?.picture_big) {
+                  artist.thumbnail = picData.data[0].picture_big;
+                }
+              }
+            } catch {}
+          }
+          if (!artist.thumbnail) {
+            artist.thumbnail = `https://ui-avatars.com/api/?name=${encodeURIComponent(artist.name)}&background=27272a&color=fff&size=256&font-size=0.33`;
           }
         }
+
+        // Sort so that artists matching query closely or with high fan counts appear first
+        list.sort((a, b) => {
+          const aExact = a.name.toLowerCase().includes(q.toLowerCase()) ? 1 : 0;
+          const bExact = b.name.toLowerCase().includes(q.toLowerCase()) ? 1 : 0;
+          return bExact - aExact;
+        });
+
+        if (list.length > 0) {
+          setLiveSearchResults(list);
+        }
       } catch (err) {
-        console.debug('Live catalog search:', err);
+        console.debug('Live catalog search error:', err);
       } finally {
         setIsSearching(false);
       }
-    }, 320);
+    }, 280);
 
     return () => clearTimeout(timer);
   }, [searchQuery]);
@@ -621,7 +712,7 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
           {step === 1 && (
             <div className="flex-1 flex flex-col overflow-hidden relative z-10">
               <div className="flex items-center gap-3 mb-1">
-                <img src="/logo.png" alt="MELØ" className="w-8 h-8 object-contain drop-shadow-[0_0_12px_rgba(245,158,11,0.4)]" />
+                <img src="/logo.png" alt="MELØ" className="w-8 h-8 object-contain drop-shadow-[0_0_12px_var(--primary-glow)]" />
                 <h2 className="font-heading text-xl sm:text-2xl font-black text-white tracking-tight">
                   Welcome to MELØ
                 </h2>
@@ -637,14 +728,13 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
                   <span className="text-[10px] text-zinc-500 font-normal">Personalizes your profile & playlists</span>
                 </label>
                 <div className="relative">
-                  <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-primary font-bold text-sm">@</span>
                   <input
                     type="text"
                     required
                     value={username}
-                    onChange={(e) => setUsername(e.target.value)}
+                    onChange={(e) => setUsername(e.target.value.replace(/^@/, ''))}
                     placeholder="Enter username (e.g. warrior69)"
-                    className="w-full pl-8 pr-4 py-2 rounded-xl bg-zinc-950/70 border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-primary font-medium"
+                    className="w-full px-4 py-2 rounded-xl bg-zinc-950/70 border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-primary font-medium"
                   />
                 </div>
               </div>

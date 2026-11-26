@@ -3,6 +3,7 @@ import localforage from 'localforage';
 import { toast } from 'sonner';
 import { encryptBlob, decryptBlob, generateOrLoadKey } from '../lib/crypto';
 import { useAuthStore } from '../store/useAuthStore';
+import { create } from 'zustand';
 
 export interface OfflineTrackMetadata {
   id: string; // The provider track ID (e.g. YouTube ID)
@@ -168,29 +169,72 @@ export const linkLocalFolder = async () => {
   }
 };
 
-export const useOfflineSync = () => {
-  const [downloadedTracks, setDownloadedTracks] = useState<Record<string, OfflineTrackMetadata>>({});
-  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
-  const [needsPermission, setNeedsPermission] = useState(false);
+interface OfflineSyncStoreState {
+  downloadedTracks: Record<string, OfflineTrackMetadata>;
+  downloadingIds: Set<string>;
+  needsPermission: boolean;
+  initialized: boolean;
+  setDownloadedTracks: (
+    updater:
+      | Record<string, OfflineTrackMetadata>
+      | ((prev: Record<string, OfflineTrackMetadata>) => Record<string, OfflineTrackMetadata>)
+  ) => void;
+  setDownloadingIds: (updater: (prev: Set<string>) => Set<string>) => void;
+  setNeedsPermission: (val: boolean) => void;
+}
 
-  // Load metadata on mount
-  useEffect(() => {
-    const loadMetadata = async () => {
+const useOfflineSyncStore = create<OfflineSyncStoreState>((set) => ({
+  downloadedTracks: {},
+  downloadingIds: new Set(),
+  needsPermission: false,
+  initialized: false,
+  setDownloadedTracks: (updater) =>
+    set((state) => ({
+      downloadedTracks:
+        typeof updater === 'function' ? updater(state.downloadedTracks) : updater,
+    })),
+  setDownloadingIds: (updater) =>
+    set((state) => ({
+      downloadingIds: updater(state.downloadingIds),
+    })),
+  setNeedsPermission: (val) => set({ needsPermission: val }),
+}));
+
+let metadataInitPromise: Promise<void> | null = null;
+
+function ensureOfflineMetadataLoaded() {
+  if (metadataInitPromise || typeof window === 'undefined') return;
+  metadataInitPromise = (async () => {
+    try {
       const stored: Record<string, OfflineTrackMetadata> = {};
       await metadataStore.iterate<OfflineTrackMetadata, void>((value, key) => {
         stored[key] = value;
       });
-      setDownloadedTracks(stored);
+      useOfflineSyncStore.getState().setDownloadedTracks(stored);
 
       const hasPerm = await checkLocalFolderPermission();
       if (Object.keys(stored).length > 0 && !hasPerm && 'showDirectoryPicker' in window) {
         const handle = await configStore.getItem<FileSystemDirectoryHandle>('downloads_directory_handle');
         if (handle) {
-          setNeedsPermission(true);
+          useOfflineSyncStore.getState().setNeedsPermission(true);
         }
       }
-    };
-    loadMetadata();
+    } catch (e) {
+      console.warn('Failed to init offline metadata:', e);
+    }
+  })();
+}
+
+export const useOfflineSync = () => {
+  const downloadedTracks = useOfflineSyncStore((s) => s.downloadedTracks);
+  const downloadingIds = useOfflineSyncStore((s) => s.downloadingIds);
+  const needsPermission = useOfflineSyncStore((s) => s.needsPermission);
+  const setDownloadedTracks = useOfflineSyncStore((s) => s.setDownloadedTracks);
+  const setDownloadingIds = useOfflineSyncStore((s) => s.setDownloadingIds);
+  const setNeedsPermission = useOfflineSyncStore((s) => s.setNeedsPermission);
+
+  useEffect(() => {
+    ensureOfflineMetadataLoaded();
   }, []);
 
   const downloadTrack = async (track: any) => {

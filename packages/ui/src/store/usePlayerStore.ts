@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import { getCachedArtwork, prefetchQueueArtwork } from '../lib/itunes';
 
 export interface Track {
   provider: string;
@@ -26,10 +27,53 @@ export const getTrackId = (track?: Track | null): string => {
   return track.providerTrackId || track.id || '';
 };
 
+export const getTrackArt = (track?: Track | any | null): string => {
+  if (!track) return '';
+  if (track.albumArt && typeof track.albumArt === 'string' && track.albumArt.trim()) {
+    return track.albumArt.trim();
+  }
+  if (track.thumbnail && typeof track.thumbnail === 'string' && track.thumbnail.trim()) {
+    return track.thumbnail.trim();
+  }
+  if (track.coverImage && typeof track.coverImage === 'string' && track.coverImage.trim()) {
+    return track.coverImage.trim();
+  }
+  if (track.coverUrl && typeof track.coverUrl === 'string' && track.coverUrl.trim()) {
+    return track.coverUrl.trim();
+  }
+  if (track.artworkUrl100 && typeof track.artworkUrl100 === 'string' && track.artworkUrl100.trim()) {
+    return track.artworkUrl100.trim();
+  }
+  if (track.title) {
+    const cached = getCachedArtwork(track.title, track.artist);
+    if (cached) return cached;
+  }
+  const id = track.providerTrackId || track.id;
+  if (id && typeof id === 'string') {
+    if (/^[a-zA-Z0-9_-]{11}$/.test(id)) {
+      return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    }
+  }
+  return '';
+};
+
 export interface QueueSource {
   type: 'album' | 'artist' | 'playlist' | 'favorites' | 'search' | 'radio' | 'custom';
   name: string;
   id?: string;
+}
+
+export type RepeatMode = 'off' | 'all' | 'one';
+export type AudioProfile = 'studio_hd' | 'direct_320k' | 'lossless_flac';
+
+export interface TrackAvailableSource {
+  id: 'lossless_flac' | 'studio_hd' | 'direct_320k' | 'personal_server' | 'indie' | 'offline' | 'local';
+  label: string;
+  qualityTag: string;
+  name?: string;
+  quality?: string;
+  url?: string;
+  latencyMs?: number;
 }
 
 export interface PlayerState {
@@ -40,16 +84,26 @@ export interface PlayerState {
   isPlaying: boolean;
   volume: number;
   isShuffle: boolean;
+  repeatMode: RepeatMode;
   isAutoplayEnabled: boolean;
+  autoplaySessionId: number;
   isLoudnessNormalizationEnabled: boolean;
   isQueueOpen: boolean;
   isInstantLaunch: boolean;
   warmedTrackIds: string[];
+  activeStreamSource: string | null;
+  availableSourcesForCurrentTrack: TrackAvailableSource[];
+  preferredAudioProfile: AudioProfile;
+  strictSourceMode: boolean;
   crossfadeDuration: number; // in seconds: 0 (off), 3, 5 (default), 7, 10
   queueSource: QueueSource | null;
   dominantColors: [string, string] | null; // Extracted from current track album art
 
   // Core Actions
+  setActiveStreamSource: (source: string | null) => void;
+  setAvailableSourcesForCurrentTrack: (sources: TrackAvailableSource[]) => void;
+  setPreferredAudioProfile: (profile: AudioProfile) => void;
+  setStrictSourceMode: (strict: boolean) => void;
   setCurrentTrack: (track: Track, source?: QueueSource | null) => void;
   setQueue: (tracks: Track[], startIndex?: number, source?: QueueSource | null) => void;
   setQueueSource: (source: QueueSource | null) => void;
@@ -63,6 +117,9 @@ export interface PlayerState {
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
   toggleShuffle: () => void;
+  advanceToPreloadedTrack: (nextTrack: Track) => void;
+  toggleRepeatMode: () => void;
+  setRepeatMode: (mode: RepeatMode) => void;
   appendAutoplayTracks: (tracks: Track[]) => void;
   reorderQueue: (startIndex: number, endIndex: number) => void;
   setIsPlaying: (playing: boolean) => void;
@@ -77,25 +134,87 @@ export interface PlayerState {
   addWarmedTrackId: (id: string) => void;
 }
 
+export interface LastSessionSnapshot {
+  currentTrack: Track | null;
+  queue: Track[];
+  currentIndex: number;
+  currentTime: number;
+  volume: number;
+  shuffle: boolean;
+  repeat: RepeatMode;
+  crossfadeDuration: number;
+}
+
+export function saveLastSessionSnapshot(snapshot: Partial<LastSessionSnapshot>) {
+  if (typeof window === 'undefined') return;
+  try {
+    const existingRaw = localStorage.getItem('melo_last_session');
+    const existing = existingRaw ? JSON.parse(existingRaw) : {};
+    const updated = { ...existing, ...snapshot };
+    if (updated.queue && Array.isArray(updated.queue)) {
+      updated.queue = updated.queue.slice(0, 100);
+    }
+    localStorage.setItem('melo_last_session', JSON.stringify(updated));
+  } catch {}
+}
+
+export function loadLastSessionSnapshot(): LastSessionSnapshot | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('melo_last_session');
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+const initialSavedSession = loadLastSessionSnapshot();
+export const initialRestoredTime = initialSavedSession?.currentTime || 0;
+
 export const usePlayerStore = create<PlayerState>()(
   persist(
     (set, get) => ({
-      currentTrack: null,
-  queue: [],
-  originalQueue: [],
-  currentIndex: -1,
-  isPlaying: false,
-  volume: 1,
-  isShuffle: false,
-  isAutoplayEnabled: true,
-  isLoudnessNormalizationEnabled: true,
-  isQueueOpen: false,
-  isInstantLaunch: false,
-  warmedTrackIds: [],
-  crossfadeDuration: 5, // 5s Apple Music sweet spot default
+      currentTrack: initialSavedSession?.currentTrack || null,
+      queue: initialSavedSession?.queue || [],
+      originalQueue: initialSavedSession?.queue || [],
+      currentIndex: typeof initialSavedSession?.currentIndex === 'number' ? initialSavedSession.currentIndex : -1,
+      isPlaying: false,
+      volume: typeof initialSavedSession?.volume === 'number' ? initialSavedSession.volume : 1,
+      isShuffle: Boolean(initialSavedSession?.shuffle),
+      repeatMode: initialSavedSession?.repeat || 'off',
+      isAutoplayEnabled: true,
+      autoplaySessionId: 0,
+      isLoudnessNormalizationEnabled: true,
+      isQueueOpen: false,
+      isInstantLaunch: false,
+      warmedTrackIds: [],
+      activeStreamSource: null,
+      availableSourcesForCurrentTrack: [],
+      preferredAudioProfile: 'studio_hd',
+      strictSourceMode: true,
+      crossfadeDuration: typeof initialSavedSession?.crossfadeDuration === 'number' ? initialSavedSession.crossfadeDuration : 5,
   queueSource: null,
   dominantColors: null,
 
+  setActiveStreamSource: (source) => set({ activeStreamSource: source }),
+  setAvailableSourcesForCurrentTrack: (sources) => set({ availableSourcesForCurrentTrack: sources }),
+  setPreferredAudioProfile: (profile) => {
+    set({ preferredAudioProfile: profile });
+    if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      import('@tauri-apps/api/core').then(({ invoke }) => {
+        invoke('db_set_setting', { key: 'preferred_audio_profile', value: profile }).catch(() => {});
+      }).catch(() => {});
+    }
+  },
+  setStrictSourceMode: (strict) => {
+    set({ strictSourceMode: strict });
+    if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      import('@tauri-apps/api/core').then(({ invoke }) => {
+        invoke('db_set_setting', { key: 'strict_source_mode', value: strict ? 'true' : 'false' }).catch(() => {});
+      }).catch(() => {});
+    }
+  },
   setDominantColors: (colors) => set({ dominantColors: colors }),
   setQueueSource: (source: QueueSource | null) => set({ queueSource: source }),
 
@@ -105,6 +224,20 @@ export const usePlayerStore = create<PlayerState>()(
     const existingIndex = queue.findIndex((t) => getTrackId(t) === trackId);
 
     const cleanTrack = { ...track, isAutoplay: false };
+    if (cleanTrack.audioUrl && cleanTrack.audioUrl.includes('googlevideo.com')) {
+      delete cleanTrack.audioUrl;
+    }
+    if (cleanTrack.streamUrl && cleanTrack.streamUrl.includes('googlevideo.com')) {
+      delete cleanTrack.streamUrl;
+    }
+    const resolvedArt = getTrackArt(cleanTrack);
+    if (resolvedArt && !cleanTrack.albumArt) {
+      cleanTrack.albumArt = resolvedArt;
+    }
+    const cachedArt = getCachedArtwork(cleanTrack.title, cleanTrack.artist);
+    if (cachedArt && (!cleanTrack.albumArt || cleanTrack.albumArt.includes('ytimg.com'))) {
+      cleanTrack.albumArt = cachedArt;
+    }
 
     const resolvedSource =
       source !== undefined
@@ -133,12 +266,42 @@ export const usePlayerStore = create<PlayerState>()(
         queueSource: resolvedSource,
       });
     }
+
+    saveLastSessionSnapshot({
+      currentTrack: cleanTrack,
+      currentTime: 0,
+    });
   },
 
   setQueue: (tracks: Track[], startIndex = 0, source?: QueueSource | null) => {
     const validIndex = Math.max(0, Math.min(startIndex, tracks.length - 1));
-    const cleanTracks = tracks.map((t) => ({ ...t, isAutoplay: false }));
+    const cleanTracks = tracks.map((t) => {
+      const art = getTrackArt(t);
+      const sanitized = {
+        ...t,
+        isAutoplay: false,
+        ...(art && !t.albumArt ? { albumArt: art } : {}),
+      };
+      if (sanitized.audioUrl && sanitized.audioUrl.includes('googlevideo.com')) {
+        delete sanitized.audioUrl;
+      }
+      if (sanitized.streamUrl && sanitized.streamUrl.includes('googlevideo.com')) {
+        delete sanitized.streamUrl;
+      }
+      return sanitized;
+    });
     const targetTrack = cleanTracks[validIndex] || null;
+    if (targetTrack) {
+      const art = getTrackArt(targetTrack);
+      if (art && !targetTrack.albumArt) {
+        targetTrack.albumArt = art;
+      }
+      const cachedArt = getCachedArtwork(targetTrack.title, targetTrack.artist);
+      if (cachedArt && (!targetTrack.albumArt || targetTrack.albumArt.includes('ytimg.com'))) {
+        targetTrack.albumArt = cachedArt;
+      }
+    }
+    prefetchQueueArtwork(cleanTracks, validIndex, 5);
 
     const resolvedSource =
       source !== undefined
@@ -158,6 +321,13 @@ export const usePlayerStore = create<PlayerState>()(
       isShuffle: false,
       queueSource: resolvedSource,
     });
+
+    if (targetTrack) {
+      saveLastSessionSnapshot({
+        currentTrack: targetTrack,
+        currentTime: 0,
+      });
+    }
   },
 
   playNext: (track?: Track) => {
@@ -233,37 +403,115 @@ export const usePlayerStore = create<PlayerState>()(
     });
   },
 
+  advanceToPreloadedTrack: (nextTrack: Track) => {
+    const { queue, currentIndex } = get();
+    const trackId = getTrackId(nextTrack);
+    let nextIndex = queue.findIndex((t, idx) => idx > currentIndex && getTrackId(t) === trackId);
+    if (nextIndex === -1) {
+      nextIndex = queue.findIndex((t) => getTrackId(t) === trackId);
+    }
+    if (nextIndex === -1) {
+      nextIndex = currentIndex + 1 < queue.length ? currentIndex + 1 : 0;
+    }
+    const cleanTrack = { ...nextTrack };
+    const art = getTrackArt(cleanTrack);
+    if (art && !cleanTrack.albumArt) {
+      cleanTrack.albumArt = art;
+    }
+    const cachedArt = getCachedArtwork(cleanTrack.title, cleanTrack.artist);
+    if (cachedArt && (!cleanTrack.albumArt || cleanTrack.albumArt.includes('ytimg.com'))) {
+      cleanTrack.albumArt = cachedArt;
+    }
+    prefetchQueueArtwork(queue, nextIndex, 4);
+    set({
+      currentIndex: nextIndex,
+      currentTrack: cleanTrack,
+      isPlaying: true,
+    });
+  },
+
   nextTrack: () => {
-    const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks } = get();
+    const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks, repeatMode } = get();
     if (currentIndex < queue.length - 1) {
       const nextIndex = currentIndex + 1;
-      const nextTrack = queue[nextIndex];
+      const nextTrack = { ...queue[nextIndex] };
+      const art = getTrackArt(nextTrack);
+      if (art && !nextTrack.albumArt) {
+        nextTrack.albumArt = art;
+      }
+      const cachedArt = getCachedArtwork(nextTrack.title, nextTrack.artist);
+      if (cachedArt && (!nextTrack.albumArt || nextTrack.albumArt.includes('ytimg.com'))) {
+        nextTrack.albumArt = cachedArt;
+      }
+      prefetchQueueArtwork(queue, nextIndex, 4);
       set({
         currentIndex: nextIndex,
         currentTrack: nextTrack,
         isPlaying: true,
       });
+    } else if ((repeatMode === 'all' || get().queueSource?.type === 'favorites' || get().queueSource?.type === 'playlist') && queue.length > 0) {
+      // Loop back to beginning of queue when repeat 'all' is enabled OR when listening to playlist/favorites
+      const firstTrack = { ...queue[0] };
+      const art = getTrackArt(firstTrack);
+      if (art && !firstTrack.albumArt) {
+        firstTrack.albumArt = art;
+      }
+      const cachedArt = getCachedArtwork(firstTrack.title, firstTrack.artist);
+      if (cachedArt && (!firstTrack.albumArt || firstTrack.albumArt.includes('ytimg.com'))) {
+        firstTrack.albumArt = cachedArt;
+      }
+      set({
+        currentIndex: 0,
+        currentTrack: firstTrack,
+        isPlaying: true,
+      });
     } else if (isAutoplayEnabled && currentTrack) {
       // Urgent fallback: queue reached end with autoplay active, fetch related songs immediately
       const trackId = getTrackId(currentTrack);
+      const seedArtist = currentTrack.artist || currentTrack.title || 'Trending Music';
+      
+      const applyTracks = (newTracks: Track[]) => {
+        if (!newTracks || newTracks.length === 0) return;
+        appendAutoplayTracks(newTracks);
+        const updatedQueue = get().queue;
+        const nextIdx = currentIndex + 1;
+        if (updatedQueue[nextIdx]) {
+          set({
+            currentIndex: nextIdx,
+            currentTrack: updatedQueue[nextIdx],
+            isPlaying: true,
+          });
+        }
+      };
+
       if (trackId) {
-        import('../lib/api').then(({ default: api }) => {
-          api.get(`/recommendations/related?trackId=${encodeURIComponent(trackId)}`)
-            .then((res) => {
-              if (res.data && Array.isArray(res.data) && res.data.length > 0) {
-                appendAutoplayTracks(res.data);
-                const updatedQueue = get().queue;
-                const nextIdx = currentIndex + 1;
-                if (updatedQueue[nextIdx]) {
-                  set({
-                    currentIndex: nextIdx,
-                    currentTrack: updatedQueue[nextIdx],
-                    isPlaying: true,
-                  });
+        import('../lib/providers/YtMusicProvider').then(async ({ YtMusicProvider }) => {
+          try {
+            const related = await YtMusicProvider.getUpNext(currentTrack, 25);
+            if (related && related.length > 0) {
+              applyTracks(related);
+              return;
+            }
+          } catch {}
+
+          import('../lib/api').then(({ default: api }) => {
+            api.get(`/recommendations/related?trackId=${encodeURIComponent(trackId)}`)
+              .then((res) => {
+                if (res.data && Array.isArray(res.data) && res.data.length > 0) {
+                  applyTracks(res.data);
+                } else {
+                  throw new Error('Empty related tracks');
                 }
-              }
-            })
-            .catch(() => {});
+              })
+              .catch(async () => {
+                // Direct decentralized artist hits fallback
+                try {
+                  const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
+                  const directTracks = await DirectMusicProvider.searchSongs(`${seedArtist} Hits`, 15);
+                  applyTracks(directTracks);
+                } catch {}
+              });
+          });
         });
       }
     }
@@ -335,16 +583,17 @@ export const usePlayerStore = create<PlayerState>()(
   },
 
   toggleShuffle: () => {
-    const { isShuffle, queue, originalQueue, currentTrack } = get();
-    if (!currentTrack) return;
+    const { isShuffle, queue, originalQueue, currentTrack, currentIndex } = get();
+    if (!currentTrack || queue.length === 0) return;
 
     const currentTrackId = getTrackId(currentTrack);
 
     if (isShuffle) {
       // Turn OFF shuffle: restore original un-shuffled queue and match currentTrack
-      const newIndex = originalQueue.findIndex(
-        (t) => getTrackId(t) === currentTrackId
-      );
+      const newIndex = originalQueue.findIndex((t) => {
+        if (currentTrackId && getTrackId(t) === currentTrackId) return true;
+        return t.title === currentTrack.title && t.artist === currentTrack.artist;
+      });
       set({
         isShuffle: false,
         queue: [...originalQueue],
@@ -352,7 +601,9 @@ export const usePlayerStore = create<PlayerState>()(
       });
     } else {
       // Turn ON shuffle: keep current track at index 0, randomize upcoming tracks (Fisher-Yates)
-      const remaining = queue.filter((t) => getTrackId(t) !== currentTrackId);
+      const curIdx = currentIndex >= 0 && currentIndex < queue.length ? currentIndex : queue.findIndex((t) => getTrackId(t) === currentTrackId);
+      const active = curIdx >= 0 ? queue[curIdx] : currentTrack;
+      const remaining = queue.filter((_, idx) => idx !== curIdx);
       for (let i = remaining.length - 1; i > 0; i--) {
         const j = Math.floor(Math.random() * (i + 1));
         [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
@@ -360,11 +611,25 @@ export const usePlayerStore = create<PlayerState>()(
 
       set({
         isShuffle: true,
-        queue: [currentTrack, ...remaining],
+        queue: [active, ...remaining],
         currentIndex: 0,
+        currentTrack: active,
       });
     }
   },
+
+  toggleRepeatMode: () => {
+    set((state) => {
+      const cycle: Record<RepeatMode, RepeatMode> = {
+        off: 'all',
+        all: 'one',
+        one: 'off',
+      };
+      return { repeatMode: cycle[state.repeatMode] || 'off' };
+    });
+  },
+
+  setRepeatMode: (mode: RepeatMode) => set({ repeatMode: mode }),
 
   appendAutoplayTracks: (newTracks: Track[]) => {
     if (!newTracks || newTracks.length === 0) return;
@@ -407,7 +672,15 @@ export const usePlayerStore = create<PlayerState>()(
 
   setIsPlaying: (playing: boolean) => set({ isPlaying: playing }),
   setVolume: (volume: number) => set({ volume }),
-  setCrossfadeDuration: (seconds: number) => set({ crossfadeDuration: Math.max(0, seconds) }),
+  setCrossfadeDuration: (seconds: number) => {
+    const val = Math.max(0, seconds);
+    set({ crossfadeDuration: val });
+    if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      import('@tauri-apps/api/core').then(({ invoke }) => {
+        invoke('engine_set_crossfade_duration', { durationSecs: val }).catch(() => {});
+      }).catch(() => {});
+    }
+  },
   toggleAutoplay: () =>
     set((state) => {
       const isNowEnabled = !state.isAutoplayEnabled;
@@ -425,7 +698,19 @@ export const usePlayerStore = create<PlayerState>()(
           originalQueue: newOriginalQueue
         };
       }
-      return { isAutoplayEnabled: isNowEnabled };
+      // Purge upcoming autoplay tracks to guarantee fresh shuffled selection on toggle
+      const newQueue = state.queue.filter((t, idx) => idx <= state.currentIndex || !t.isAutoplay);
+      const newOriginalQueue = state.originalQueue.filter((t) => {
+        if (getTrackId(t) === getTrackId(state.currentTrack)) return true;
+        return !t.isAutoplay;
+      });
+
+      return { 
+        isAutoplayEnabled: isNowEnabled,
+        autoplaySessionId: (state.autoplaySessionId || 0) + 1,
+        queue: newQueue,
+        originalQueue: newOriginalQueue,
+      };
     }),
   toggleLoudnessNormalization: () =>
     set((state) => {
@@ -465,10 +750,13 @@ export const usePlayerStore = create<PlayerState>()(
         currentTrack: state.currentTrack,
         volume: state.volume,
         isShuffle: state.isShuffle,
+        repeatMode: state.repeatMode,
         isAutoplayEnabled: state.isAutoplayEnabled,
         isLoudnessNormalizationEnabled: state.isLoudnessNormalizationEnabled,
         crossfadeDuration: state.crossfadeDuration,
         queueSource: state.queueSource,
+        preferredAudioProfile: state.preferredAudioProfile,
+        strictSourceMode: state.strictSourceMode,
       }),
     }
   )
@@ -501,30 +789,62 @@ usePlayerStore.subscribe((state) => {
       isFetchingAutoplay = true;
       lastFetchedTrackId = trackId; // Mark as attempted
       
-      import('../lib/api').then(({ default: api }) => {
-        api.get(`/recommendations/related?trackId=${encodeURIComponent(trackId)}`)
-          .then((res) => {
-            if (res.data && Array.isArray(res.data) && res.data.length > 0) {
-              usePlayerStore.getState().appendAutoplayTracks(res.data);
-            } else {
-              throw new Error('Empty related tracks');
-            }
-          })
-          .catch(() => {
-            // Fallback: search for artist radio to continue autoplay
-            const query = lastTrack.artist ? `${lastTrack.artist} radio` : lastTrack.title;
-            return api.get(`/music/search?q=${encodeURIComponent(query)}`)
-              .then((fallbackRes) => {
-                if (fallbackRes.data?.data && Array.isArray(fallbackRes.data.data)) {
-                  usePlayerStore.getState().appendAutoplayTracks(fallbackRes.data.data);
-                }
-              });
-          })
-          .catch(() => {})
-          .finally(() => {
+      import('../lib/providers/YtMusicProvider').then(async ({ YtMusicProvider }) => {
+        try {
+          const related = await YtMusicProvider.getUpNext(lastTrack, 25);
+          if (related && related.length > 0) {
+            usePlayerStore.getState().appendAutoplayTracks(related);
             isFetchingAutoplay = false;
-          });
+            return;
+          }
+        } catch {}
+
+        import('../lib/api').then(({ default: api }) => {
+          api.get(`/recommendations/related?trackId=${encodeURIComponent(trackId)}`)
+            .then((res) => {
+              if (res.data && Array.isArray(res.data) && res.data.length > 0) {
+                usePlayerStore.getState().appendAutoplayTracks(res.data);
+              } else {
+                throw new Error('Empty related tracks');
+              }
+            })
+            .catch(async () => {
+              // Direct standalone fallback: artist catalog (NO literal "radio" keyword)
+              const query = lastTrack.artist || lastTrack.title || 'Trending Music';
+              try {
+                const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
+                const tracks = await DirectMusicProvider.searchSongs(query, 15);
+                if (tracks.length > 0) {
+                  usePlayerStore.getState().appendAutoplayTracks(tracks);
+                }
+              } catch {}
+            })
+            .catch(() => {})
+            .finally(() => {
+              isFetchingAutoplay = false;
+            });
+        }).catch(() => {
+          isFetchingAutoplay = false;
+        });
+      }).catch(() => {
+        isFetchingAutoplay = false;
       });
     }
   }
 });
+
+// Restore Strict Source Mode and Audio Profile from SQLite database on app launch
+if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+  import('@tauri-apps/api/core').then(({ invoke }) => {
+    invoke<string | null>('db_get_setting', { key: 'strict_source_mode' }).then((val) => {
+      if (val !== null) {
+        usePlayerStore.setState({ strictSourceMode: val !== 'false' });
+      }
+    }).catch(() => {});
+    invoke<string | null>('db_get_setting', { key: 'preferred_audio_profile' }).then((val) => {
+      if (val && ['studio_hd', 'direct_320k', 'lossless_flac'].includes(val)) {
+        usePlayerStore.setState({ preferredAudioProfile: val as any });
+      }
+    }).catch(() => {});
+  }).catch(() => {});
+}

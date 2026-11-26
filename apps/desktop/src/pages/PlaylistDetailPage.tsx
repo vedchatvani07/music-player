@@ -2,15 +2,28 @@ import React, { useState, useEffect } from 'react';
 import { 
   usePlaylist, 
   usePlayerStore, 
+  useUIStore,
   TrackCard,
   PlaylistCover,
   EditPlaylistModal,
+  EditablePlaylistTitle,
   useRemoveTrackFromPlaylist,
   useReorderPlaylistTracks,
+  useOfflineSync,
+  useMostPlayedMonth,
+  useForgottenFavorites,
+  useLocalMusicStore,
   Track,
   exportPlaylistToM3U8,
   exportPlaylistToJson,
-  exportPlaylistToText
+  exportPlaylistToText,
+  ImportPlaylistModal,
+  CollectionToolbar,
+  CollectionSortBy,
+  CollectionViewMode,
+  getTrackId,
+  EqualizerBars,
+  TrackMenu
 } from '@melo/ui';
 import { useParams, useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { 
@@ -27,9 +40,12 @@ import {
   Save,
   X,
   Download,
+  DownloadCloud,
   FileText,
   FileCode,
-  Share2
+  Share2,
+  Sparkles,
+  Clock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
@@ -40,18 +56,102 @@ export function PlaylistDetailPage() {
   const router = useRouter();
   const playlistId = (params?.id as string) || '';
 
-  const { data: playlist, isLoading } = usePlaylist(playlistId);
+  const isMostPlayedMonth = playlistId === 'most-played-month';
+  const isForgottenFavorites = playlistId === 'forgotten-favorites';
+  const isLocalMusic = playlistId === 'local-music';
+  const isDynamic = isMostPlayedMonth || isForgottenFavorites || isLocalMusic;
+
+  const { data: dbPlaylist, isLoading: isDbLoading } = usePlaylist(isDynamic ? '' : playlistId);
+  const { data: mostPlayedTracks, isLoading: isMostPlayedLoading } = useMostPlayedMonth();
+  const { data: forgottenTracks, isLoading: isForgottenLoading } = useForgottenFavorites();
+  const { tracks: localTracks } = useLocalMusicStore();
+  const { downloadPlaylistOrAlbum } = useOfflineSync();
+
   const { setQueue } = usePlayerStore();
   const removeTrackMutation = useRemoveTrackFromPlaylist();
   const reorderMutation = useReorderPlaylistTracks();
   const queryClient = useQueryClient();
 
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [isReorderMode, setIsReorderMode] = useState(false);
   const [orderedTracks, setOrderedTracks] = useState<Track[]>([]);
 
+  const [filterQuery, setFilterQuery] = useState('');
+  const [sortBy, setSortBy] = useState<CollectionSortBy>('default');
+  const [viewMode, setViewMode] = useState<CollectionViewMode>('grid');
+
+  const { currentTrack, isPlaying } = usePlayerStore();
+  const { pinnedItems, togglePinItem } = useUIStore();
+
+  const isPinned = pinnedItems.some((p) => p.id === `playlist-${playlistId}`);
+  const handleTogglePin = () => {
+    togglePinItem({
+      id: `playlist-${playlistId}`,
+      type: 'playlist',
+      title: playlist?.name || 'Playlist',
+      subtitle: `${tracks.length} songs`,
+      art: playlist?.coverImage,
+      href: `/playlist/${playlistId}`,
+    });
+  };
+
+  // Synthesize dynamic playlist metadata
+  const playlist = isMostPlayedMonth
+    ? {
+        name: '🔥 Most Played This Month',
+        description: 'Your top 25 most played tracks from the past 30 days automatically computed by SQLite',
+        coverImage: mostPlayedTracks?.[0]?.albumArt || undefined,
+        tracks: mostPlayedTracks || [],
+      }
+    : isForgottenFavorites
+    ? {
+        name: '⏳ Forgotten Favorites',
+        description: 'Songs in your Liked Songs that you haven\'t played in over 3 weeks',
+        coverImage: forgottenTracks?.[0]?.albumArt || undefined,
+        tracks: forgottenTracks || [],
+      }
+    : isLocalMusic
+    ? {
+        name: '📁 Local Music',
+        description: 'Personal offline music files scanned from your computer',
+        coverImage: localTracks?.[0]?.albumArt || undefined,
+        tracks: localTracks || [],
+      }
+    : dbPlaylist;
+
+  const isLoading = isDynamic ? (isMostPlayedMonth ? isMostPlayedLoading : isForgottenFavorites ? isForgottenLoading : false) : isDbLoading;
+
   const tracks: Track[] = playlist?.tracks || [];
+
+  const displayedTracks = React.useMemo(() => {
+    let list = [...tracks];
+    if (filterQuery.trim()) {
+      const q = filterQuery.toLowerCase().trim();
+      list = list.filter(
+        (t) =>
+          (t.title && t.title.toLowerCase().includes(q)) ||
+          (t.artist && t.artist.toLowerCase().includes(q)) ||
+          (t.album && t.album.toLowerCase().includes(q))
+      );
+    }
+    if (sortBy === 'title') {
+      list.sort((a, b) => a.title.localeCompare(b.title));
+    } else if (sortBy === 'artist') {
+      list.sort((a, b) => (a.artist || '').localeCompare(b.artist || ''));
+    } else if (sortBy === 'duration') {
+      list.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+    }
+    return list;
+  }, [tracks, filterQuery, sortBy]);
+
+  const formatSec = (sec?: number) => {
+    if (!sec) return '0:00';
+    const m = Math.floor(sec / 60);
+    const s = Math.floor(sec % 60);
+    return `${m}:${s < 10 ? '0' : ''}${s}`;
+  };
 
   useEffect(() => {
     if (!isReorderMode) {
@@ -113,11 +213,11 @@ export function PlaylistDetailPage() {
 
   if (isLoading) {
     return (
-      <div className="p-8 max-w-7xl mx-auto space-y-8 animate-pulse">
-        <div className="h-48 bg-white/5 rounded-3xl" />
+      <div className="p-8 max-w-7xl mx-auto space-y-8">
+        <div className="h-48 melo-skeleton rounded-3xl" />
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           {[1, 2, 3, 4].map((i) => (
-            <div key={i} className="h-64 bg-white/5 rounded-2xl" />
+            <div key={i} className="h-64 melo-skeleton rounded-2xl" />
           ))}
         </div>
       </div>
@@ -195,8 +295,21 @@ export function PlaylistDetailPage() {
         </div>
 
         <div className="flex-1 space-y-2 text-center sm:text-left">
-          <span className="text-xs font-bold uppercase tracking-widest text-primary">Custom Playlist</span>
-          <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight">{playlist.name}</h1>
+          <span className="text-xs font-bold uppercase tracking-widest text-primary">
+            {isDynamic ? 'Smart Playlist' : 'Custom Playlist'}
+          </span>
+          {isDynamic ? (
+            <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight">{playlist.name}</h1>
+          ) : (
+            <EditablePlaylistTitle
+              playlistId={playlistId}
+              initialTitle={playlist.name}
+              onUpdateTitle={() => {
+                queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
+                queryClient.invalidateQueries({ queryKey: ['playlists'] });
+              }}
+            />
+          )}
           <p className="text-xs text-zinc-400">
             {playlist.description || 'Created by you'} • {tracks.length} track{tracks.length !== 1 ? 's' : ''}
           </p>
@@ -221,14 +334,39 @@ export function PlaylistDetailPage() {
               </>
             )}
 
-            <button
-              onClick={() => setIsEditModalOpen(true)}
-              className="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
-              title="Edit Playlist details & songs"
-            >
-              <Edit3 className="w-3.5 h-3.5 text-primary" />
-              <span>Edit Playlist</span>
-            </button>
+            {/* One-Click Offline Downloader */}
+            {tracks.length > 0 && (
+              <button
+                onClick={() => downloadPlaylistOrAlbum(tracks, playlist.name)}
+                className="px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-md"
+                title={`Queue and download all tracks into folder as encrypted .melo files for 100% offline playback`}
+              >
+                <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
+                <span>Download Offline</span>
+              </button>
+            )}
+
+            {!isDynamic && (
+              <button
+                onClick={() => setIsEditModalOpen(true)}
+                className="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+                title="Edit Playlist details & songs"
+              >
+                <Edit3 className="w-3.5 h-3.5 text-primary" />
+                <span>Edit Playlist</span>
+              </button>
+            )}
+
+            {!isDynamic && (
+              <button
+                onClick={() => setIsImportModalOpen(true)}
+                className="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+                title="Import songs from Spotify / YouTube / Apple Music into this playlist"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                <span>Import Songs</span>
+              </button>
+            )}
 
             {/* Export Playlist Dropdown */}
             <div className="relative">
@@ -311,7 +449,21 @@ export function PlaylistDetailPage() {
         </div>
       </div>
 
-      {/* Main Content: Normal Grid vs In-Place Reorder List */}
+      {/* Main Content: Normal Grid/Table vs In-Place Reorder List */}
+      {!isReorderMode && tracks.length > 0 && (
+        <CollectionToolbar
+          filterQuery={filterQuery}
+          onFilterChange={setFilterQuery}
+          sortBy={sortBy}
+          onSortChange={setSortBy}
+          viewMode={viewMode}
+          onViewModeChange={setViewMode}
+          isPinned={isPinned}
+          onTogglePin={handleTogglePin}
+          totalCount={tracks.length}
+        />
+      )}
+
       {isReorderMode ? (
         <div className="space-y-4">
           <div className="flex items-center justify-between p-3 rounded-2xl bg-primary/10 border border-primary/20 text-primary text-xs">
@@ -388,18 +540,95 @@ export function PlaylistDetailPage() {
             ))}
           </div>
         </div>
-      ) : tracks.length > 0 ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-          {tracks.map((track: any, idx: number) => (
-            <TrackCard
-              key={`${track.providerTrackId || track.id}-${idx}`}
-              track={track}
-              contextQueue={tracks}
-              trackIndex={idx}
-              queueSource={{ type: 'custom', name: playlist.name }}
-              onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id)}
-            />
-          ))}
+      ) : displayedTracks.length > 0 ? (
+        viewMode === 'grid' ? (
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            {displayedTracks.map((track: any, idx: number) => (
+              <TrackCard
+                key={`${track.providerTrackId || track.id}-${idx}`}
+                track={track}
+                contextQueue={displayedTracks}
+                trackIndex={idx}
+                queueSource={{ type: 'custom', name: playlist.name }}
+                onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id)}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between px-4 py-2 text-xs font-semibold uppercase tracking-wider text-zinc-400 border-b border-white/5">
+              <div className="flex items-center gap-4">
+                <span className="w-6 text-center">#</span>
+                <span>Title</span>
+              </div>
+              <div className="flex items-center gap-6">
+                <span className="hidden md:inline">Album</span>
+                <Clock className="w-3.5 h-3.5" />
+                <span className="w-6" />
+              </div>
+            </div>
+
+            {displayedTracks.map((track: any, idx: number) => {
+              const isCurrent = getTrackId(currentTrack) === getTrackId(track);
+              return (
+                <div
+                  key={`${track.providerTrackId || track.id}-${idx}`}
+                  onClick={() => setQueue(displayedTracks, idx, { type: 'custom', name: playlist.name })}
+                  className={`flex items-center justify-between p-3 rounded-2xl border transition-all cursor-pointer group ${
+                    isCurrent
+                      ? 'bg-primary/20 border-primary/40 text-primary'
+                      : 'bg-white/5 hover:bg-white/10 border-white/5 text-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-3.5 truncate">
+                    <span className="text-xs font-bold text-zinc-500 w-6 text-center shrink-0">
+                      {isCurrent && isPlaying ? <EqualizerBars isPlaying /> : idx + 1}
+                    </span>
+                    <div className="w-10 h-10 rounded-lg overflow-hidden bg-zinc-900 shrink-0 border border-white/10">
+                      {track.albumArt && (
+                        <img src={track.albumArt} alt={track.title} className="w-full h-full object-cover" />
+                      )}
+                    </div>
+                    <div className="truncate">
+                      <p className={`text-sm font-semibold truncate ${isCurrent ? 'text-primary' : 'text-white group-hover:text-primary transition-colors'}`}>
+                        {track.title}
+                      </p>
+                      <p className="text-xs text-zinc-400 truncate mt-0.5">
+                        {track.artist}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-6 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    <span className="text-xs text-zinc-400 hidden md:inline max-w-[180px] truncate">
+                      {track.album || '—'}
+                    </span>
+                    <span className="text-xs font-mono text-zinc-400">
+                      {formatSec(track.duration)}
+                    </span>
+                    <TrackMenu 
+                      track={track} 
+                      onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id)} 
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )
+      ) : tracks.length > 0 && filterQuery ? (
+        <div className="p-16 rounded-3xl border border-dashed border-white/10 flex flex-col items-center justify-center text-center space-y-3 bg-white/[0.02]">
+          <Music2 className="w-10 h-10 text-zinc-600 mb-1 opacity-50" />
+          <h3 className="text-lg font-bold text-white">No tracks matching &ldquo;{filterQuery}&rdquo;</h3>
+          <p className="text-xs text-zinc-400 max-w-sm">
+            Try adjusting your search query or reset the filter.
+          </p>
+          <button
+            onClick={() => setFilterQuery('')}
+            className="px-4 py-1.5 rounded-xl bg-white/10 hover:bg-white/20 text-xs text-white font-semibold transition-colors cursor-pointer"
+          >
+            Clear Filter
+          </button>
         </div>
       ) : (
         <div className="p-16 rounded-3xl border border-dashed border-white/10 flex flex-col items-center justify-center text-center space-y-3 bg-white/[0.02]">
@@ -427,6 +656,13 @@ export function PlaylistDetailPage() {
           queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
           queryClient.invalidateQueries({ queryKey: ['playlists'] });
         }}
+      />
+
+      <ImportPlaylistModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        targetPlaylistId={playlistId}
+        targetPlaylistName={playlist.name}
       />
     </motion.div>
   );

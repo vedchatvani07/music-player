@@ -24,6 +24,7 @@ import { smartShuffleTracks } from '@/lib/smartShuffle';
 import { warmupStandbyTrack } from '@/hooks/useAudioPlayer';
 import { EqualizerBars } from '@/components/ui/EqualizerBars';
 import api from '@/lib/api';
+import { deduplicateTracks } from '@/lib/trackDeduplication';
 
 function formatDuration(sec?: number) {
   if (!sec) return '0:00';
@@ -40,7 +41,9 @@ export default function ArtistPage() {
   const { currentTrack, isPlaying, setQueue, setIsPlaying } = usePlayerStore();
   const [showFullBio, setShowFullBio] = useState(false);
 
-  const topSongs = artist?.topSongs || [];
+  const topSongs = React.useMemo(() => {
+    return deduplicateTracks(artist?.topSongs || [], 15);
+  }, [artist?.topSongs]);
   const albums = artist?.albums || [];
   const singles = artist?.singles || [];
 
@@ -162,7 +165,9 @@ export default function ArtistPage() {
 
               {artist.subscribers && (
                 <p className="text-sm font-medium text-purple-200/70 mb-5">
-                  {artist.subscribers}
+                  {/followers|listeners|subscribers|artist/i.test(String(artist.subscribers || ''))
+                    ? artist.subscribers
+                    : `${artist.subscribers} Followers`}
                 </p>
               )}
 

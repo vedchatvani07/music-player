@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Play,
   Pause,
@@ -28,6 +28,8 @@ import {
   DownloadCloud,
   Radio,
   Activity,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import Link from '../../shims/link';
 import { usePathname, useRouter } from '../../shims/navigation';
@@ -36,16 +38,19 @@ import { usePlayerStore } from '../../store/usePlayerStore';
 import { useAudioPlayer } from '../../hooks/useAudioPlayer';
 import { useFavorites, useAddFavorite, useRemoveFavorite, useLyrics } from '../../hooks/queries';
 import { useUIStore } from '../../store/useUIStore';
+import { AudioSourceSwitcher } from '../audio/AudioSourceSwitcher';
 import { useEqualizerStore } from '../../store/useEqualizerStore';
 import { useSleepTimerStore } from '../../store/useSleepTimerStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { useCoverColors } from '../../hooks/useCoverColors';
+import { isSameTrack } from '../../lib/trackDeduplication';
 import { EqualizerBars } from '../../components/ui/EqualizerBars';
 import { ZigzagProgressBar } from '../../components/ui/ZigzagProgressBar';
+import { FluidWavyProgressBar } from '../../components/ui/FluidWavyProgressBar';
 import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
 import { AudioVisualizerModal } from '../../components/visualizer/AudioVisualizerModal';
-import { fetchFastItunesArtwork } from '../../lib/itunes';
+import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
 import { toast } from 'sonner';
 
 export function PlayerBar() {
@@ -55,6 +60,7 @@ export function PlayerBar() {
   const isNowPlaying = pathname === '/now-playing';
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
@@ -74,6 +80,7 @@ export function PlayerBar() {
 
   const shouldShowPlayerBar = !isNowPlaying || isNowPlayingClosing;
 
+
   const {
     currentTrack,
     isPlaying,
@@ -92,6 +99,10 @@ export function PlayerBar() {
     crossfadeDuration,
     setCrossfadeDuration,
     setDominantColors,
+    repeatMode,
+    toggleRepeatMode,
+    queueSource,
+    activeStreamSource,
   } = usePlayerStore();
 
   const { isLoading, togglePlay, seek } = useAudioPlayer();
@@ -103,6 +114,18 @@ export function PlayerBar() {
   const currentTrackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id) : null;
   const downloaded = currentTrackId ? isDownloaded(currentTrackId) : false;
   const downloading = currentTrackId ? isDownloading(currentTrackId) : false;
+
+  const handleToggleRepeat = () => {
+    toggleRepeatMode();
+    const nextMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+    if (nextMode === 'all') {
+      toast.success('Repeat All enabled', { icon: '🔁' });
+    } else if (nextMode === 'one') {
+      toast.success('Repeat Current Track enabled', { icon: '🔂' });
+    } else {
+      toast.info('Repeat disabled');
+    }
+  };
 
   const handleToggleDownload = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -123,12 +146,10 @@ export function PlayerBar() {
   const hasLyrics = !!lyricsData && lyricsData.lyrics && lyricsData.lyrics.length > 0;
 
   const isFavorite = Boolean(
-    currentTrack &&
-      favorites?.some(
-        (f) =>
-          f.providerTrackId ===
-          (currentTrack.providerTrackId || currentTrack.id)
-      )
+    currentTrack && (
+      (queueSource?.type === 'favorites') ||
+      favorites?.some((f) => isSameTrack(f, currentTrack))
+    )
   );
 
   // Close 3-dots menu on click outside
@@ -150,11 +171,52 @@ export function PlayerBar() {
     setDominantColors(dominantColors);
   }, [dominantColors, setDominantColors]);
 
+  // Reset cover error on track change
+  const trackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id || currentTrack.title) : '';
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [trackId]);
+
+  // Instant resolved cover from state or synchronous cache (0ms)
+  const resolvedCover = useMemo(() => {
+    if (!currentTrack) return null;
+    if (currentTrack.albumArt && !coverFailed && !currentTrack.albumArt.includes('ytimg.com')) {
+      return currentTrack.albumArt;
+    }
+    const cached = getCachedArtwork(currentTrack.title, currentTrack.artist);
+    if (cached) return cached;
+    return currentTrack.albumArt || null;
+  }, [currentTrack, coverFailed]);
+
   // Fast iTunes High-Resolution Album Artwork Enrichment
   useEffect(() => {
     if (!currentTrack) return;
     const isLowRes = !currentTrack.albumArt || currentTrack.albumArt.includes('ytimg.com');
     if (isLowRes) {
+      // 1. Instant check from local cache
+      const cached = getCachedArtwork(currentTrack.title, currentTrack.artist);
+      if (cached) {
+        usePlayerStore.setState((state) => {
+          if (
+            state.currentTrack &&
+            (state.currentTrack.id === currentTrack.id ||
+              state.currentTrack.title === currentTrack.title)
+          ) {
+            return {
+              currentTrack: { ...state.currentTrack, albumArt: cached },
+              queue: state.queue.map((t) =>
+                t.id === currentTrack.id || t.title === currentTrack.title
+                  ? { ...t, albumArt: cached }
+                  : t
+              ),
+            };
+          }
+          return state;
+        });
+        return;
+      }
+
+      // 2. Query Apple CDN
       fetchFastItunesArtwork(currentTrack.title, currentTrack.artist).then((highResArt) => {
         if (highResArt) {
           usePlayerStore.setState((state) => {
@@ -183,7 +245,9 @@ export function PlayerBar() {
     if (!currentTrack) return;
     const trackId = currentTrack.providerTrackId || currentTrack.id || '';
     if (isFavorite) {
-      removeFavorite.mutate(trackId, {
+      const matchedFav = favorites?.find((f) => isSameTrack(f, currentTrack));
+      const favId = matchedFav?.providerTrackId || matchedFav?.id || trackId;
+      removeFavorite.mutate(favId, {
         onSuccess: () => toast.success('Removed from favorites'),
       });
     } else {
@@ -283,18 +347,18 @@ export function PlayerBar() {
             className="relative px-3 pb-2.5 pt-0"
           >
             {/* ── Apple iOS Liquid Glass Ambient Backdrop (Directly behind the Music Bar) ── */}
-      {currentTrack?.albumArt ? (
+      {resolvedCover && !coverFailed ? (
         <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
           <div
             className="absolute -inset-10 bg-cover bg-center filter blur-[20px] opacity-90 scale-110 transition-all duration-700 transform-gpu will-change-transform"
-            style={{ backgroundImage: `url(${currentTrack.albumArt})` }}
+            style={{ backgroundImage: `url(${resolvedCover})` }}
           />
           {/* Subtle translucent scrim to maintain contrast while showing album art blurly */}
           <div className="absolute inset-0 bg-black/20" />
         </div>
       ) : (
         <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
-          <div className="absolute -inset-10 bg-gradient-to-r from-amber-950/20 via-zinc-900/30 to-amber-950/20 blur-[24px]" />
+          <div className="absolute -inset-10 bg-zinc-900/20 blur-[20px]" />
           <div className="absolute inset-0 bg-zinc-950/40" />
         </div>
       )}
@@ -315,19 +379,39 @@ export function PlayerBar() {
             className="relative w-11 h-11 rounded-xl overflow-hidden bg-white/5 border border-white/10 shadow-sm shrink-0 group cursor-pointer hover:border-primary/50 transition-all hover:scale-105 active:scale-95"
             title={isNowPlaying ? 'Now Playing screen open' : 'Click to open Now Playing'}
           >
-            {currentTrack?.albumArt ? (
+            {resolvedCover && !coverFailed ? (
               <img
-                src={currentTrack.albumArt}
-                alt={currentTrack.title}
+                key={resolvedCover}
+                src={resolvedCover}
+                alt=""
+                fetchPriority="high"
+                loading="eager"
+                decoding="async"
                 className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  // If YouTube maxres/sd thumbnail fails, fallback to hqdefault immediately
+                  if (target.src.includes('maxresdefault.jpg') || target.src.includes('sddefault.jpg')) {
+                    target.src = target.src.replace('/maxresdefault.jpg', '/hqdefault.jpg').replace('/sddefault.jpg', '/hqdefault.jpg');
+                    return;
+                  }
+                  // Otherwise trigger iTunes lookup or fallback
+                  fetchFastItunesArtwork(currentTrack?.title || '', currentTrack?.artist).then((highRes) => {
+                    if (highRes) {
+                      usePlayerStore.setState((s) => s.currentTrack ? ({ currentTrack: { ...s.currentTrack, albumArt: highRes } }) : s);
+                    } else {
+                      setCoverFailed(true);
+                    }
+                  }).catch(() => setCoverFailed(true));
+                }}
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-white/5">
-                <div className="w-4 h-4 rounded-full bg-white/10" />
+              <div className="w-full h-full flex items-center justify-center bg-zinc-900 border border-white/5">
+                <Disc className="w-5 h-5 text-white/40 group-hover:text-primary transition-colors" />
               </div>
             )}
             <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
-              <ChevronUp className="w-3.5 h-3.5 text-white drop-shadow" />
+              <ChevronUp className="w-3.5 h-3.5 text-white" />
             </div>
           </div>
 
@@ -351,9 +435,7 @@ export function PlayerBar() {
             <div className="text-xs text-zinc-400 truncate mt-0.5">
               {currentTrack?.artist ? (
                 <Link
-                  href={`/artist/${encodeURIComponent(
-                    (currentTrack as any).artistId || currentTrack.artist
-                  )}`}
+                  href={`/artist/${encodeURIComponent(currentTrack.artist.split(/[,&]/)[0].trim())}`}
                   className="hover:text-white hover:underline transition-colors"
                 >
                   {currentTrack.artist}
@@ -367,14 +449,18 @@ export function PlayerBar() {
           {/* Quick Actions (Favorite & 3-Dots Menu) beside track info */}
           {currentTrack && (
             <div className="flex items-center gap-1 shrink-0 ml-1">
-              {/* Favorite Heart Button */}
-              <button
+              {/* Favorite Heart Button with Haptic Spring Pop */}
+              <motion.button
+                whileHover={{ scale: 1.15 }}
+                whileTap={{ scale: 0.82 }}
+                animate={isFavorite ? { scale: [1, 1.32, 0.92, 1] } : { scale: 1 }}
+                transition={{ duration: 0.28, ease: 'easeOut' }}
                 onClick={handleFavoriteToggle}
-                className="p-1.5 text-zinc-400 hover:text-white hover:scale-110 active:scale-95 transition-all"
+                className="p-1.5 text-zinc-400 hover:text-white transition-colors cursor-pointer"
                 title={isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}
               >
                 <Heart className={`w-4 h-4 ${isFavorite ? 'fill-primary text-primary' : ''}`} />
-              </button>
+              </motion.button>
 
               {/* 3-Dots Options Menu Button */}
               <div className="relative" ref={menuRef}>
@@ -430,11 +516,9 @@ export function PlayerBar() {
                       <span>{isFavorite ? 'Remove Favorite' : 'Add to Favorites'}</span>
                     </button>
 
-                    {(currentTrack as any).artistId || currentTrack.artist ? (
+                    {currentTrack.artist ? (
                       <Link
-                        href={`/artist/${encodeURIComponent(
-                          (currentTrack as any).artistId || currentTrack.artist
-                        )}`}
+                        href={`/artist/${encodeURIComponent(currentTrack.artist.split(/[,&]/)[0].trim())}`}
                         onClick={() => setIsMenuOpen(false)}
                         className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 rounded-xl transition-colors"
                       >
@@ -525,7 +609,7 @@ export function PlayerBar() {
               onClick={toggleAutoplay}
               className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
                 isAutoplayEnabled
-                  ? 'text-cyan-400 bg-cyan-500/10 border border-cyan-500/20 shadow-[0_0_10px_rgba(6,182,212,0.2)]'
+                  ? 'text-cyan-400 bg-cyan-500/15 border border-cyan-500/30'
                   : 'text-zinc-500 hover:text-zinc-300'
               }`}
               title={isAutoplayEnabled ? 'Auto-DJ Infinite Radio is ON (Uninterrupted discovery)' : 'Auto-DJ Infinite Radio is OFF (Click to turn ON)'}
@@ -534,19 +618,24 @@ export function PlayerBar() {
             </button>
 
             {/* Previous Track */}
-            <button
+            <motion.button
+              whileHover={{ scale: 1.12 }}
+              whileTap={{ scale: 0.86 }}
               onClick={playPrevious}
-              className="text-zinc-300 hover:text-white hover:scale-110 active:scale-95 transition-all p-1"
+              className="text-zinc-300 hover:text-white transition-colors p-1 cursor-pointer"
               title="Previous Track"
             >
               <SkipBack className="w-4 h-4 fill-current" />
-            </button>
+            </motion.button>
 
             {/* Minimalist White Play/Pause Button */}
-            <button
+            <motion.button
+              whileHover={{ scale: 1.07 }}
+              whileTap={{ scale: 0.9 }}
+              transition={{ type: 'spring', stiffness: 500, damping: 25 }}
               onClick={togglePlay}
               disabled={!currentTrack || isLoading}
-              className="w-9 h-9 flex items-center justify-center rounded-full bg-white text-black hover:scale-105 active:scale-95 shadow-md hover:bg-zinc-100 transition-all disabled:opacity-50 disabled:hover:scale-100"
+              className="w-9 h-9 flex items-center justify-center rounded-full bg-white text-black shadow-md hover:bg-zinc-100 transition-colors disabled:opacity-50 cursor-pointer"
               title={isPlaying ? 'Pause' : 'Play'}
             >
               {isLoading ? (
@@ -556,23 +645,54 @@ export function PlayerBar() {
               ) : (
                 <Play className="w-4 h-4 fill-current translate-x-0.5" />
               )}
-            </button>
+            </motion.button>
 
             {/* Next Track */}
-            <button
+            <motion.button
+              whileHover={{ scale: 1.12 }}
+              whileTap={{ scale: 0.86 }}
               onClick={() => nextTrack()}
-              className="text-zinc-300 hover:text-white hover:scale-110 active:scale-95 transition-all p-1"
+              className="text-zinc-300 hover:text-white transition-colors p-1 cursor-pointer"
               title="Next Track"
             >
               <SkipForward className="w-4 h-4 fill-current" />
+            </motion.button>
+
+            {/* Repeat Mode (off -> all -> one -> off) */}
+            <button
+              onClick={handleToggleRepeat}
+              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 relative ${
+                repeatMode !== 'off'
+                  ? 'text-primary bg-primary/15 border border-primary/25 shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+              title={
+                repeatMode === 'all'
+                  ? 'Repeat All is ON (Click for Repeat One)'
+                  : repeatMode === 'one'
+                  ? 'Repeat One Track is ON (Click to turn OFF)'
+                  : 'Repeat is OFF (Click to Repeat All)'
+              }
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="w-3.5 h-3.5 text-primary stroke-[2.2]" />
+              ) : (
+                <Repeat className="w-3.5 h-3.5" />
+              )}
+              {repeatMode === 'all' && (
+                <span className="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-primary ring-1 ring-black" />
+              )}
             </button>
           </div>
 
-          {/* Aesthetic Zigzag Waveform Progress Bar */}
+          {/* Fluid Liquid Waveform Progression Bar */}
           <div className="w-full min-w-0 overflow-hidden flex items-center justify-center">
-            <ZigzagProgressBar
+            <FluidWavyProgressBar
               onSeek={seek}
               isPlaying={isPlaying}
+              height={26}
+              compact={true}
+              adaptiveColors={dominantColors}
             />
           </div>
         </div>
@@ -598,10 +718,15 @@ export function PlayerBar() {
               openVisualizer();
             }}
             className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all hover:scale-110 active:scale-95 cursor-pointer"
-            title="Real-time Audio Visualizer"
+            title="Visualizer"
           >
             <Waves className="w-4.5 h-4.5" />
           </button>
+
+          {/* Active Audio Stream Source Switcher Popover */}
+          <div className="hidden sm:block">
+            <AudioSourceSwitcher />
+          </div>
 
           {/* Unified Sound Studio / Audio FX Quick Dropup Menu */}
           <div className="relative" ref={audioFxRef}>
@@ -609,12 +734,12 @@ export function PlayerBar() {
               onClick={() => setIsAudioFxOpen(!isAudioFxOpen)}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer ${
                 crossfadeDuration > 0 || isEqEnabled || isSleepTimerActive
-                  ? 'bg-amber-500/20 text-amber-200 border-amber-500/40 shadow-[0_0_12px_rgba(245,158,11,0.25)]'
+                  ? 'bg-white/10 text-white border-white/20'
                   : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
               }`}
-              title="Audio Studio: Osmosis Crossfade, Equalizer, Sleep Timer"
+              title="Audio Settings"
             >
-              <Sparkles className="w-3.5 h-3.5 text-primary" />
+              <Sparkles className="w-3.5 h-3.5 text-zinc-300" />
               <span className="font-semibold text-[11px]">
                 {crossfadeDuration > 0 ? `Fade ${crossfadeDuration}s` : 'Audio FX'}
               </span>
@@ -750,7 +875,7 @@ export function PlayerBar() {
             <Link
               href="/lyrics"
               className="p-1.5 rounded-lg flex items-center justify-center hover:scale-110 active:scale-95 transition-all text-zinc-400 hover:text-white cursor-pointer"
-              title="Lyrics (Synchronized)"
+              title="Lyrics"
             >
               <Mic2 className="w-4.5 h-4.5" />
             </Link>
@@ -764,13 +889,14 @@ export function PlayerBar() {
                 ? 'text-primary bg-primary/20'
                 : 'text-zinc-400 hover:text-white'
             }`}
-            title="Playback Queue"
+            title="Queue"
           >
             <ListMusic className="w-4.5 h-4.5" />
           </button>
 
           {/* Subtle Vertical Divider */}
           <div className="hidden sm:block w-px h-4 bg-white/10 mx-0.5" />
+
 
           {/* Volume Control */}
           <div className="flex items-center gap-1.5 sm:gap-2">
@@ -805,7 +931,7 @@ export function PlayerBar() {
             onClick={toggleNowPlaying}
             className={`p-2 rounded-xl transition-all duration-200 hover:scale-110 active:scale-95 border cursor-pointer ${
               isNowPlaying
-                ? 'bg-amber-500/25 text-amber-200 border-amber-500/40 shadow-[0_0_16px_rgba(245,158,11,0.25)]'
+                ? 'bg-white/15 text-white border-white/25'
                 : 'liquid-glass-pill text-zinc-300 hover:text-white'
             }`}
             title={
@@ -815,7 +941,7 @@ export function PlayerBar() {
             }
           >
             {isNowPlaying ? (
-              <ChevronDown className="w-4.5 h-4.5 text-primary" />
+              <ChevronDown className="w-4.5 h-4.5 text-white" />
             ) : (
               <ChevronUp className="w-4.5 h-4.5 text-zinc-300 group-hover:text-white transition-colors" />
             )}

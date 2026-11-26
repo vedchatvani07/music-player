@@ -116,7 +116,7 @@ export function AudioVisualizerModal() {
                   {isActive && (
                     <motion.div
                       layoutId="visualizerModePill"
-                      className="absolute inset-0 rounded-full bg-primary/30 border border-primary/50 shadow-[0_0_15px_rgba(245,158,11,0.30)]"
+                      className="absolute inset-0 rounded-full bg-white/15 border border-white/25"
                       transition={{ type: 'spring', stiffness: 420, damping: 34 }}
                     />
                   )}

@@ -26,11 +26,39 @@ export const getTrackId = (track?: Track | null): string => {
   return track.providerTrackId || track.id || '';
 };
 
+export const getTrackArt = (track?: Track | any | null): string => {
+  if (!track) return '';
+  if (track.albumArt && typeof track.albumArt === 'string' && track.albumArt.trim()) {
+    return track.albumArt.trim();
+  }
+  if (track.thumbnail && typeof track.thumbnail === 'string' && track.thumbnail.trim()) {
+    return track.thumbnail.trim();
+  }
+  if (track.coverImage && typeof track.coverImage === 'string' && track.coverImage.trim()) {
+    return track.coverImage.trim();
+  }
+  if (track.coverUrl && typeof track.coverUrl === 'string' && track.coverUrl.trim()) {
+    return track.coverUrl.trim();
+  }
+  if (track.artworkUrl100 && typeof track.artworkUrl100 === 'string' && track.artworkUrl100.trim()) {
+    return track.artworkUrl100.trim();
+  }
+  const id = track.providerTrackId || track.id;
+  if (id && typeof id === 'string') {
+    if (/^[a-zA-Z0-9_-]{11}$/.test(id)) {
+      return `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+    }
+  }
+  return '';
+};
+
 export interface QueueSource {
   type: 'album' | 'artist' | 'playlist' | 'favorites' | 'search' | 'radio' | 'custom';
   name: string;
   id?: string;
 }
+
+export type RepeatMode = 'off' | 'all' | 'one';
 
 export interface PlayerState {
   currentTrack: Track | null;
@@ -40,6 +68,7 @@ export interface PlayerState {
   isPlaying: boolean;
   volume: number;
   isShuffle: boolean;
+  repeatMode: RepeatMode;
   isAutoplayEnabled: boolean;
   isQueueOpen: boolean;
   isInstantLaunch: boolean;
@@ -62,6 +91,8 @@ export interface PlayerState {
   removeFromQueue: (index: number) => void;
   clearQueue: () => void;
   toggleShuffle: () => void;
+  toggleRepeatMode: () => void;
+  setRepeatMode: (mode: RepeatMode) => void;
   appendAutoplayTracks: (tracks: Track[]) => void;
   reorderQueue: (startIndex: number, endIndex: number) => void;
   setIsPlaying: (playing: boolean) => void;
@@ -84,6 +115,7 @@ export const usePlayerStore = create<PlayerState>()(
   isPlaying: false,
   volume: 1,
   isShuffle: false,
+  repeatMode: 'off',
   isAutoplayEnabled: true,
   isQueueOpen: false,
   isInstantLaunch: false,
@@ -230,13 +262,20 @@ export const usePlayerStore = create<PlayerState>()(
   },
 
   nextTrack: () => {
-    const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks } = get();
+    const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks, repeatMode } = get();
     if (currentIndex < queue.length - 1) {
       const nextIndex = currentIndex + 1;
       const nextTrack = queue[nextIndex];
       set({
         currentIndex: nextIndex,
         currentTrack: nextTrack,
+        isPlaying: true,
+      });
+    } else if (repeatMode === 'all' && queue.length > 0) {
+      // Loop back to beginning of queue when repeat 'all' is enabled
+      set({
+        currentIndex: 0,
+        currentTrack: queue[0],
         isPlaying: true,
       });
     } else if (isAutoplayEnabled && currentTrack) {
@@ -362,6 +401,19 @@ export const usePlayerStore = create<PlayerState>()(
     }
   },
 
+  toggleRepeatMode: () => {
+    set((state) => {
+      const cycle: Record<RepeatMode, RepeatMode> = {
+        off: 'all',
+        all: 'one',
+        one: 'off',
+      };
+      return { repeatMode: cycle[state.repeatMode] || 'off' };
+    });
+  },
+
+  setRepeatMode: (mode: RepeatMode) => set({ repeatMode: mode }),
+
   appendAutoplayTracks: (newTracks: Track[]) => {
     if (!newTracks || newTracks.length === 0) return;
 
@@ -403,7 +455,15 @@ export const usePlayerStore = create<PlayerState>()(
 
   setIsPlaying: (playing: boolean) => set({ isPlaying: playing }),
   setVolume: (volume: number) => set({ volume }),
-  setCrossfadeDuration: (seconds: number) => set({ crossfadeDuration: Math.max(0, seconds) }),
+  setCrossfadeDuration: (seconds: number) => {
+    const val = Math.max(0, seconds);
+    set({ crossfadeDuration: val });
+    if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+      import('@tauri-apps/api/core').then(({ invoke }) => {
+        invoke('engine_set_crossfade_duration', { durationSecs: val }).catch(() => {});
+      }).catch(() => {});
+    }
+  },
   toggleAutoplay: () =>
     set((state) => {
       const isNowEnabled = !state.isAutoplayEnabled;
@@ -442,6 +502,7 @@ export const usePlayerStore = create<PlayerState>()(
         currentTrack: state.currentTrack,
         volume: state.volume,
         isShuffle: state.isShuffle,
+        repeatMode: state.repeatMode,
         isAutoplayEnabled: state.isAutoplayEnabled,
         crossfadeDuration: state.crossfadeDuration,
         queueSource: state.queueSource,

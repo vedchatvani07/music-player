@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useRef, useState, useCallback, useId, useEffect } from 'react';
-import { useAudioStateStore } from '../../hooks/useAudioPlayer';
+import React, { useRef, useCallback, useId, useEffect } from 'react';
+import { getCurrentAudioTime, getAudioDuration } from '../../hooks/useAudioPlayer';
 
 interface ZigzagProgressBarProps {
   onSeek: (time: number) => void;
@@ -76,72 +76,167 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
   isPlaying = false,
   className = '',
 }) => {
-  const currentTime = useAudioStateStore((s) => s.currentTime);
-  const duration = useAudioStateStore((s) => s.duration);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragProgress, setDragProgress] = useState<number | null>(null);
-  const [hoverPosition, setHoverPosition] = useState<{ xPercent: number; time: number } | null>(null);
+  const clipRectRef = useRef<SVGRectElement>(null);
+  const hoverClipRectRef = useRef<SVGRectElement>(null);
+  const beadRef = useRef<HTMLDivElement>(null);
+  const hoverTooltipRef = useRef<HTMLDivElement>(null);
+  const currentTimeTextRef = useRef<HTMLSpanElement>(null);
+  const durationTextRef = useRef<HTMLSpanElement>(null);
+
+  const isDraggingRef = useRef(false);
+  const lastSecRef = useRef(-1);
+  const lastDurSecRef = useRef(-1);
+  const rafRef = useRef<number | null>(null);
   const uniqueId = useId().replace(/:/g, '');
 
-  const actualProgress = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
-  const displayProgress = isDragging && dragProgress !== null ? dragProgress : actualProgress;
+  useEffect(() => {
+    let isMounted = true;
 
-  const calculateProgressFromEvent = useCallback(
-    (clientX: number) => {
-      if (!containerRef.current || duration <= 0) return { percent: 0, time: 0 };
-      const rect = containerRef.current.getBoundingClientRect();
-      const clickX = Math.max(0, Math.min(clientX - rect.left, rect.width));
-      const percent = Math.min(100, Math.max(0, (clickX / rect.width) * 100));
-      const time = (percent / 100) * duration;
-      return { percent, time };
-    },
-    [duration]
-  );
+    const updateProgress = () => {
+      if (!isMounted) return;
+
+      if (!isDraggingRef.current) {
+        const current = getCurrentAudioTime();
+        const duration = getAudioDuration();
+        const pct = duration > 0 ? Math.min(100, Math.max(0, (current / duration) * 100)) : 0;
+
+        if (clipRectRef.current) {
+          clipRectRef.current.setAttribute('width', (pct * 10).toFixed(1));
+        }
+
+        if (beadRef.current) {
+          const yPct = getExactZigzagYPercent(pct);
+          beadRef.current.style.left = `${pct}%`;
+          beadRef.current.style.top = `${yPct}%`;
+        }
+
+        const curSec = Math.floor(current);
+        if (curSec !== lastSecRef.current) {
+          lastSecRef.current = curSec;
+          if (currentTimeTextRef.current) {
+            currentTimeTextRef.current.textContent = formatTime(current);
+          }
+        }
+
+        const durSec = Math.floor(duration);
+        if (durSec !== lastDurSecRef.current) {
+          lastDurSecRef.current = durSec;
+          if (durationTextRef.current) {
+            durationTextRef.current.textContent = formatTime(duration);
+          }
+        }
+      }
+
+      rafRef.current = requestAnimationFrame(updateProgress);
+    };
+
+    rafRef.current = requestAnimationFrame(updateProgress);
+
+    return () => {
+      isMounted = false;
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, []);
+
+  const getProgressFromClientX = (clientX: number) => {
+    if (!containerRef.current) return { percent: 0, time: 0, duration: 0 };
+    const rect = containerRef.current.getBoundingClientRect();
+    if (rect.width <= 0) return { percent: 0, time: 0, duration: 0 };
+
+    const clickX = Math.max(0, Math.min(clientX - rect.left, rect.width));
+    const percent = Math.min(100, Math.max(0, (clickX / rect.width) * 100));
+    const duration = getAudioDuration();
+    const time = duration > 0 ? (percent / 100) * duration : 0;
+    return { percent, time, duration };
+  };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const duration = getAudioDuration();
     if (duration <= 0) return;
+
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
-    setIsDragging(true);
-    const { percent, time } = calculateProgressFromEvent(e.clientX);
-    setDragProgress(percent);
+    isDraggingRef.current = true;
+
+    const { percent, time } = getProgressFromClientX(e.clientX);
+
+    if (clipRectRef.current) {
+      clipRectRef.current.setAttribute('width', (percent * 10).toFixed(1));
+    }
+    if (beadRef.current) {
+      beadRef.current.style.left = `${percent}%`;
+      beadRef.current.style.top = `${getExactZigzagYPercent(percent)}%`;
+      beadRef.current.style.transform = 'translate(-50%, -50%) scale(1.3)';
+    }
+    if (currentTimeTextRef.current) {
+      currentTimeTextRef.current.textContent = formatTime(time);
+    }
     onSeek(time);
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (duration <= 0) return;
-    const { percent, time } = calculateProgressFromEvent(e.clientX);
+    const { percent, time, duration } = getProgressFromClientX(e.clientX);
 
-    if (isDragging) {
-      setDragProgress(percent);
-      onSeek(time);
+    if (isDraggingRef.current) {
+      if (clipRectRef.current) {
+        clipRectRef.current.setAttribute('width', (percent * 10).toFixed(1));
+      }
+      if (beadRef.current) {
+        beadRef.current.style.left = `${percent}%`;
+        beadRef.current.style.top = `${getExactZigzagYPercent(percent)}%`;
+      }
+      if (currentTimeTextRef.current) {
+        currentTimeTextRef.current.textContent = formatTime(time);
+      }
+      if (duration > 0) {
+        onSeek(time);
+      }
     } else {
-      setHoverPosition({ xPercent: percent, time });
+      if (hoverClipRectRef.current) {
+        hoverClipRectRef.current.setAttribute('width', (percent * 10).toFixed(1));
+      }
+      if (hoverTooltipRef.current) {
+        hoverTooltipRef.current.style.left = `${percent}%`;
+        hoverTooltipRef.current.style.opacity = '1';
+        hoverTooltipRef.current.textContent = formatTime(time);
+      }
     }
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (isDragging) {
+    if (isDraggingRef.current) {
       (e.target as HTMLElement).releasePointerCapture?.(e.pointerId);
-      setIsDragging(false);
-      if (dragProgress !== null && duration > 0) {
-        onSeek((dragProgress / 100) * duration);
+      isDraggingRef.current = false;
+
+      if (beadRef.current) {
+        beadRef.current.style.transform = 'translate(-50%, -50%) scale(1)';
       }
-      setDragProgress(null);
+      const { time, duration } = getProgressFromClientX(e.clientX);
+      if (duration > 0) {
+        onSeek(time);
+      }
     }
   };
 
   const handlePointerLeave = () => {
-    if (!isDragging) {
-      setHoverPosition(null);
+    if (!isDraggingRef.current) {
+      if (hoverClipRectRef.current) {
+        hoverClipRectRef.current.setAttribute('width', '0');
+      }
+      if (hoverTooltipRef.current) {
+        hoverTooltipRef.current.style.opacity = '0';
+      }
     }
   };
 
   return (
     <div className={`w-full flex items-center gap-3 select-none ${className}`}>
-      {/* Current Time */}
-      <span className="text-[11px] font-mono font-medium text-zinc-400 w-9 text-right tracking-tight shrink-0">
-        {formatTime(isDragging && dragProgress !== null ? (dragProgress / 100) * duration : currentTime)}
+      {/* Current Time Display */}
+      <span
+        ref={currentTimeTextRef}
+        className="text-[11px] font-mono font-medium text-zinc-400 w-9 text-right tracking-tight shrink-0 select-none"
+      >
+        0:00
       </span>
 
       {/* Interactive Zigzag Waveform Track Container */}
@@ -152,12 +247,9 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
         onPointerUp={handlePointerUp}
         onPointerCancel={handlePointerUp}
         onPointerLeave={handlePointerLeave}
-        className="relative flex-1 h-6 flex items-center cursor-pointer group py-1"
+        className="relative flex-1 h-6 flex items-center cursor-pointer group py-1 touch-none"
         role="slider"
         aria-label="Seek track"
-        aria-valuemin={0}
-        aria-valuemax={duration}
-        aria-valuenow={currentTime}
       >
         {/* SVG Zigzag Waveform */}
         <div className="w-full h-full relative overflow-visible">
@@ -167,35 +259,33 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
             className="w-full h-full overflow-visible"
           >
             <defs>
-              {/* Dynamic Warm Studio Amber Harmonic Gradient across progress */}
+              {/* Studio gradient across progress */}
               <linearGradient id={`zigzag-grad-${uniqueId}`} x1="0%" y1="0%" x2="100%" y2="0%">
-                <stop offset="0%" stopColor="#ea580c" />
-                <stop offset="50%" stopColor="#f59e0b" />
-                <stop offset="100%" stopColor="#fbbf24" />
+                <stop offset="0%" stopColor="var(--color-primary, #ffffff)" />
+                <stop offset="100%" stopColor="#ffffff" />
               </linearGradient>
 
-              {/* Progress Clipping Rectangle */}
+              {/* Progress Clipping Rectangle (direct 60fps GPU attribute updates) */}
               <clipPath id={`zigzag-clip-${uniqueId}`}>
                 <rect
+                  ref={clipRectRef}
                   x="0"
                   y="0"
-                  width={`${displayProgress * 10}`}
+                  width="0"
                   height="20"
-                  className="transition-[width] duration-75 ease-linear"
                 />
               </clipPath>
 
               {/* Hover Position Clipping Rectangle */}
-              {hoverPosition && (
-                <clipPath id={`zigzag-hover-clip-${uniqueId}`}>
-                  <rect
-                    x="0"
-                    y="0"
-                    width={`${hoverPosition.xPercent * 10}`}
-                    height="20"
-                  />
-                </clipPath>
-              )}
+              <clipPath id={`zigzag-hover-clip-${uniqueId}`}>
+                <rect
+                  ref={hoverClipRectRef}
+                  x="0"
+                  y="0"
+                  width="0"
+                  height="20"
+                />
+              </clipPath>
             </defs>
 
             {/* 1. Inactive/Background Zigzag Path */}
@@ -210,17 +300,15 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
             />
 
             {/* 2. Hover Scrub Ghost Path */}
-            {hoverPosition && (
-              <path
-                d={STATIC_ZIGZAG_PATH}
-                fill="none"
-                stroke="rgba(245, 158, 11, 0.4)"
-                strokeWidth="2.4"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                clipPath={`url(#zigzag-hover-clip-${uniqueId})`}
-              />
-            )}
+            <path
+              d={STATIC_ZIGZAG_PATH}
+              fill="none"
+              stroke="rgba(255, 255, 255, 0.4)"
+              strokeWidth="2.4"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              clipPath={`url(#zigzag-hover-clip-${uniqueId})`}
+            />
 
             {/* 3. Active Filled Zigzag Path */}
             <path
@@ -234,33 +322,36 @@ export const ZigzagProgressBar: React.FC<ZigzagProgressBarProps> = ({
             />
           </svg>
 
-          {/* 4. Sleek Precision Playhead Bead (Accurately rides the zigzag waveform line) */}
+          {/* 4. Sleek Precision Playhead Bead (Accurately rides the zigzag waveform line at 60fps) */}
           <div
-            className="absolute pointer-events-none z-20 transition-all duration-75 ease-linear"
+            ref={beadRef}
+            className="absolute pointer-events-none z-20 will-change-[left,top]"
             style={{
-              left: `${displayProgress}%`,
-              top: `${getExactZigzagYPercent(displayProgress)}%`,
-              transform: `translate(-50%, -50%) scale(${isDragging ? 1.25 : 1})`,
+              left: '0%',
+              top: '50%',
+              transform: 'translate(-50%, -50%) scale(1)',
             }}
           >
-            <div className="w-1 h-1 rotate-45 rounded-[0.5px] bg-white shadow-[0_0_5px_rgba(255,255,255,0.9)] transition-all group-hover:scale-125" />
+            <div className="w-1.5 h-1.5 rotate-45 rounded-[0.5px] bg-white border border-black/30 shadow-sm transition-transform duration-150 group-hover:scale-125" />
           </div>
 
           {/* 5. Hover Timestamp Tooltip */}
-          {hoverPosition && !isDragging && (
-            <div
-              className="absolute -top-7 -translate-x-1/2 pointer-events-none px-2 py-0.5 rounded-md bg-zinc-900/95 border border-white/10 text-[10px] font-mono text-zinc-300 shadow-lg backdrop-blur-md z-30 transition-all"
-              style={{ left: `${hoverPosition.xPercent}%` }}
-            >
-              {formatTime(hoverPosition.time)}
-            </div>
-          )}
+          <div
+            ref={hoverTooltipRef}
+            className="absolute -top-7 -translate-x-1/2 pointer-events-none px-2 py-0.5 rounded-md bg-zinc-900/95 border border-white/10 text-[10px] font-mono text-zinc-300 shadow-lg backdrop-blur-md z-30 opacity-0 transition-opacity duration-150"
+            style={{ left: '0%' }}
+          >
+            0:00
+          </div>
         </div>
       </div>
 
-      {/* Total Duration */}
-      <span className="text-[11px] font-mono font-medium text-zinc-400 w-9 text-left tracking-tight shrink-0">
-        {formatTime(duration)}
+      {/* Total Duration Display */}
+      <span
+        ref={durationTextRef}
+        className="text-[11px] font-mono font-medium text-zinc-400 w-9 text-left tracking-tight shrink-0 select-none"
+      >
+        0:00
       </span>
     </div>
   );

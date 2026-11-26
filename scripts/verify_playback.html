@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="utf-8">
+    <meta name="referrer" content="no-referrer">
+    <title>Playback Verification</title>
+</head>
+<body style="background:#111; color:#fff; font-family:sans-serif; padding:20px;">
+    <h2>MELØ Audio Engine Playback Verifier</h2>
+    <div id="status">Initializing...</div>
+    <div id="time">currentTime: 0.0s</div>
+    <audio id="player" controls autoplay></audio>
+    <script>
+        const audio = document.getElementById('player');
+        audio.referrerPolicy = 'no-referrer';
+        audio.src = "https://rr2---sn-bu2a-g5ws.googlevideo.com/videoplayback?expire=1795272969&ei=qVwBa52fIqK93LUPxv22yQ8&ip=43.250.156.237&id=o-AIwrm-V8v1_wv6HodYDo_8S2oV-W4DIfGhbN-GkEvFis&itag=140&source=youtube&requiressl=yes&xpc=EgVo2aDSNQ%3D%3D&cps=894&met=1795251369%2C&mh=8d&mm=18%2C29&mn=sn-bu2a-g5ws%2Csn-u1qxac-53&ms=aub%2Crdu&mv=m&mvi=2&pl=24&rms=aub%2Caub&pcm2=no&gcr=in&initcwndbps=2071500&bui=AZFAFb-T_MAWNjTNWl8AXaSMo2qjGJqL_a7I93YOMjNLejJxalVv9d76v6F183JmJ1NclIsPHLAA5lXY&spc=nfZ8ZkB0XqTcuch38Lnx_DHCOTwDBet3dAFFKMtJU6cbokc5EwFEj0Q65G1G&vprv=1&svpuc=1&mime=audio%2Fmp4&rqh=1&gir=yes&clen=5818745&dur=359.491&lmt=1706259507855843&mt=1795250745&fvip=3&epbp=1&keepalive=yes&fexp=51565116&c=VISIONOS&txp=4532434&sparams=expire%2Cei%2Cip%2Cid%2Citag%2Csource%2Crequiressl%2Cxpc%2Cpcm2%2Cgcr%2Cbui%2Cspc%2Cvprv%2Csvpuc%2Cmime%2Crqh%2Cgir%2Cclen%2Cdur%2Clmt&sig=AE0s2JYwRQIgZt_OqYTGjvO5HiMy2zPSCaqDVV88rwft0fjMAuW7FKYCIQDwNE2Qn-K_VuM1QQ04LIIwTV8X1NIjxk6x6m-EDrNOzA%3D%3D&lsparams=cps%2Cmet%2Cmh%2Cmm%2Cmn%2Cms%2Cmv%2Cmvi%2Cpl%2Crms%2Cinitcwndbps&lsig=APaTxxMwRAIgF_iDLV3-7noxMwB8Ach7D0ZUjxxGgevQ-I1cQ1-nw-MCIC_Iq4y85iKpuVrMnbDngIj4twTJFG7O7qx9MOJUbF4k";
+        
+        const log = [];
+        function record(evt, extra) {
+            const item = { event: evt, time: audio.currentTime, readyState: audio.readyState, extra: extra || null };
+            log.push(item);
+            document.getElementById('status').innerText = 'Event: ' + evt + ' | currentTime: ' + audio.currentTime.toFixed(2) + 's';
+            document.getElementById('time').innerText = 'currentTime: ' + audio.currentTime.toFixed(2) + 's';
+        }
+
+        audio.addEventListener('loadstart', () => record('loadstart'));
+        audio.addEventListener('loadedmetadata', () => record('loadedmetadata', { duration: audio.duration }));
+        audio.addEventListener('loadeddata', () => record('loadeddata'));
+        audio.addEventListener('canplay', () => record('canplay'));
+        audio.addEventListener('playing', () => record('playing'));
+        audio.addEventListener('timeupdate', () => {
+            record('timeupdate');
+            if (audio.currentTime >= 2.2) {
+                // Playback requirement met! Save results
+                const result = {
+                    success: true,
+                    currentTime: audio.currentTime,
+                    duration: audio.duration,
+                    events: log
+                };
+                fetch('http://127.0.0.1:9998/report', {
+                    method: 'POST',
+                    body: JSON.stringify(result)
+                }).catch(() => {});
+            }
+        });
+        audio.addEventListener('error', (e) => {
+            record('error', { code: audio.error ? audio.error.code : 'unknown', message: audio.error ? audio.error.message : '' });
+            fetch('http://127.0.0.1:9998/report', {
+                method: 'POST',
+                body: JSON.stringify({ success: false, error: audio.error ? audio.error.code : 4, events: log })
+            }).catch(() => {});
+        });
+
+        audio.play().catch(e => record('play_rejected', { message: e.message }));
+    </script>
+</body>
+</html>

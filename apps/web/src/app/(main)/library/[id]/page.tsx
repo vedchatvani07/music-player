@@ -8,6 +8,7 @@ import { TrackCard } from '@/components/ui/TrackCard';
 import { PlaylistCover } from '@/components/ui/PlaylistCover';
 import { PlaylistActionBar } from '@/components/playlist/PlaylistActionBar';
 import { EditPlaylistModal } from '@/components/playlist/EditPlaylistModal';
+import { ImportPlaylistModal } from '@/components/ui/ImportPlaylistModal';
 import { usePlayerStore } from '@/store/usePlayerStore';
 import { smartShuffleTracks } from '@/lib/smartShuffle';
 import api from '@/lib/api';
@@ -20,6 +21,7 @@ export default function PlaylistPage() {
   const { data: playlist, isLoading, refetch } = usePlaylist(id);
   const { setQueue } = usePlayerStore();
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
 
   if (isLoading) {
     return (
@@ -125,13 +127,14 @@ export default function PlaylistPage() {
         </div>
       </div>
 
-      {/* Playlist Hero Action Bar (Play, Smart Shuffle, Edit, Delete) */}
+      {/* Playlist Hero Action Bar (Play, Smart Shuffle, Edit, Delete, Import) */}
       <PlaylistActionBar
         tracks={tracks}
         onPlayAll={handlePlayAll}
         onSmartShuffle={handleSmartShuffle}
         onEdit={() => setIsEditModalOpen(true)}
         onDelete={handleDeletePlaylist}
+        onImport={() => setIsImportModalOpen(true)}
       />
 
       {/* Track Grid without Red Bin Button */}
@@ -161,6 +164,17 @@ export default function PlaylistPage() {
         onClose={() => setIsEditModalOpen(false)}
         playlist={playlist}
         onSuccess={() => refetch()}
+      />
+
+      {/* Import Playlist Modal (with merge & deduplication) */}
+      <ImportPlaylistModal
+        isOpen={isImportModalOpen}
+        onClose={() => {
+          setIsImportModalOpen(false);
+          refetch();
+        }}
+        targetPlaylistId={id}
+        targetPlaylistName={playlist.name}
       />
     </div>
   );

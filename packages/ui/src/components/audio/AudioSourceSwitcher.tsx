@@ -1,0 +1,216 @@
+import React, { useState, useRef, useEffect } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import { Radio, Check, Sparkles, ChevronUp, Music2, RefreshCcw, Settings, Zap } from 'lucide-react';
+import { usePlayerStore, TrackAvailableSource } from '../../store/usePlayerStore';
+import { useUIStore } from '../../store/useUIStore';
+import { switchCurrentTrackSource, probeAvailableSources } from '../../hooks/useAudioPlayer';
+
+export function AudioSourceSwitcher({ className = '' }: { className?: string }) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [isProbing, setIsProbing] = useState(false);
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  const {
+    currentTrack,
+    activeStreamSource,
+    availableSourcesForCurrentTrack,
+    preferredAudioProfile,
+  } = usePlayerStore();
+  const openSettingsModal = useUIStore((s) => s.openSettingsModal);
+
+  // Close dropup when clicking outside
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    if (isOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, [isOpen]);
+
+  if (!currentTrack) return null;
+
+  const currentDisplayLabel = activeStreamSource || 'Studio HD';
+
+  const handleManualProbe = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack || isProbing) return;
+    setIsProbing(true);
+    try {
+      await probeAvailableSources(currentTrack);
+    } finally {
+      setIsProbing(false);
+    }
+  };
+
+  const handleSelectSource = async (sourceId: string) => {
+    setIsOpen(false);
+    await switchCurrentTrackSource(sourceId);
+  };
+
+  return (
+    <div className={`relative ${className}`} ref={containerRef}>
+      {/* Trigger Button */}
+      <button
+        onClick={() => setIsOpen(!isOpen)}
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer bg-white/10 hover:bg-white/15 text-emerald-300 border-emerald-500/30 select-none shadow-sm tracking-wide"
+        title="Audio Stream Source & Available Codecs (Click to Switch)"
+      >
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+        <span className="truncate max-w-[110px]">{currentDisplayLabel}</span>
+        <ChevronUp className={`w-3 h-3 text-emerald-400/80 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+      </button>
+
+      {/* Upward Liquid Glass Popover */}
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 10, scale: 0.95 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.95 }}
+            transition={{ duration: 0.15, ease: 'easeOut' }}
+            className="absolute bottom-full mb-2 right-0 sm:right-auto sm:left-1/2 sm:-translate-x-1/2 w-72 rounded-2xl p-3 bg-zinc-950/95 border border-white/15 shadow-2xl z-50 text-white backdrop-blur-2xl select-none"
+            style={{
+              WebkitBackdropFilter: 'blur(32px) saturate(160%)',
+              backdropFilter: 'blur(32px) saturate(160%)',
+            }}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
+              <div className="flex items-center gap-1.5">
+                <Radio className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-xs font-bold tracking-tight">Audio Sources</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={handleManualProbe}
+                  disabled={isProbing}
+                  className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  title="Re-probe available sources for this track"
+                >
+                  <RefreshCcw className={`w-3 h-3 ${isProbing ? 'animate-spin text-emerald-400' : ''}`} />
+                </button>
+                <button
+                  onClick={() => {
+                    setIsOpen(false);
+                    openSettingsModal();
+                  }}
+                  className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                  title="Audio Source Settings & Accounts"
+                >
+                  <Settings className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            {/* List of Probed Available Sources */}
+            <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+              {availableSourcesForCurrentTrack && availableSourcesForCurrentTrack.length > 0 ? (
+                availableSourcesForCurrentTrack.map((source: TrackAvailableSource) => {
+                  const isActive =
+                    (activeStreamSource && activeStreamSource.toLowerCase().includes(source.id.toLowerCase())) ||
+                    (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD')) ||
+                    (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
+                    (source.id === 'lossless_flac' && activeStreamSource?.includes('Lossless')) ||
+                    (source.id === 'offline' && activeStreamSource?.includes('Offline'));
+
+                  return (
+                    <button
+                      key={source.id}
+                      onClick={() => handleSelectSource(source.id)}
+                      className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-500/15 border border-emerald-500/30 text-white'
+                          : 'bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div
+                          className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                            isActive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {source.id === 'lossless_flac' ? (
+                            <Sparkles className="w-3.5 h-3.5" />
+                          ) : source.id === 'direct_320k' ? (
+                            <Zap className="w-3.5 h-3.5" />
+                          ) : (
+                            <Music2 className="w-3.5 h-3.5" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate leading-tight">{source.name || source.label}</p>
+                          <p className="text-[10px] text-zinc-400 leading-tight mt-0.5">{source.quality || source.qualityTag}</p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0 ml-2">
+                        {source.latencyMs !== undefined && (
+                          <span className="text-[9px] font-mono text-zinc-400 bg-white/5 px-1.5 py-0.5 rounded">
+                            {source.latencyMs < 50 ? '<50ms' : `${source.latencyMs}ms`}
+                          </span>
+                        )}
+                        {isActive && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                      </div>
+                    </button>
+                  );
+                })
+              ) : (
+                // Default fast ladder while probing
+                <>
+                  <button
+                    onClick={() => handleSelectSource('studio_hd')}
+                    className="w-full flex items-center justify-between p-2 rounded-xl text-left bg-emerald-500/15 border border-emerald-500/30 text-white cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-emerald-500/20 text-emerald-400 shrink-0">
+                        <Music2 className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">YouTube Music (Studio HD)</p>
+                        <p className="text-[10px] text-zinc-400">Opus · 160kbps (InnerTube ~0.3s)</p>
+                      </div>
+                    </div>
+                    <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  </button>
+
+                  <button
+                    onClick={() => handleSelectSource('direct_320k')}
+                    className="w-full flex items-center justify-between p-2 rounded-xl text-left bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/10 text-zinc-400 shrink-0">
+                        <Zap className="w-3.5 h-3.5" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold truncate">JioSaavn Direct</p>
+                        <p className="text-[10px] text-zinc-400">AAC · 320kbps (DES Direct)</p>
+                      </div>
+                    </div>
+                  </button>
+                </>
+              )}
+            </div>
+
+            {/* Footer Tip */}
+            <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] text-zinc-400 px-0.5">
+              <span>Mid-track instant swap</span>
+              <button
+                onClick={() => {
+                  setIsOpen(false);
+                  openSettingsModal();
+                }}
+                className="text-emerald-400 hover:underline cursor-pointer font-medium"
+              >
+                Configure Accounts
+              </button>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

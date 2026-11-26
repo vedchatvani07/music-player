@@ -96,11 +96,11 @@ export default function StatsPage() {
           </div>
           <div>
             <div className="text-2xl sm:text-3xl font-black text-white font-mono">
-              {isLoading ? '...' : (stats?.totalMinutes || 0).toLocaleString()}
+              {isLoading ? '...' : ((stats?.totalHours && parseFloat(String(stats.totalHours)) > 0) ? Math.round(parseFloat(String(stats.totalHours)) * 60) : (stats?.totalMinutes || 0)).toLocaleString()}
               <span className="text-xs text-zinc-400 font-sans font-normal ml-1.5">mins</span>
             </div>
             <p className="text-[11px] text-zinc-500 mt-0.5">
-              ~{stats?.totalHours || 0} hours of music
+              ~{stats?.totalHours || ((stats?.totalMinutes || 0) > 0 ? ((stats?.totalMinutes || 0) / 60).toFixed(1) : '0.0')} hours of music
             </p>
           </div>
         </div>
@@ -249,7 +249,15 @@ export default function StatsPage() {
                       <h4 className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors">
                         {track.title}
                       </h4>
-                      <p className="text-xs text-zinc-400 truncate mt-0.5">{track.artist}</p>
+                      <p className="text-xs text-zinc-400 truncate mt-0.5">
+                        <Link
+                          href={`/artist/${encodeURIComponent(track.artist)}`}
+                          onClick={(e) => e.stopPropagation()}
+                          className="hover:text-white hover:underline transition-colors cursor-pointer"
+                        >
+                          {track.artist}
+                        </Link>
+                      </p>
                     </div>
                   </div>
 
@@ -292,9 +300,10 @@ export default function StatsPage() {
 
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-4">
             {stats.topArtists.map((artist, idx) => (
-              <div
+              <Link
                 key={artist.name}
-                className="p-5 rounded-3xl liquid-glass-card border border-white/10 flex flex-col items-center text-center space-y-3 hover:scale-105 transition-all group"
+                href={`/artist/${encodeURIComponent(artist.name)}`}
+                className="p-5 rounded-3xl liquid-glass-card border border-white/10 flex flex-col items-center text-center space-y-3 hover:scale-105 hover:border-white/20 transition-all group cursor-pointer"
                 style={{
                   WebkitBackdropFilter: 'blur(20px) saturate(135%)',
                   backdropFilter: 'blur(20px) saturate(135%)',
@@ -305,7 +314,7 @@ export default function StatsPage() {
                     <img
                       src={artist.thumbnail}
                       alt={artist.name}
-                      className="w-full h-full object-cover"
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />
                   ) : (
                     <div className="w-full h-full bg-gradient-to-br from-violet-900 to-zinc-900 flex items-center justify-center">
@@ -315,14 +324,15 @@ export default function StatsPage() {
                 </div>
 
                 <div className="min-w-0 w-full">
-                  <h4 className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors">
-                    {artist.name}
+                  <h4 className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors flex items-center justify-center gap-1">
+                    <span>{artist.name}</span>
+                    <ArrowRight className="w-3.5 h-3.5 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all text-primary shrink-0" />
                   </h4>
                   <p className="text-[11px] text-zinc-400 mt-0.5">
                     {artist.plays} {artist.plays === 1 ? 'stream' : 'streams'}
                   </p>
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         </div>

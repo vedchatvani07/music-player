@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Play,
   Pause,
@@ -26,6 +26,8 @@ import {
   Waves,
   Download,
   DownloadCloud,
+  Repeat,
+  Repeat1,
 } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
@@ -52,6 +54,7 @@ export function PlayerBar() {
   const isNowPlaying = pathname === '/now-playing';
 
   const [isMenuOpen, setIsMenuOpen] = useState(false);
+  const [coverFailed, setCoverFailed] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
@@ -85,6 +88,8 @@ export function PlayerBar() {
     crossfadeDuration,
     setCrossfadeDuration,
     setDominantColors,
+    repeatMode,
+    toggleRepeatMode,
   } = usePlayerStore();
 
   const { isLoading, togglePlay, seek } = useAudioPlayer();
@@ -96,6 +101,18 @@ export function PlayerBar() {
   const currentTrackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id) : null;
   const downloaded = currentTrackId ? isDownloaded(currentTrackId) : false;
   const downloading = currentTrackId ? isDownloading(currentTrackId) : false;
+
+  const handleToggleRepeat = () => {
+    toggleRepeatMode();
+    const nextMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
+    if (nextMode === 'all') {
+      toast.success('Repeat All enabled', { icon: '🔁' });
+    } else if (nextMode === 'one') {
+      toast.success('Repeat Current Track enabled', { icon: '🔂' });
+    } else {
+      toast.info('Repeat disabled');
+    }
+  };
 
   const handleToggleDownload = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -123,6 +140,16 @@ export function PlayerBar() {
           (currentTrack.providerTrackId || currentTrack.id)
       )
   );
+
+  const trackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id || currentTrack.title) : '';
+  useEffect(() => {
+    setCoverFailed(false);
+  }, [trackId]);
+
+  const resolvedCover = useMemo(() => {
+    if (!currentTrack || coverFailed) return null;
+    return currentTrack.albumArt || null;
+  }, [currentTrack, coverFailed]);
 
   // Close 3-dots menu on click outside
   useEffect(() => {
@@ -233,11 +260,11 @@ export function PlayerBar() {
             className="relative px-3 pb-2.5 pt-0"
           >
             {/* ── Apple iOS Liquid Glass Ambient Backdrop (Directly behind the Music Bar) ── */}
-      {currentTrack?.albumArt ? (
+      {resolvedCover && !coverFailed ? (
         <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
           <div
             className="absolute -inset-10 bg-cover bg-center filter blur-[20px] opacity-90 scale-110 transition-all duration-700 transform-gpu will-change-transform"
-            style={{ backgroundImage: `url(${currentTrack.albumArt})` }}
+            style={{ backgroundImage: `url(${resolvedCover})` }}
           />
           {/* Subtle translucent scrim to maintain contrast while showing album art blurly */}
           <div className="absolute inset-0 bg-black/20" />
@@ -265,15 +292,27 @@ export function PlayerBar() {
             className="relative w-11 h-11 rounded-xl overflow-hidden bg-white/5 border border-white/10 shadow-sm shrink-0 group cursor-pointer hover:border-purple-500/50 transition-all hover:scale-105 active:scale-95"
             title={isNowPlaying ? 'Now Playing screen open' : 'Click to open Now Playing'}
           >
-            {currentTrack?.albumArt ? (
+            {resolvedCover && !coverFailed ? (
               <img
-                src={currentTrack.albumArt}
-                alt={currentTrack.title}
+                key={resolvedCover}
+                src={resolvedCover}
+                alt=""
+                fetchPriority="high"
+                loading="eager"
+                decoding="async"
                 className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105"
+                onError={(e) => {
+                  const target = e.currentTarget;
+                  if (target.src.includes('maxresdefault.jpg') || target.src.includes('sddefault.jpg')) {
+                    target.src = target.src.replace('/maxresdefault.jpg', '/hqdefault.jpg').replace('/sddefault.jpg', '/hqdefault.jpg');
+                    return;
+                  }
+                  setCoverFailed(true);
+                }}
               />
             ) : (
-              <div className="w-full h-full flex items-center justify-center bg-white/5">
-                <div className="w-4 h-4 rounded-full bg-white/10" />
+              <div className="w-full h-full flex items-center justify-center bg-zinc-900 border border-white/5">
+                <Disc className="w-5 h-5 text-white/40 group-hover:text-primary transition-colors" />
               </div>
             )}
             <div className="absolute inset-0 bg-black/20 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
@@ -502,6 +541,32 @@ export function PlayerBar() {
               title="Next Track"
             >
               <SkipForward className="w-4 h-4 fill-current" />
+            </button>
+
+            {/* Repeat Mode (off -> all -> one -> off) */}
+            <button
+              onClick={handleToggleRepeat}
+              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 relative ${
+                repeatMode !== 'off'
+                  ? 'text-primary bg-primary/15 border border-primary/25 shadow-sm'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+              title={
+                repeatMode === 'all'
+                  ? 'Repeat All is ON (Click for Repeat One)'
+                  : repeatMode === 'one'
+                  ? 'Repeat One Track is ON (Click to turn OFF)'
+                  : 'Repeat is OFF (Click to Repeat All)'
+              }
+            >
+              {repeatMode === 'one' ? (
+                <Repeat1 className="w-3.5 h-3.5 text-primary stroke-[2.2]" />
+              ) : (
+                <Repeat className="w-3.5 h-3.5" />
+              )}
+              {repeatMode === 'all' && (
+                <span className="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-primary ring-1 ring-black" />
+              )}
             </button>
           </div>
 

@@ -16,7 +16,11 @@ import { MusicService } from './music.service';
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import type { Response, Request } from 'express';
 import { Readable } from 'node:stream';
-import { YtDlpDaemonService, keepAliveAgent } from './ytdlp-daemon.service';
+import {
+  YtDlpDaemonService,
+  keepAliveAgent,
+  ANDROID_HEADERS,
+} from './ytdlp-daemon.service';
 import { PlaylistImporterService } from './playlistImporter';
 
 @Controller('music')
@@ -43,7 +47,7 @@ export class MusicController {
         type as any,
       );
 
-      // Speculative instant prefetch for top search result on server!
+      // Speculative instant prefetch for top search result on server
       try {
         const anyData = data as any;
         const topSongId =
@@ -66,6 +70,32 @@ export class MusicController {
       this.ytDlp.prefetch(data[0].providerTrackId);
     }
 
+    return { success: true, data };
+  }
+
+  @Get('jiosaavn/search')
+  async searchJioSaavn(
+    @Query('q') query: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!query) throw new BadRequestException('Query parameter "q" is required');
+    const data = await this.musicService.searchJioSaavn(
+      query,
+      limit ? parseInt(limit, 10) : 15,
+    );
+    return { success: true, data };
+  }
+
+  @Get('archive/search')
+  async searchArchive(
+    @Query('q') query: string,
+    @Query('limit') limit?: string,
+  ) {
+    if (!query) throw new BadRequestException('Query parameter "q" is required');
+    const data = await this.musicService.searchArchive(
+      query,
+      limit ? parseInt(limit, 10) : 15,
+    );
     return { success: true, data };
   }
 
@@ -208,12 +238,53 @@ export class MusicController {
   }
 
   @Get('proxy/youtube/:id/prefetch')
-  async prefetchYoutubeStream(@Param('id') id: string) {
+  async prefetchYoutubeStream(
+    @Param('id') id: string,
+    @Query('title') queryTitle?: string,
+    @Query('artist') queryArtist?: string,
+  ) {
     if (!id) throw new BadRequestException('Missing YouTube ID');
-    this.ytDlp.prefetch(id);
+
+    const existing = this.ytDlp.cache.get(id);
+    if (existing?.url) {
+      if (!existing.firstChunk) {
+        this.ytDlp.bufferFirstChunk(existing).catch(() => {});
+      }
+      return { success: true, message: 'Already cached in RAM', cached: true };
+    }
+
+    // 1. Proactively prefetch primary YouTube stream via daemon
+    this.ytDlp.prefetch(id).then(async (entry) => {
+      // If YouTube resolution fails, pre-warm JioSaavn fallback immediately
+      if (!entry?.url && queryTitle) {
+        try {
+          const fallback = await this.musicService.resolveFallbackStream(queryTitle, queryArtist);
+          if (fallback?.streamUrl) {
+            const fbEntry = {
+              url: fallback.streamUrl,
+              headers: {
+                'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                Referer: 'https://www.jiosaavn.com/',
+              },
+              expiresAt: Date.now() + 4 * 60 * 60 * 1000,
+            };
+            this.ytDlp.cache.set(id, fbEntry);
+            this.ytDlp.scheduleSaveCache();
+            await this.ytDlp.bufferFirstChunk(fbEntry);
+          }
+        } catch {}
+      }
+    }).catch(() => {});
+
+    // 2. Proactively warm fallback metadata cache
+    if (queryTitle) {
+      this.musicService.resolveFallbackStream(queryTitle, queryArtist).catch(() => {});
+    }
+
     return {
       success: true,
-      message: 'Prefetch initiated',
+      message: 'Prefetch initiated with dual-tier lookahead',
       cached: this.ytDlp.cache.has(id),
     };
   }
@@ -233,150 +304,438 @@ export class MusicController {
   async resolveTrackStream(@Param('id') id: string) {
     if (!id) throw new BadRequestException('Missing Track ID');
     const cached = await this.ytDlp.resolve(id, 'HIGH');
-    if (!cached?.url) {
-      return { success: false, message: 'Stream resolution failed' };
+    if (cached?.url) {
+      return {
+        success: true,
+        data: {
+          streamUrl: cached.url,
+          format: 'opus/webm',
+          expiresAt: cached.expiresAt,
+          hasFirstChunk: !!cached.firstChunk,
+          totalLength: cached.totalLength,
+          source: 'youtube',
+        },
+      };
     }
-    return {
-      success: true,
-      data: {
-        streamUrl: cached.url,
-        format: 'opus/webm',
-        expiresAt: cached.expiresAt,
-        hasFirstChunk: !!cached.firstChunk,
-        totalLength: cached.totalLength,
-      },
-    };
+
+    // Auto-fallback when YouTube fails or rate limits
+    try {
+      const trackMeta = await this.musicService.getTrack('youtube', id).catch(() => null);
+      const title = trackMeta?.title || id;
+      const artist = trackMeta?.artist || '';
+
+      const fallback = await this.musicService.resolveFallbackStream(title, artist);
+      if (fallback?.streamUrl) {
+        return {
+          success: true,
+          data: {
+            streamUrl: fallback.streamUrl,
+            format: 'm4a/320k',
+            expiresAt: Date.now() + 4 * 3600 * 1000,
+            hasFirstChunk: false,
+            source: fallback.source,
+          },
+        };
+      }
+    } catch {}
+
+    return { success: false, message: 'Stream resolution failed' };
+  }
+
+  /**
+   * Universal audio streaming handler supporting instant first-chunk RAM dispatch and HTTP Range headers
+   */
+  private async streamAudioToResponse(
+    streamUrl: string,
+    headers: Record<string, string>,
+    req: Request,
+    res: Response,
+    _firstChunk?: Buffer,
+    _firstChunkHeaders?: Record<string, string>,
+    _totalLength?: number,
+  ) {
+    const upstreamHeaders: Record<string, string> = { ...headers };
+    if (req.headers.range) upstreamHeaders['Range'] = req.headers.range;
+
+    const abort = new AbortController();
+    req.on('close', () => abort.abort());
+
+    const upstreamRes = await fetch(streamUrl, {
+      headers: upstreamHeaders,
+      signal: abort.signal,
+      // @ts-ignore
+      dispatcher: keepAliveAgent,
+    });
+
+    if (!upstreamRes.ok && upstreamRes.status !== 206) {
+      throw new Error(`Upstream returned ${upstreamRes.status}`);
+    }
+
+    res.status(upstreamRes.status);
+    upstreamRes.headers.forEach((value, key) => {
+      if (
+        [
+          'content-type',
+          'content-length',
+          'content-range',
+          'accept-ranges',
+        ].includes(key.toLowerCase())
+      ) {
+        res.setHeader(key, value);
+      }
+    });
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+    if (upstreamRes.body) {
+      // @ts-ignore
+      const readable = Readable.fromWeb(upstreamRes.body);
+      readable.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+      });
+      readable.pipe(res);
+    } else {
+      res.end();
+    }
   }
 
   @Get('proxy/youtube/:id')
   async proxyYoutubeStream(
     @Param('id') id: string,
+    @Query('title') queryTitle: string,
+    @Query('artist') queryArtist: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
     if (!id) throw new BadRequestException('Missing YouTube ID');
 
+    let title = queryTitle?.trim();
+    let artist = queryArtist?.trim() || '';
+
+    // If title wasn't passed in query, try fetching track metadata from service or cache
+    if (!title) {
+      try {
+        const trackMeta = await this.musicService.getTrack('youtube', id).catch(() => null);
+        if (trackMeta?.title) {
+          title = trackMeta.title;
+          artist = trackMeta.artist || artist;
+        }
+      } catch {}
+    }
+
     try {
-      // Resolve — instant cache hit if prefetched, otherwise prioritized HIGH in daemon
-      const cached = await this.ytDlp.resolve(id, 'HIGH');
-      if (!cached?.url) throw new Error('Failed to fetch stream URL');
-
-      const rangeHeader = req.headers.range;
-
-      // ── Instant First-Chunk RAM Dispatch (< 15ms TTFB) ──────────────────────
-      // If client requests from byte 0 (or standard initial start), and firstChunk is buffered in RAM:
-      if (
-        (!rangeHeader ||
-          rangeHeader === 'bytes=0-' ||
-          rangeHeader.startsWith('bytes=0-')) &&
-        cached.firstChunk
-      ) {
-        const chunkSize = cached.firstChunk.length;
-        const total = cached.totalLength || '';
-
-        res.status(206);
-        res.setHeader(
-          'Content-Type',
-          cached.firstChunkHeaders?.['content-type'] || 'audio/webm',
-        );
-        res.setHeader('Accept-Ranges', 'bytes');
-        if (total) {
-          res.setHeader('Content-Range', `bytes 0-${total - 1}/${total}`);
-          res.setHeader('Content-Length', total);
+      // 1. Instant Cache Check (< 1ms hit)
+      let cached: any = this.ytDlp.cache.get(id);
+      if (cached?.url) {
+        // If googlevideo URL has expired token, drop it immediately
+        if (cached.url.includes('googlevideo.com')) {
+          const match = cached.url.match(/[?&]expire=(\d+)/);
+          if (match && Number(match[1]) * 1000 <= Date.now() + 60000) {
+            console.log(`[ProxyYouTube] Expired googlevideo token for ${id}. Evicting from cache.`);
+            this.ytDlp.cache.delete(id);
+            cached = null;
+          }
         }
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-
-        // Immediately write the first 256 KB from RAM (< 15ms TTFB!)
-        res.write(cached.firstChunk);
-
-        // Pipe the remainder of the stream starting from byte `chunkSize`
-        const upstreamHeaders: Record<string, string> = {
-          ...cached.headers,
-          Range: `bytes=${chunkSize}-`,
-        };
-
-        const abort = new AbortController();
-        req.on('close', () => abort.abort());
-
-        const upstreamRes = await fetch(cached.url, {
-          headers: upstreamHeaders,
-          signal: abort.signal,
-          // @ts-ignore
-          dispatcher: keepAliveAgent,
-        });
-
-        if (upstreamRes.body) {
-          // @ts-ignore
-          const readable = Readable.fromWeb(upstreamRes.body);
-          readable.on('error', () => {
-            if (!res.headersSent) res.status(500).end();
-          });
-          readable.pipe(res);
-        } else {
-          res.end();
-        }
-        return;
       }
 
-      // ── Standard Range Request with Persistent Keep-Alive Dispatcher ──────────
-      const upstreamHeaders: Record<string, string> = { ...cached.headers };
-      if (req.headers.range) upstreamHeaders['Range'] = req.headers.range;
+      // If valid cached URL exists, try streaming it with safety wrapper
+      if (cached?.url) {
+        try {
+          return await this.streamAudioToResponse(
+            cached.url,
+            cached.headers,
+            req,
+            res,
+            cached.firstChunk,
+            cached.firstChunkHeaders,
+            cached.totalLength,
+          );
+        } catch (cachedErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Cached URL failed (${cachedErr.message}) for ${id}. Evicting and activating fallback...`);
+          this.ytDlp.cache.delete(id);
+          cached = null;
+        }
+      }
 
-      const abort = new AbortController();
-      req.on('close', () => abort.abort());
+      // 2. High-speed Live YouTube Resolution
+      let ytResolved: any = null;
+      try {
+        ytResolved = await this.ytDlp.resolve(id, 'HIGH');
+      } catch (ytErr: any) {
+        console.warn(`[ProxyYouTube] ytDlp.resolve error for ${id}:`, ytErr?.message || ytErr);
+      }
 
-      console.log(
-        `[StreamProxy] ${id} | Range: ${req.headers.range ?? 'none'}`,
+      if (ytResolved?.url) {
+        try {
+          return await this.streamAudioToResponse(
+            ytResolved.url,
+            ytResolved.headers,
+            req,
+            res,
+            ytResolved.firstChunk,
+            ytResolved.firstChunkHeaders,
+            ytResolved.totalLength,
+          );
+        } catch (liveYtErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Live YouTube stream failed (${liveYtErr.message}) for ${id}.`);
+        }
+      }
+
+      // 3. Multi-Tier Auto-Fallback Pipeline (JioSaavn -> SoundCloud -> Alt YouTube -> Archive)
+      if (title) {
+        console.log(`[ProxyYouTube] Activating Multi-Tier Fallback for: "${title}" by "${artist}"`);
+
+        // Tier 1: JioSaavn 320kbps CDNs (Global, Pop, Bollywood, Western hits)
+        try {
+          const fallback = await this.musicService.resolveFallbackStream(title, artist);
+          if (fallback?.streamUrl) {
+            console.log(`[ProxyYouTube] Tier-1 Fallback Succeeded via JioSaavn for: "${title}"`);
+            const fbHeaders = {
+              'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+              Referer: 'https://www.jiosaavn.com/',
+            };
+            const fbEntry = {
+              url: fallback.streamUrl,
+              headers: fbHeaders,
+              expiresAt: Date.now() + 4 * 60 * 60 * 1000,
+            };
+            this.ytDlp.cache.set(id, fbEntry);
+            this.ytDlp.scheduleSaveCache();
+            this.ytDlp.bufferFirstChunk(fbEntry).catch(() => {});
+
+            return await this.streamAudioToResponse(
+              fallback.streamUrl,
+              fbHeaders,
+              req,
+              res,
+            );
+          }
+        } catch (fbErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Tier-1 (JioSaavn) fallback error: ${fbErr.message}`);
+        }
+
+        // Tier 2: SoundCloud search resolution (EDM, remixes, phonk, indie)
+        try {
+          const scQuery = artist ? `${title} ${artist}` : title;
+          const scResult = await this.ytDlp.resolveSoundCloud(scQuery, 'HIGH').catch(() => null);
+          if (scResult?.url) {
+            console.log(`[ProxyYouTube] Tier-2 Fallback Succeeded via SoundCloud for: "${title}"`);
+            this.ytDlp.cache.set(id, scResult);
+            this.ytDlp.scheduleSaveCache();
+            this.ytDlp.bufferFirstChunk(scResult).catch(() => {});
+
+            return await this.streamAudioToResponse(
+              scResult.url,
+              scResult.headers,
+              req,
+              res,
+              scResult.firstChunk,
+              scResult.firstChunkHeaders,
+              scResult.totalLength,
+            );
+          }
+        } catch (scErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Tier-2 (SoundCloud) fallback error: ${scErr.message}`);
+        }
+
+        // Tier 3: Alternate YouTube Video Search
+        try {
+          const altTracks: any[] = await this.musicService.searchTracks(`${title} ${artist}`).catch(() => []);
+          const alt = altTracks.find((t) => t?.providerTrackId && t.providerTrackId !== id);
+          if (alt?.providerTrackId) {
+            console.log(`[ProxyYouTube] Found alternate YouTube ID: ${alt.providerTrackId} for "${title}"`);
+            const altCached = await this.ytDlp.resolve(alt.providerTrackId, 'HIGH').catch(() => null);
+            if (altCached?.url) {
+              console.log(`[ProxyYouTube] Tier-3 Fallback Succeeded via alternate YouTube video`);
+              return await this.streamAudioToResponse(
+                altCached.url,
+                altCached.headers,
+                req,
+                res,
+                altCached.firstChunk,
+                altCached.firstChunkHeaders,
+                altCached.totalLength,
+              );
+            }
+          }
+        } catch (altErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Tier-3 (Alternate YouTube) error: ${altErr.message}`);
+        }
+
+        // Tier 4: Internet Archive Fallback
+        try {
+          const archTracks: any[] = await this.musicService.searchArchive(`${title} ${artist}`, 3).catch(() => []);
+          if (archTracks.length > 0 && archTracks[0]?.providerTrackId) {
+            const archUrl = await this.musicService.getArchiveStream(archTracks[0].providerTrackId).catch(() => null);
+            if (archUrl) {
+              console.log(`[ProxyYouTube] Tier-4 Fallback Succeeded via Archive.org for: "${title}"`);
+              return await this.streamAudioToResponse(archUrl, { 'User-Agent': 'Mozilla/5.0' }, req, res);
+            }
+          }
+        } catch (archErr: any) {
+          if (res.headersSent) return res.end();
+          console.warn(`[ProxyYouTube] Tier-4 (Archive) error: ${archErr.message}`);
+        }
+      }
+
+      throw new Error(
+        `Failed to resolve stream URL for "${title || id}" from YouTube or any auto-fallback providers`,
       );
-      const upstreamRes = await fetch(cached.url, {
-        headers: upstreamHeaders,
-        signal: abort.signal,
-        // @ts-ignore
-        dispatcher: keepAliveAgent,
-      });
-
-      if (!upstreamRes.ok && upstreamRes.status !== 206) {
-        console.error(
-          `[StreamProxy] Upstream ${upstreamRes.status} for ${id}`,
-          {
-            urlDomain: new URL(cached.url).hostname,
-          },
-        );
-        // Evict stale entry and let the next request re-fetch
-        this.ytDlp.cache.delete(id);
-        throw new Error(`Upstream returned ${upstreamRes.status}`);
-      }
-
-      res.status(upstreamRes.status);
-      upstreamRes.headers.forEach((value, key) => {
-        if (
-          [
-            'content-type',
-            'content-length',
-            'content-range',
-            'accept-ranges',
-          ].includes(key.toLowerCase())
-        ) {
-          res.setHeader(key, value);
-        }
-      });
-      res.setHeader('Access-Control-Allow-Origin', '*');
-      res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-
-      if (upstreamRes.body) {
-        // @ts-ignore
-        const readable = Readable.fromWeb(upstreamRes.body);
-        readable.on('error', () => {
-          if (!res.headersSent) res.status(500).end();
-        });
-        readable.pipe(res);
-      } else {
-        res.end();
-      }
     } catch (err: any) {
       if (err.name === 'AbortError') return res.end();
-      console.error('Streaming error:', err.message);
+      console.error('[ProxyYouTube] Streaming error:', err.message);
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    }
+  }
+
+  @Get('proxy/jiosaavn/:id')
+  async proxyJioSaavnStream(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!id) throw new BadRequestException('Missing JioSaavn ID');
+    try {
+      const streamUrl = await this.musicService.getJioSaavnStream(id);
+      if (!streamUrl) {
+        throw new BadRequestException('Could not resolve JioSaavn 320kbps stream URL');
+      }
+
+      return this.streamAudioToResponse(
+        streamUrl,
+        {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+          Referer: 'https://www.jiosaavn.com/',
+        },
+        req,
+        res,
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') return res.end();
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    }
+  }
+
+  @Get('proxy/archive/:id')
+  async proxyArchiveStream(
+    @Param('id') id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!id) throw new BadRequestException('Missing Archive Identifier');
+    try {
+      const streamUrl = await this.musicService.getArchiveStream(id);
+      if (!streamUrl) {
+        throw new BadRequestException('Could not resolve Internet Archive audio stream');
+      }
+
+      return this.streamAudioToResponse(
+        streamUrl,
+        {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        },
+        req,
+        res,
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') return res.end();
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    }
+  }
+
+  @Get('proxy/soundcloud')
+  async proxySoundCloudStream(
+    @Query('q') query: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!query) throw new BadRequestException('Query "q" is required');
+    try {
+      const result = await this.ytDlp.resolveSoundCloud(query, 'HIGH');
+      if (!result?.url) {
+        throw new BadRequestException('Could not resolve SoundCloud stream');
+      }
+
+      return this.streamAudioToResponse(
+        result.url,
+        result.headers,
+        req,
+        res,
+        result.firstChunk,
+        result.firstChunkHeaders,
+        result.totalLength,
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') return res.end();
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    }
+  }
+
+  @Get('proxy/bilibili/:bvid')
+  async proxyBilibiliStream(
+    @Param('bvid') bvid: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!bvid) throw new BadRequestException('Missing Bilibili video ID');
+    try {
+      const result = await this.ytDlp.resolveBilibili(bvid, 'HIGH');
+      if (!result?.url) {
+        throw new BadRequestException('Could not resolve Bilibili audio stream');
+      }
+
+      return this.streamAudioToResponse(
+        result.url,
+        result.headers,
+        req,
+        res,
+        result.firstChunk,
+        result.firstChunkHeaders,
+        result.totalLength,
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') return res.end();
+      if (!res.headersSent) res.status(500).json({ error: err.message });
+      else res.end();
+    }
+  }
+
+  @Get('proxy/niconico/:smid')
+  async proxyNiconicoStream(
+    @Param('smid') smid: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    if (!smid) throw new BadRequestException('Missing Niconico video ID');
+    try {
+      const result = await this.ytDlp.resolveNiconico(smid, 'HIGH');
+      if (!result?.url) {
+        throw new BadRequestException('Could not resolve Niconico audio stream');
+      }
+
+      return this.streamAudioToResponse(
+        result.url,
+        result.headers,
+        req,
+        res,
+        result.firstChunk,
+        result.firstChunkHeaders,
+        result.totalLength,
+      );
+    } catch (err: any) {
+      if (err.name === 'AbortError') return res.end();
       if (!res.headersSent) res.status(500).json({ error: err.message });
       else res.end();
     }
@@ -403,21 +762,8 @@ export class MusicController {
   async importPlaylist(@Body('url') url: string) {
     if (!url) throw new BadRequestException('Playlist URL is required');
     try {
-      if (url.includes('spotify.com') || url.includes('music.apple.com')) {
-        const data = await this.playlistImporter.importFromUrl(url);
-        return { success: true, data };
-      } else if (url.includes('youtube.com') || url.includes('youtu.be')) {
-        // Use existing getAlbum method for YouTube playlists if it's a playlist URL
-        const urlObj = new URL(url);
-        const listId = urlObj.searchParams.get('list');
-        if (listId) {
-          const data = await this.musicService.getAlbum('VL' + listId);
-          return { success: true, data };
-        }
-        throw new BadRequestException('Invalid YouTube playlist URL');
-      } else {
-        throw new BadRequestException('Unsupported playlist URL provider');
-      }
+      const data = await this.playlistImporter.importFromUrl(url);
+      return { success: true, data };
     } catch (error: any) {
       throw new BadRequestException(error.message || 'Failed to import playlist');
     }

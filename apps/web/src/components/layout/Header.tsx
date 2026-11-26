@@ -11,6 +11,11 @@ export function Header() {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
+  const [avatarError, setAvatarError] = useState(false);
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.avatarUrl]);
+
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
       if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
@@ -47,9 +52,21 @@ export function Header() {
           onClick={() => setIsOpen(!isOpen)}
           className="liquid-glass-pill flex items-center gap-2.5 px-3 py-1.5 hover:scale-105 active:scale-95 text-xs text-white"
         >
-          <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center font-bold text-black text-xs shadow-md">
-            {initial}
-          </div>
+          {user?.avatarUrl && !avatarError ? (
+            <img
+              src={user.avatarUrl}
+              alt={displayHandle}
+              referrerPolicy="no-referrer"
+              crossOrigin="anonymous"
+              loading="eager"
+              onError={() => setAvatarError(true)}
+              className="w-7 h-7 rounded-full object-cover border border-white/20 shadow-sm shrink-0"
+            />
+          ) : (
+            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center font-bold text-black text-xs shadow-md shrink-0">
+              {initial}
+            </div>
+          )}
           <span className="hidden sm:inline font-medium max-w-[120px] truncate">
             {displayHandle}
           </span>

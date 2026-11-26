@@ -136,7 +136,7 @@ export function SleepTimerModal() {
                         2 * Math.PI * 76 * (1 - (totalSeconds > 0 ? remainingSeconds / totalSeconds : 0))
                       }
                       strokeLinecap="round"
-                      className="text-primary transition-all duration-1000 ease-linear shadow-[0_0_20px_rgba(245,158,11,0.5)]"
+                      className="text-white transition-all duration-1000 ease-linear"
                       fill="transparent"
                     />
                   </svg>

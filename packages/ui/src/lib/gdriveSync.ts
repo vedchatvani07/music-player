@@ -17,8 +17,14 @@ const GDRIVE_CLIENT_ID_KEY = 'melo_gdrive_client_id';
 const GDRIVE_CLIENT_SECRET_KEY = 'melo_gdrive_client_secret';
 const GDRIVE_LAST_SYNC_KEY = 'melo_gdrive_last_synced';
 
-const DEFAULT_CLIENT_ID = '';
-const DEFAULT_CLIENT_SECRET = '';
+const DEFAULT_CLIENT_ID =
+  (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_ID : null) ||
+  (import.meta as any)?.env?.VITE_GOOGLE_CLIENT_ID ||
+  '';
+const DEFAULT_CLIENT_SECRET =
+  (typeof process !== 'undefined' ? process.env?.GOOGLE_CLIENT_SECRET : null) ||
+  (import.meta as any)?.env?.VITE_GOOGLE_CLIENT_SECRET ||
+  '';
 
 export interface GDriveSyncStatus {
   isSignedIn: boolean;

@@ -2,16 +2,24 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { useRouter } from '../../shims/navigation';
-import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings } from 'lucide-react';
+import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings, Radio } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useUIStore } from '../../store/useUIStore';
+import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 
 export function Header() {
   const { user, logout } = useAuthStore();
-  const { openSettingsModal } = useUIStore();
+  const { openSettingsModal, openSpotlight } = useUIStore();
+  const { openModal: openListenTogetherModal, isInRoom, roomCode, members } = useListenTogetherStore();
+
   const router = useRouter();
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+
+  const [avatarError, setAvatarError] = useState(false);
+  useEffect(() => {
+    setAvatarError(false);
+  }, [user?.avatarUrl]);
 
   useEffect(() => {
     function handleClickOutside(e: MouseEvent) {
@@ -28,11 +36,9 @@ export function Header() {
     router.push('/login');
   };
 
-  const rawName = user?.username || user?.name || 'Account';
-  const displayHandle = user?.username 
-    ? (user.username.startsWith('@') ? user.username : `@${user.username}`)
-    : (user?.name || 'Account');
-  const initial = rawName.replace(/^@/, '').charAt(0).toUpperCase() || 'U';
+  const rawName = (user?.username || user?.name || 'Account').replace(/^@/, '');
+  const displayHandle = rawName;
+  const initial = rawName.charAt(0).toUpperCase() || 'U';
 
   return (
     <header
@@ -57,9 +63,40 @@ export function Header() {
         >
           <ChevronRight className="w-4 h-4" />
         </button>
+
+        <button
+          onClick={openSpotlight}
+          className="ml-2 flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-400 hover:text-white transition-all active:scale-95 cursor-pointer"
+          title="Open Spotlight Search & Commands (Ctrl + K)"
+        >
+          <span>Quick Search...</span>
+          <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white/5 border border-white/10 rounded text-zinc-400">
+            Ctrl K
+          </kbd>
+        </button>
       </div>
 
       <div className="flex items-center gap-2.5 ml-4">
+        {/* Listen Together Quick Pill */}
+        <button
+          onClick={openListenTogetherModal}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold border transition-all active:scale-95 cursor-pointer ${
+            isInRoom
+              ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 shadow-sm'
+              : 'bg-white/5 hover:bg-white/10 text-zinc-300 border-white/10 hover:text-white'
+          }`}
+          title={
+            isInRoom
+              ? `Listen Together Room: ${roomCode} (${members.length || 1} listening)`
+              : 'Listen Together (Synced Jam Session)'
+          }
+        >
+          <Radio className={`w-3.5 h-3.5 ${isInRoom ? 'animate-pulse text-amber-400' : 'text-zinc-400'}`} />
+          <span className="hidden md:inline">
+            {isInRoom ? `Jam · ${roomCode}` : 'Listen Together'}
+          </span>
+        </button>
+
         {/* Quick Settings Icon Button */}
         <button
           onClick={openSettingsModal}
@@ -69,14 +106,27 @@ export function Header() {
           <Settings className="w-4 h-4" />
         </button>
 
+
         <div className="relative" ref={menuRef}>
           <button
             onClick={() => setIsOpen(!isOpen)}
             className="liquid-glass-pill flex items-center gap-2.5 px-3 py-1.5 hover:scale-105 active:scale-95 text-xs text-white"
           >
-            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent flex items-center justify-center font-bold text-black text-xs shadow-md">
-              {initial}
-            </div>
+            {user?.avatarUrl && !avatarError ? (
+              <img
+                src={user.avatarUrl}
+                alt={displayHandle}
+                referrerPolicy="no-referrer"
+                crossOrigin="anonymous"
+                loading="eager"
+                onError={() => setAvatarError(true)}
+                className="w-7 h-7 rounded-full object-cover border border-white/20 shadow-sm shrink-0"
+              />
+            ) : (
+              <div className="w-7 h-7 rounded-full bg-zinc-800 border border-white/20 flex items-center justify-center font-bold text-white text-xs shadow-sm shrink-0">
+                {initial}
+              </div>
+            )}
             <span className="hidden sm:inline font-medium max-w-[120px] truncate">
               {displayHandle}
             </span>
@@ -115,13 +165,31 @@ export function Header() {
                   <span>App Settings</span>
                 </button>
 
-                <button
-                  onClick={handleLogout}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors text-left active:scale-95 cursor-pointer"
-                >
-                  <LogOut className="w-4 h-4" />
-                  <span>Log Out</span>
-                </button>
+                {user && user.id !== 'guest' ? (
+                  <button
+                    onClick={handleLogout}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors text-left active:scale-95 cursor-pointer"
+                  >
+                    <LogOut className="w-4 h-4" />
+                    <span>Log Out</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => {
+                      setIsOpen(false);
+                      router.push('/login');
+                    }}
+                    className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-white hover:bg-white/10 transition-colors text-left active:scale-95 cursor-pointer"
+                  >
+                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
+                      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
+                      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
+                      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
+                      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
+                    </svg>
+                    <span>Sign In with Google</span>
+                  </button>
+                )}
               </div>
             </div>
           )}

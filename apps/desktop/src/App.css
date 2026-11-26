@@ -32,3 +32,71 @@
   animation: spin-disc 2.8s linear infinite !important;
   transform-origin: center center;
 }
+
+/* Native App Desktop Styling */
+html, body {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-user-drag: none;
+  overflow: hidden; /* App layout handles scrolling */
+}
+
+/* Allow text selection in specific inputs if needed */
+input, textarea, .selectable {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+img, svg {
+  -webkit-user-drag: none;
+}
+
+/* Sleek WebKit Scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.1);
+  border-radius: 4px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.2);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* ── Minimalist Matte & Zero-Glow Mode ── */
+.theme-minimal *,
+.theme-matte * {
+  --tw-drop-shadow: none !important;
+  --tw-shadow-colored: 0 0 #0000 !important;
+  text-shadow: none !important;
+}
+
+.theme-minimal [class*="drop-shadow-"],
+.theme-matte [class*="drop-shadow-"],
+.theme-minimal [class*="shadow-[0_0_"],
+.theme-matte [class*="shadow-[0_0_"],
+.theme-minimal [class*="shadow-amber"],
+.theme-matte [class*="shadow-amber"],
+.theme-minimal [class*="shadow-primary"],
+.theme-matte [class*="shadow-primary"] {
+  box-shadow: none !important;
+  filter: none !important;
+}
+
+.theme-minimal [class*="blur-[120px]"],
+.theme-matte [class*="blur-[120px]"],
+.theme-minimal [class*="blur-[140px]"],
+.theme-matte [class*="blur-[140px]"] {
+  display: none !important;
+}

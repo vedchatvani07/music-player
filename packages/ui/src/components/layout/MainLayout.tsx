@@ -1,57 +1,106 @@
 'use client';
 
-import { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sidebar } from './Sidebar';
 import { Header } from './Header';
 import { PlayerBar } from './PlayerBar';
 import { PlaylistModal } from '../ui/PlaylistModal';
 import { QueueDrawer } from '../ui/QueueDrawer';
 import { SettingsModal } from '../ui/SettingsModal';
+import { SpotlightModal } from '../ui/SpotlightModal';
 import { useUIStore } from '../../store/useUIStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useAutoplayObserver } from '../../hooks/useAutoplay';
 import { useMediaSession } from '../../hooks/useMediaSession';
 import api from '../../lib/api';
 
-import { THEME_PALETTES } from '../../lib/themePalettes';
+import { THEME_PALETTES, colorToRgba } from '../../lib/themePalettes';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { sqliteGetSetting } from '../../lib/sqliteBridge';
+import { ListenTogetherModal } from '../sync/ListenTogetherModal';
+import { FloatingReactionOverlay } from '../sync/FloatingReactionOverlay';
+import { useListenTogetherSync } from '../../hooks/useListenTogetherSync';
+import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
 
 export function MainLayout({ children }: { children?: React.ReactNode }) {
-  const { isPlaylistModalOpen, closePlaylistModal, playlistModalTrack, backgroundStyle, themePalette } = useUIStore();
+  const { isPlaylistModalOpen, closePlaylistModal, playlistModalTrack, backgroundStyle, themePalette, areAnimationsEnabled } = useUIStore();
   const { currentTrack, setCurrentTrack, setIsPlaying } = usePlayerStore();
   const currentPath = useNavigationStore((s) => s.currentPath);
   const isLoginPage = currentPath.startsWith('/login');
 
+  // Activate real-time synced playback for Listen Together / Jam sessions
+  useListenTogetherSync();
+
   const coverUrl = currentTrack?.albumArt || (currentTrack as any)?.thumbnail || '';
   const coverColors = useCoverColors(coverUrl);
 
-  // Synchronize dynamic theme accent color to root CSS variables
+  // Synchronize dynamic theme accent color & matte/ambient mode to root CSS variables
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    let accent = '#f59e0b';
+    const currentPalette = THEME_PALETTES[themePalette] || THEME_PALETTES.chameleon;
+    let accent = currentPalette.accent;
+    let glow = currentPalette.glow;
+    let glowSubtle = colorToRgba(accent, 0.25);
+
     if (themePalette === 'chameleon') {
-      accent = coverColors ? coverColors[0] : '#f59e0b';
+      // Album Chameleon theme: dynamically adapt strictly according to the color of the album art!
+      if (coverColors && coverColors[0]) {
+        accent = coverColors[0];
+        glow = colorToRgba(coverColors[0], 0.5);
+        glowSubtle = coverColors[1] ? colorToRgba(coverColors[1], 0.3) : colorToRgba(coverColors[0], 0.2);
+      } else {
+        accent = '#38bdf8';
+        glow = 'rgba(56, 189, 248, 0.5)';
+        glowSubtle = 'rgba(56, 189, 248, 0.2)';
+      }
     } else if (THEME_PALETTES[themePalette]) {
-      accent = THEME_PALETTES[themePalette].accent;
+      // All other themes: strictly according to the color in that specific theme!
+      const p = THEME_PALETTES[themePalette];
+      accent = p.accent;
+      glow = p.glow;
+      glowSubtle = colorToRgba(p.accent, 0.25);
     }
-    document.documentElement.style.setProperty('--color-primary', accent);
+
+    const isMatte = backgroundStyle === 'matte' || themePalette === 'minimal';
+
+    if (isMatte) {
+      // Minimalist Matte: pure flat aesthetics, zero artificial glow
+      document.documentElement.style.setProperty('--color-primary', '#f4f4f5');
+      document.documentElement.style.setProperty('--primary-glow', 'transparent');
+      document.documentElement.style.setProperty('--primary-glow-subtle', 'transparent');
+    } else {
+      // Ambient Glow: keep rich radiant ambient lighting according to active theme or song artwork
+      document.documentElement.style.setProperty('--color-primary', accent);
+      document.documentElement.style.setProperty('--primary-glow', glow);
+      document.documentElement.style.setProperty('--primary-glow-subtle', glowSubtle);
+    }
+
     document.documentElement.dataset.theme = themePalette;
-  }, [themePalette, coverColors]);
+    document.documentElement.dataset.bg = backgroundStyle;
+    document.documentElement.dataset.motion = areAnimationsEnabled ? 'on' : 'off';
+
+    document.documentElement.classList.toggle('theme-matte', isMatte);
+    document.documentElement.classList.toggle('theme-minimal', isMatte);
+  }, [themePalette, coverColors, backgroundStyle, areAnimationsEnabled]);
 
   // Restore saved visual settings from SQLite database on startup
   useEffect(() => {
     async function loadSavedVisualPreferences() {
       try {
         const savedPalette = await sqliteGetSetting('melo_theme_palette');
-        if (savedPalette && ['amber', 'cyberpunk', 'tokyo', 'nordic', 'emerald', 'oled', 'chameleon'].includes(savedPalette)) {
+        if (savedPalette && ['amber', 'cyberpunk', 'tokyo', 'nordic', 'emerald', 'oled', 'chameleon', 'minimal'].includes(savedPalette)) {
           useUIStore.getState().setThemePalette(savedPalette as any);
         }
         const savedBg = await sqliteGetSetting('melo_bg_style');
         if (savedBg && ['liquid', 'ambient', 'matte'].includes(savedBg)) {
           useUIStore.getState().setBackgroundStyle(savedBg as any);
+        }
+        const savedMotion = await sqliteGetSetting('melo_animations_enabled');
+        if (savedMotion !== null) {
+          useUIStore.getState().setAreAnimationsEnabled(savedMotion !== 'false');
         }
       } catch {}
     }
@@ -75,11 +124,42 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
     }
   }, []);
 
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      const jamCode = params.get('jam');
+      if (jamCode) {
+        useListenTogetherStore.getState().openModal();
+        listenTogetherRelay.joinRoom(jamCode, useListenTogetherStore.getState().userName);
+      }
+    }
+  }, []);
+
+  const [flyingDisc, setFlyingDisc] = useState<{ id: number; x: number; y: number; art: string } | null>(null);
+
+  useEffect(() => {
+    const onFly = (ev: any) => {
+      if (!ev.detail) return;
+      setFlyingDisc({ id: Date.now(), x: ev.detail.x, y: ev.detail.y, art: ev.detail.art });
+      setTimeout(() => setFlyingDisc(null), 550);
+    };
+    window.addEventListener('melo_fly_to_queue', onFly);
+    return () => window.removeEventListener('melo_fly_to_queue', onFly);
+  }, []);
+
   if (isLoginPage) {
     return (
       <div className="h-screen w-full flex flex-col bg-background text-foreground overflow-hidden relative select-none">
-        <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[900px] h-[600px] bg-primary/15 rounded-full blur-[140px] pointer-events-none" />
-        <div className="flex-1 overflow-y-auto z-10 flex items-center justify-center">
+        {backgroundStyle === 'ambient' && (
+          <div
+            className="absolute top-0 left-1/2 -translate-x-1/2 w-[900px] h-[600px] rounded-full pointer-events-none"
+            style={{
+              background: 'radial-gradient(ellipse at center, var(--primary-glow-subtle, rgba(245, 158, 11, 0.14)) 0%, transparent 70%)',
+              contain: 'strict',
+            }}
+          />
+        )}
+        <div className="flex-1 overflow-y-auto z-10 flex items-center justify-center transform-gpu will-change-scroll">
           {children}
         </div>
       </div>
@@ -91,13 +171,37 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       <Sidebar />
       <div className="flex-1 flex flex-col overflow-hidden relative min-w-0 z-10">
         {backgroundStyle === 'ambient' && (
-          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[500px] bg-primary/10 rounded-full blur-[120px] pointer-events-none" />
+          <div
+            className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[500px] rounded-full pointer-events-none"
+            style={{
+              background: 'radial-gradient(ellipse at center, var(--primary-glow-subtle, rgba(245, 158, 11, 0.12)) 0%, transparent 70%)',
+              contain: 'strict',
+            }}
+          />
         )}
         
         <Header />
-        <div className="flex-1 overflow-y-auto z-10 min-w-0">
+        <div className="flex-1 overflow-y-auto z-10 min-w-0 transform-gpu will-change-scroll">
           {children}
         </div>
+        {flyingDisc && (
+          <div
+            key={flyingDisc.id}
+            className="fixed z-[9999] w-9 h-9 rounded-full overflow-hidden border-2 border-primary shadow-xl pointer-events-none"
+            style={{
+              left: 0,
+              top: 0,
+              transform: `translate3d(${flyingDisc.x - 18}px, ${flyingDisc.y - 18}px, 0) scale(1)`,
+              animation: 'melo-fly-queue 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards',
+            }}
+          >
+            {flyingDisc.art ? (
+              <img src={flyingDisc.art} alt="" className="w-full h-full object-cover" />
+            ) : (
+              <div className="w-full h-full bg-primary" />
+            )}
+          </div>
+        )}
         <PlayerBar />
       </div>
 
@@ -108,6 +212,10 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       />
       <QueueDrawer />
       <SettingsModal />
+      <SpotlightModal />
+      <ListenTogetherModal />
+      <FloatingReactionOverlay />
     </div>
   );
 }
+

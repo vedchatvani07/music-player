@@ -13,13 +13,52 @@ const autoCacheIndexStore = localforage.createInstance({
 });
 
 /**
+ * One-time purge of corrupted or truncated IndexedDB cached audio blobs (v3)
+ */
+export async function purgeCorruptedAudioCache(): Promise<void> {
+  if (typeof window === 'undefined') return;
+  try {
+    if (localStorage.getItem('melo_audio_cache_purged_v3') !== 'true') {
+      console.log('[AudioCache] Running one-time purge of auto_audio_cache (v3)...');
+      await autoCacheStore.clear();
+      await autoCacheIndexStore.clear();
+      localStorage.setItem('melo_audio_cache_purged_v3', 'true');
+      console.log('[AudioCache] auto_audio_cache successfully purged.');
+    }
+  } catch (e) {
+    console.warn('[AudioCache] Error purging cache:', e);
+  }
+}
+
+// Auto-run once on module load
+if (typeof window !== 'undefined') {
+  purgeCorruptedAudioCache().catch(() => {});
+}
+
+/**
+ * Evict a corrupted or unplayable cached track from IndexedDB
+ */
+export async function evictCachedAudio(trackId: string): Promise<void> {
+  if (typeof window === 'undefined' || !trackId) return;
+  try {
+    await autoCacheStore.removeItem(trackId);
+    await autoCacheIndexStore.removeItem(trackId);
+    console.log(`[AudioCache] Evicted cached blob for trackId=${trackId}`);
+  } catch (e) {
+    console.warn('[AudioCache] Error evicting cache:', e);
+  }
+}
+
+/**
  * Retrieve cached audio blob as an object URL if available (0ms instant playback)
  */
 export async function getCachedAudioBlobUrl(trackId: string): Promise<string | null> {
   if (typeof window === 'undefined' || !trackId) return null;
   try {
-    const blob = await autoCacheStore.getItem<Blob>(trackId);
-    if (blob && blob.size > 50000) {
+    const blobPromise = autoCacheStore.getItem<Blob>(trackId);
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 400));
+    const blob = await Promise.race([blobPromise, timeoutPromise]);
+    if (blob && blob.size > 600000) {
       // Touch timestamp for LRU
       await autoCacheIndexStore.setItem(trackId, Date.now()).catch(() => {});
       return URL.createObjectURL(blob);
@@ -33,7 +72,8 @@ export async function getCachedAudioBlobUrl(trackId: string): Promise<string | n
 const cachingInProgress = new Set<string>();
 
 /**
- * Opportunistically saves a track audio stream into the browser's local cache in the background
+ * Opportunistically saves a track audio stream into the browser's local cache in the background.
+ * Strictly requires 200 OK and complete Content-Length to avoid caching partial ranges.
  */
 export async function autoCacheTrackAudio(trackId: string, streamUrl: string): Promise<void> {
   if (typeof window === 'undefined' || !trackId || !streamUrl) return;
@@ -43,7 +83,7 @@ export async function autoCacheTrackAudio(trackId: string, streamUrl: string): P
 
   try {
     const exists = await autoCacheStore.getItem<Blob>(trackId);
-    if (exists && exists.size > 50000) return;
+    if (exists && exists.size > 600000) return;
 
     cachingInProgress.add(trackId);
 
@@ -53,9 +93,26 @@ export async function autoCacheTrackAudio(trackId: string, streamUrl: string): P
       headers: token ? { Authorization: `Bearer ${token}` } : {},
     });
 
-    if (!res.ok) return;
+    // NEVER cache a 206 Partial Content or non-200 response:
+    if (!res.ok || res.status !== 200) {
+      console.warn(`[AudioCache] Skipping cache for track ${trackId}: status=${res.status} (expected 200)`);
+      return;
+    }
+
+    const clHeader = res.headers.get('content-length');
+    const expectedLength = clHeader ? parseInt(clHeader, 10) : null;
+
     const blob = await res.blob();
-    if (blob.size < 50000) return; // Skip small invalid error responses
+    // A complete song stream must be at least 600 KB
+    if (blob.size < 600000) {
+      console.warn(`[AudioCache] Skipping cache for track ${trackId}: size=${blob.size} bytes (< 600 KB)`);
+      return;
+    }
+
+    if (expectedLength && Math.abs(blob.size - expectedLength) > 1024) {
+      console.warn(`[AudioCache] Skipping cache for track ${trackId}: size mismatch (blob=${blob.size}, header=${expectedLength})`);
+      return;
+    }
 
     await autoCacheStore.setItem(trackId, blob);
     await autoCacheIndexStore.setItem(trackId, Date.now());

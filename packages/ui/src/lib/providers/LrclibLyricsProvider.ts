@@ -164,6 +164,46 @@ export class LrclibLyricsProvider {
       // LRCLIB fuzzy search failed
     }
 
+    // 3. Secondary Fallback: Query NestJS Backend Multi-Provider Engine
+    try {
+      const backendUrl = `http://localhost:3001/music/lyrics?track=${encodeURIComponent(cleanTitle)}&artist=${encodeURIComponent(cleanArtist)}&duration=${Math.floor(duration || 0)}`;
+      const res = await fetch(backendUrl, { signal: AbortSignal.timeout(3000) });
+      if (res.ok) {
+        const json = await res.json();
+        const data = json.data;
+        if (data?.syncedLyrics) {
+          const parsedLines = this.parseLrc(data.syncedLyrics);
+          const payload: LyricsPayload = {
+            trackId: title,
+            isLineSynced: true,
+            isWordSynced: false,
+            lyrics: parsedLines,
+          };
+          this.cache.set(cacheKey, payload);
+          return payload;
+        } else if (data?.plainLyrics) {
+          const plainLines: LyricLine[] = data.plainLyrics
+            .split('\n')
+            .filter((l: string) => l.trim().length > 0)
+            .map((line: string, i: number) => ({
+              text: line.trim(),
+              start: i * 4,
+              end: (i + 1) * 4,
+            }));
+          const payload: LyricsPayload = {
+            trackId: title,
+            isLineSynced: false,
+            isWordSynced: false,
+            lyrics: plainLines,
+          };
+          this.cache.set(cacheKey, payload);
+          return payload;
+        }
+      }
+    } catch {
+      // Backend fallback failed
+    }
+
     return null;
   }
 }

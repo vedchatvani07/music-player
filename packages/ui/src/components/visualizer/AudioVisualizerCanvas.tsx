@@ -3,6 +3,7 @@
 import React, { useEffect, useRef } from 'react';
 import { getAudioAnalyser } from '../../hooks/useAudioPlayer';
 import { usePlayerStore } from '../../store/usePlayerStore';
+import { colorToRgba } from '../../lib/themePalettes';
 
 /** Helper to add alpha to rgb(r, g, b) strings */
 export function addAlpha(rgbStr: string, alpha: number) {
@@ -311,6 +312,12 @@ function renderRadialPulse(
   const baseRadius = minDim * ratio * (1 + bass * 0.12);
   const spokeCount = 72;
 
+  // Resolve dynamic theme colors (album art for chameleon, theme colors for other themes)
+  const themeAccent = typeof document !== 'undefined' ? getComputedStyle(document.documentElement).getPropertyValue('--color-primary').trim() || '#38bdf8' : '#38bdf8';
+  const themeGlow = typeof document !== 'undefined' ? getComputedStyle(document.documentElement).getPropertyValue('--primary-glow').trim() || 'rgba(56, 189, 248, 0.5)' : 'rgba(56, 189, 248, 0.5)';
+  const c1 = colors ? colors[0] : themeAccent;
+  const c2 = colors ? colors[1] : themeGlow;
+
   // Luminous cosmic shockwaves (reacts to bass and breathes rhythmically)
   const waveIntensity = bass > 0.3 ? bass : (Math.sin(phase * 2) * 0.5 + 0.5) * 0.35;
   const shock1 = baseRadius * (1.08 + Math.sin(phase * 3) * 0.14);
@@ -319,13 +326,13 @@ function renderRadialPulse(
   ctx.beginPath();
   ctx.arc(centerX, centerY, shock1, 0, Math.PI * 2);
   ctx.lineWidth = 2 * window.devicePixelRatio;
-  ctx.strokeStyle = colors ? addAlpha(colors[0], Math.max(0.08, 0.45 * waveIntensity)) : `rgba(245, 158, 11, ${Math.max(0.08, 0.45 * waveIntensity)})`;
+  ctx.strokeStyle = colorToRgba(c1, Math.max(0.08, 0.45 * waveIntensity));
   ctx.stroke();
 
   ctx.beginPath();
   ctx.arc(centerX, centerY, shock2, 0, Math.PI * 2);
   ctx.lineWidth = 1.5 * window.devicePixelRatio;
-  ctx.strokeStyle = colors ? addAlpha(colors[1], Math.max(0.04, 0.3 * waveIntensity)) : `rgba(234, 88, 12, ${Math.max(0.04, 0.3 * waveIntensity)})`;
+  ctx.strokeStyle = colorToRgba(c2, Math.max(0.04, 0.3 * waveIntensity));
   ctx.stroke();
 
   // Cosmic Nebula Ambient Glow behind vinyl
@@ -337,8 +344,8 @@ function renderRadialPulse(
     centerY,
     baseRadius * 1.5
   );
-  nebulaGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.4) : 'rgba(245, 158, 11, 0.35)');
-  nebulaGrad.addColorStop(0.5, colors ? addAlpha(colors[1], 0.2) : 'rgba(234, 88, 12, 0.2)');
+  nebulaGrad.addColorStop(0, colorToRgba(c1, 0.4));
+  nebulaGrad.addColorStop(0.5, colorToRgba(c2, 0.2));
   nebulaGrad.addColorStop(1, 'rgba(0, 0, 0, 0)');
 
   ctx.fillStyle = nebulaGrad;
@@ -361,8 +368,8 @@ function renderRadialPulse(
     const y2 = centerY + Math.sin(angle) * (baseRadius + spokeLen);
 
     const spikeGrad = ctx.createLinearGradient(x1, y1, x2, y2);
-    spikeGrad.addColorStop(0, colors ? addAlpha(colors[0], 0.95) : 'rgba(245, 158, 11, 0.95)');
-    spikeGrad.addColorStop(0.65, colors ? addAlpha(colors[1], 0.9) : 'rgba(234, 88, 12, 0.9)');
+    spikeGrad.addColorStop(0, colorToRgba(c1, 0.95));
+    spikeGrad.addColorStop(0.65, colorToRgba(c2, 0.9));
     spikeGrad.addColorStop(1, 'rgba(255, 255, 255, 0.98)');
 
     ctx.beginPath();

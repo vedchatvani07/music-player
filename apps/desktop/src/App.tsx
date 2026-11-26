@@ -1,6 +1,6 @@
 /* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
 import React, { useEffect } from "react";
-import { MainLayout, Providers, useNavigationStore, useAuthStore, api, sqliteGetSetting } from "@melo/ui";
+import { MainLayout, Providers, useNavigationStore, useAuthStore, useLocalMusicStore, api, sqliteGetSetting } from "@melo/ui";
 import { HomePage } from "./pages/HomePage";
 import { SearchPage } from "./pages/SearchPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -77,10 +77,10 @@ function AppRouter() {
     <AnimatePresence mode="wait">
       <motion.div
         key={cleanPath}
-        initial={{ opacity: 0, y: 8 }}
+        initial={cleanPath.startsWith('/now-playing') ? { opacity: 0 } : { opacity: 0, y: 8 }}
         animate={{ opacity: 1, y: 0 }}
-        exit={{ opacity: 0, y: -8 }}
-        transition={{ duration: 0.18, ease: "easeOut" }}
+        exit={cleanPath.startsWith('/now-playing') ? { opacity: 0 } : { opacity: 0, y: -8 }}
+        transition={{ duration: 0.16, ease: "easeOut" }}
         className="w-full h-full"
       >
         {renderPage()}
@@ -98,21 +98,33 @@ function App() {
     const hasVisited = typeof window !== 'undefined' ? localStorage.getItem('melo_has_visited') : null;
     const savedUsername = typeof window !== 'undefined' ? localStorage.getItem('melo_username') : null;
     
-    if (!token && !user) {
-      if (!hasVisited) {
-        // First-time app open: present the clean Login screen directly at launch!
-        navigate('/login');
-      } else {
-        // Returning user: restore guest or cached offline session
-        setAuth('offline-guest-token', {
-          id: 'guest',
-          name: savedUsername || 'Melo Listener',
-          username: savedUsername || undefined,
-          email: 'guest@melo.local',
-          hasCompletedOnboarding: Boolean(localStorage.getItem('melo_user_preferences')),
-        });
-      }
+    // If user explicitly navigated to /login, let them view the login / sync screen
+    const currentNavPath = useNavigationStore.getState().currentPath;
+    if (currentNavPath.startsWith('/login')) {
+      return;
     }
+
+    if (!token && !user) {
+      // First-time or returning users: launch directly into Local / Guest Mode!
+      // Zero barriers, zero Google OAuth restrictions, instant playback out of the box.
+      if (typeof window !== 'undefined' && !hasVisited) {
+        localStorage.setItem('melo_has_visited', 'true');
+      }
+      setAuth('offline-guest-token', {
+        id: 'guest',
+        name: savedUsername || 'Melo Listener',
+        username: savedUsername || undefined,
+        email: 'guest@melo.local',
+        hasCompletedOnboarding: Boolean(
+          typeof window !== 'undefined' && (
+            localStorage.getItem('melo_user_preferences') || 
+            localStorage.getItem('melo_has_completed_onboarding') === 'true'
+          )
+        ),
+      });
+    }
+
+    useLocalMusicStore.getState().loadInitialLocalMusic();
   }, [token, user, setAuth, navigate]);
 
   // Synchronize stored custom username whenever available or changed

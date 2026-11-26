@@ -1,0 +1,48 @@
+================================================================================
+MELØ MUSIC PLAYER - END USER LICENSE AGREEMENT & TERMS OF SERVICE
+================================================================================
+Last Updated: October 2026
+
+PLEASE READ THIS AGREEMENT CAREFULLY BEFORE INSTALLING OR USING MELØ.
+BY INSTALLING, COPYING, OR USING THIS SOFTWARE, YOU AGREE TO BE BOUND BY
+ALL TERMS, PRIVACY POLICIES, AND CONDITIONS STATED HEREIN.
+
+1. LICENSE GRANT & PERSONAL USE
+MELØ ("Software") is licensed, not sold, exclusively for personal, non-commercial
+audio playback, organization, and local streaming. You may install and use this
+Software on personal computing devices.
+
+2. PRIVACY & LOCAL DATA STORAGE
+- MELØ does not sell, monetize, or harvest personal user information.
+- All music libraries, offline audio fragments, and settings are stored locally on
+  your device via SQLite / local storage.
+- Optional Google Drive integration uses restricted AppData permissions strictly
+  to store your encrypted personal backup, without accessing any other personal files.
+
+3. ACCEPTABLE USE & STRICT PROHIBITION OF ABUSE
+Users agree to use MELØ strictly within normal, reasonable interactive usage boundaries.
+The following actions are STRICTLY PROHIBITED:
+- Any automated botting, rapid request flooding, or distributed denial of service (DDoS);
+- Circumvention of server rate limits, proxy abuse, or scraping of internal endpoints;
+- Reverse engineering or exploiting backend streaming servers;
+- Any malicious behavior intended to degrade service for other listeners.
+
+4. AUTOMATED SECURITY ENFORCEMENT & PERMANENT IP BANNING
+THE DEVELOPERS EMPLOY AUTOMATED ABUSE DETECTION AND RATE-LIMIT DEFENSES.
+ANY DETECTED ABUSE, EXCESSIVE TRAFFIC SPIKES, BOT ACTIVITY, OR REVERSE-ENGINEERING
+ATTEMPTS WILL RESULT IN IMMEDIATE, AUTOMATED, AND IRREVERSIBLE IP BANNING AND
+PERMANENT ACCESS REVOCATION ACROSS ALL STREAMING NODES WITHOUT PRIOR NOTICE.
+
+5. COMPLETE LIMITATION OF LIABILITY & LEGAL WAIVER
+TO THE MAXIMUM EXTENT PERMITTED BY LAW:
+- THIS SOFTWARE AND ITS ASSOCIATED CLOUD/STREAMING SERVICES ARE PROVIDED "AS IS"
+  WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED.
+- UNDER NO CIRCUMSTANCES SHALL THE DEVELOPERS, AUTHORS, OR AFFILIATES BE LIABLE
+  FOR ANY DAMAGES, CLAIMS, LOSS OF ACCESS, OR ACTIONS ARISING FROM THE ENFORCEMENT
+  OF IP BANS, NETWORK BLACKLISTS, OR SERVICE TERMINATION.
+- BY INSTALLING THIS SOFTWARE, YOU EXPLICITLY WAIVE ANY RIGHT TO PURSUE CLAIMS,
+  DEMANDS, DISPUTES, OR LITIGATION AGAINST THE DEVELOPERS RESULTING FROM BANNED IP
+  ADDRESSES OR REVOKED SERVICE ACCESS CAUSED BY PROHIBITED ACTIVITIES.
+
+IF YOU DO NOT AGREE TO THESE TERMS, CANCEL INSTALLATION AND DO NOT USE MELØ.
+================================================================================

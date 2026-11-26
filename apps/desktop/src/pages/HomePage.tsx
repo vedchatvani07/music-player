@@ -14,6 +14,7 @@ import {
   warmupStandbyTrack,
   sqliteGetHistory,
   sqliteGetSetting,
+  normalizeTrackTitle,
 } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -22,7 +23,7 @@ import { OnboardingModal, UserPreferences } from '../components/OnboardingModal'
 const CURATED_TRENDING: Track[] = [
   {
     id: 'trending-1',
-    providerTrackId: '4NRHQqQn3Xw',
+    providerTrackId: 'Rif-RTvmmss',
     provider: 'youtube',
     title: 'Starboy',
     artist: 'The Weeknd ft. Daft Punk',
@@ -118,7 +119,7 @@ const CURATED_HINDI_TRENDING: Track[] = [
 const CURATED_PUNJABI_TRENDING: Track[] = [
   {
     id: 'punjabi-1',
-    providerTrackId: 'dCmp56tSSmA',
+    providerTrackId: 'VNs_cCtdbPc',
     provider: 'youtube',
     title: 'Brown Munde',
     artist: 'AP Dhillon, Gurinder Gill, Shinda Kahlon',
@@ -145,7 +146,7 @@ const CURATED_PUNJABI_TRENDING: Track[] = [
   },
   {
     id: 'punjabi-4',
-    providerTrackId: 'Hqfp6w3E_p8',
+    providerTrackId: 'cWMxCE2HTag',
     provider: 'youtube',
     title: 'Softly',
     artist: 'Karan Aujla & Ikky',
@@ -154,7 +155,7 @@ const CURATED_PUNJABI_TRENDING: Track[] = [
   },
   {
     id: 'punjabi-5',
-    providerTrackId: 'Vns8pXfJ6pY',
+    providerTrackId: 'dCmp56tSSmA',
     provider: 'youtube',
     title: 'Born to Shine',
     artist: 'Diljit Dosanjh',
@@ -171,6 +172,7 @@ export function HomePage() {
   // Onboarding modal & user preferences state
   const [isOnboardingOpen, setIsOnboardingOpen] = useState(false);
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
+  const [isCheckingOnboarding, setIsCheckingOnboarding] = useState(true);
   const [userPreferences, setUserPreferences] = useState<UserPreferences>({
     languages: ['Hindi', 'Punjabi', 'English'],
     favoriteArtists: [
@@ -219,12 +221,13 @@ export function HomePage() {
     }
 
     setHasCompletedOnboarding(isCompleted);
+    setIsCheckingOnboarding(false);
   };
 
-  // Fetch local listening history from SQLite
+  // Fetch local listening history from SQLite (up to 100 tracks to accurately identify overplayed tracks)
   const refreshHistory = async () => {
     try {
-      const hist = await sqliteGetHistory(20);
+      const hist = await sqliteGetHistory(100);
       if (hist && hist.length > 0) {
         setLocalHistory(hist);
       }
@@ -261,31 +264,113 @@ export function HomePage() {
   const primaryArtist = userPreferences.favoriteArtists[0]?.name || 'Arijit Singh';
   const secondaryArtist = userPreferences.favoriteArtists[1]?.name || 'Diljit Dosanjh';
 
-  // Last played track for "Similar to this song"
-  const lastPlayedTrack = localHistory[0] || null;
+  // Find top played track in recent history (min 3 plays)
+  const getTopTrack = (history: Track[], minPlays: number = 3) => {
+    const counts: Record<string, { count: number; track: Track }> = {};
+    for (const track of history) {
+      const id = track.providerTrackId || track.id;
+      if (!counts[id]) counts[id] = { count: 0, track };
+      counts[id].count++;
+    }
+    let topTrack = null;
+    let maxCount = 0;
+    for (const id in counts) {
+      if (counts[id].count >= minPlays && counts[id].count > maxCount) {
+        maxCount = counts[id].count;
+        topTrack = counts[id].track;
+      }
+    }
+    return topTrack;
+  };
+
+  // Base recommendations on top played track (min 3 plays)
+  const topRecentTrack = getTopTrack(localHistory, 3);
+
+  // Set of overplayed track identifiers (heard 3 or more times locally)
+  const overplayedSet = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const track of localHistory) {
+      const id = track.providerTrackId || track.id;
+      const norm = normalizeTrackTitle(track.title);
+      if (id) counts[id] = (counts[id] || 0) + 1;
+      if (norm) counts[norm] = (counts[norm] || 0) + 1;
+    }
+    const set = new Set<string>();
+    for (const [key, count] of Object.entries(counts)) {
+      if (count >= 3) {
+        set.add(key);
+      }
+    }
+    return set;
+  }, [localHistory]);
+
+  // Filter out tracks heard 3-4+ times, preserving rich content on home sections
+  const filterOutOverplayed = React.useCallback((tracks: Track[]): Track[] => {
+    if (!tracks || tracks.length === 0 || overplayedSet.size === 0) return tracks;
+    const filtered = tracks.filter((t) => {
+      const id = t.providerTrackId || t.id;
+      const norm = normalizeTrackTitle(t.title);
+      if (id && overplayedSet.has(id)) return false;
+      if (norm && overplayedSet.has(norm)) return false;
+      return true;
+    });
+    // Fallback safeguard: if filtering removes too many tracks, keep healthy subset
+    return filtered.length >= 3 ? filtered : tracks;
+  }, [overplayedSet]);
 
   // ── Categorized Searches for Rich Shelves ──────────────────────────────
   const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch('Trending Songs 2024 Hits', 'song');
   const { data: hindiResults } = useCategorizedSearch('Trending Hindi Songs 2024 Bollywood', 'song');
   const { data: punjabiResults } = useCategorizedSearch('Trending Punjabi Songs 2024 Top Hits', 'song');
-  const { data: dailyMix1Results } = useCategorizedSearch(`${primaryArtist} top songs hits`, 'song');
-  const { data: dailyMix2Results } = useCategorizedSearch(`${secondaryArtist} songs hits`, 'song');
+  const { data: dailyMix1Results } = useCategorizedSearch(`${primaryArtist} new songs latest hits`, 'song');
+  const { data: dailyMix2Results } = useCategorizedSearch(`${secondaryArtist} new songs latest hits`, 'song');
   
   // "Similar to this song" search
-  const similarQuery = lastPlayedTrack 
-    ? `${lastPlayedTrack.artist} ${lastPlayedTrack.title} songs`
+  const similarQuery = topRecentTrack 
+    ? `${topRecentTrack.artist} ${topRecentTrack.title} songs`
     : `${primaryArtist} hits`;
   const { data: similarResults } = useCategorizedSearch(similarQuery, 'song');
 
   const { data: apiShelves } = useHomeShelves(true);
 
-  // Resolved track lists with guaranteed fallbacks
-  const featuredSongs = featuredResults?.songs?.length ? featuredResults.songs : CURATED_TRENDING;
-  const hindiSongs = hindiResults?.songs?.length ? hindiResults.songs : CURATED_HINDI_TRENDING;
-  const punjabiSongs = punjabiResults?.songs?.length ? punjabiResults.songs : CURATED_PUNJABI_TRENDING;
-  const dailyMix1Songs = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
-  const dailyMix2Songs = dailyMix2Results?.songs?.length ? dailyMix2Results.songs : punjabiSongs;
-  const similarSongs = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
+  // Resolved track lists with guaranteed fallbacks and overplayed filtering
+  const featuredSongs = React.useMemo(() => {
+    const raw = featuredResults?.songs?.length ? featuredResults.songs : CURATED_TRENDING;
+    return filterOutOverplayed(raw);
+  }, [featuredResults, filterOutOverplayed]);
+
+  const hindiSongs = React.useMemo(() => {
+    const raw = hindiResults?.songs?.length ? hindiResults.songs : CURATED_HINDI_TRENDING;
+    return filterOutOverplayed(raw);
+  }, [hindiResults, filterOutOverplayed]);
+
+  const punjabiSongs = React.useMemo(() => {
+    const raw = punjabiResults?.songs?.length ? punjabiResults.songs : CURATED_PUNJABI_TRENDING;
+    return filterOutOverplayed(raw);
+  }, [punjabiResults, filterOutOverplayed]);
+
+  const dailyMix1Songs = React.useMemo(() => {
+    const raw = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
+    return filterOutOverplayed(raw);
+  }, [dailyMix1Results, hindiSongs, filterOutOverplayed]);
+
+  const dailyMix2Songs = React.useMemo(() => {
+    const raw = dailyMix2Results?.songs?.length ? dailyMix2Results.songs : punjabiSongs;
+    return filterOutOverplayed(raw);
+  }, [dailyMix2Results, punjabiSongs, filterOutOverplayed]);
+
+  const similarSongs = React.useMemo(() => {
+    const raw = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
+    return filterOutOverplayed(raw);
+  }, [similarResults, featuredSongs, filterOutOverplayed]);
+
+  const filteredApiShelves = React.useMemo(() => {
+    if (!apiShelves) return [];
+    return apiShelves.map((shelf) => ({
+      ...shelf,
+      items: filterOutOverplayed(shelf.items),
+    }));
+  }, [apiShelves, filterOutOverplayed]);
 
   // Speculative prefetching: preheat top featured songs without standby clash
   useEffect(() => {
@@ -316,8 +401,8 @@ export function HomePage() {
       {/* ── Hero Banner (Solid Zinc-900 / Specular Tactile Surface) ─────── */}
       <div className="relative rounded-3xl p-8 sm:p-12 overflow-hidden bg-zinc-900/85 border border-white/10 border-t-white/20 backdrop-blur-2xl shadow-2xl">
         <div className="relative z-10 max-w-2xl space-y-5">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/5 border border-white/15 text-xs font-semibold text-primary">
-            <Sparkles className="w-3.5 h-3.5" />
+          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/5 border border-white/15 text-xs font-semibold text-zinc-300">
+            <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
             <span>Melo Desktop Edition</span>
           </div>
           
@@ -335,11 +420,11 @@ export function HomePage() {
       </div>
 
       {/* ── Cold-Start Onboarding Banner (Solid Zinc-900 / Amber Accent) ─ */}
-      {!hasCompletedOnboarding && (
+      {!isCheckingOnboarding && !hasCompletedOnboarding && (
         <div className="p-7 sm:p-8 rounded-3xl bg-zinc-900/90 border border-white/10 border-t-white/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-6 shadow-2xl relative overflow-hidden backdrop-blur-xl">
           <div className="relative z-10">
-            <div className="flex items-center gap-2 text-primary font-bold text-xs uppercase tracking-wider mb-2">
-              <Compass className="w-4 h-4" />
+            <div className="flex items-center gap-2 text-zinc-300 font-bold text-xs uppercase tracking-wider mb-2">
+              <Compass className="w-4 h-4 text-white" />
               <span>Cold-Start Setup</span>
             </div>
             <h3 className="font-heading text-xl sm:text-2xl font-black text-white mb-1.5">
@@ -352,7 +437,7 @@ export function HomePage() {
 
           <button
             onClick={() => setIsOnboardingOpen(true)}
-            className="flex items-center gap-2 px-7 py-3 rounded-full bg-primary hover:bg-amber-300 text-zinc-950 font-bold text-sm transition-all shadow-xl shadow-primary/20 hover:scale-105 active:scale-95 shrink-0 cursor-pointer"
+            className="flex items-center gap-2 px-7 py-3 rounded-full bg-white hover:bg-zinc-200 text-zinc-950 font-bold text-sm transition-all shadow-lg hover:scale-105 active:scale-95 shrink-0 cursor-pointer"
           >
             <span>Start Onboarding</span>
             <ArrowRight className="w-4 h-4" />
@@ -362,10 +447,10 @@ export function HomePage() {
 
       {/* ── Section: Recently Played (SQLite Local SSD) ──────────────────── */}
       {localHistory.length > 0 && (
-        <section className="space-y-4">
+        <section className="space-y-4 melo-scroll-section">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2.5">
-              <History className="w-5 h-5 text-primary" />
+              <History className="w-5 h-5 text-white" />
               <div>
                 <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
                   Recently Played
@@ -376,7 +461,7 @@ export function HomePage() {
             <div className="flex items-center gap-2">
               <button
                 onClick={() => handlePlayAll(localHistory, 'Recently Played')}
-                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-primary/20 hover:bg-primary/30 border border-primary/30 text-white text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Play All</span>
@@ -414,24 +499,24 @@ export function HomePage() {
       )}
 
       {/* ── Section: Similar to This Song / Because you listened to ─────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Radio className="w-5 h-5 text-cyan-400" />
             <div>
               <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                {lastPlayedTrack ? `Similar to "${lastPlayedTrack.title}"` : `Because you like ${primaryArtist}`}
+                {topRecentTrack ? `Similar to "${topRecentTrack.title}"` : `Because you like ${primaryArtist}`}
               </h2>
               <p className="text-xs text-zinc-400">
-                {lastPlayedTrack 
-                  ? `Vibes and recommendations inspired by ${lastPlayedTrack.artist}`
+                {topRecentTrack 
+                  ? `Vibes and recommendations inspired by ${topRecentTrack.artist}`
                   : `Tailored hits inspired by ${primaryArtist}`}
               </p>
             </div>
           </div>
           {similarSongs.length > 0 && (
             <button
-              onClick={() => handlePlayAll(similarSongs, lastPlayedTrack ? `Similar to ${lastPlayedTrack.title}` : `Inspired by ${primaryArtist}`)}
+              onClick={() => handlePlayAll(similarSongs, topRecentTrack ? `Similar to ${topRecentTrack.title}` : `Inspired by ${primaryArtist}`)}
               className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-500/30 text-cyan-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
             >
               <Play className="w-3.5 h-3.5 fill-current" />
@@ -463,7 +548,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Your Daily Mix 1 ────────────────────────────────────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Disc3 className="w-5 h-5 text-amber-400" />
@@ -471,7 +556,7 @@ export function HomePage() {
               <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
                 Your Daily Mix 1
               </h2>
-              <p className="text-xs text-zinc-400">Featuring {primaryArtist} and personalized favorites</p>
+              <p className="text-xs text-zinc-400">Featuring new songs and fresh hits from {primaryArtist}</p>
             </div>
           </div>
           {dailyMix1Songs.length > 0 && (
@@ -508,7 +593,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Your Daily Mix 2 ────────────────────────────────────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Zap className="w-5 h-5 text-amber-400" />
@@ -516,7 +601,7 @@ export function HomePage() {
               <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
                 Your Daily Mix 2
               </h2>
-              <p className="text-xs text-zinc-400">Featuring {secondaryArtist} and energetic hits</p>
+              <p className="text-xs text-zinc-400">Featuring new songs and energetic tracks from {secondaryArtist}</p>
             </div>
           </div>
           {dailyMix2Songs.length > 0 && (
@@ -553,7 +638,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Trending in Hindi ───────────────────────────────────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Flame className="w-5 h-5 text-orange-500" />
@@ -598,7 +683,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Trending in Punjabi ─────────────────────────────────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <Zap className="w-5 h-5 text-yellow-400" />
@@ -643,7 +728,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Featured & Global Trending ─────────────────────────── */}
-      <section className="space-y-4">
+      <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <TrendingUp className="w-5 h-5 text-primary" />
@@ -668,7 +753,7 @@ export function HomePage() {
         {isFeaturedLoading && !featuredResults ? (
           <div className="flex gap-4 overflow-hidden py-2">
             {[1, 2, 3, 4, 5, 6].map((i) => (
-              <div key={i} className="w-[180px] sm:w-[210px] h-64 bg-white/5 rounded-2xl animate-pulse shrink-0" />
+              <div key={i} className="w-[180px] sm:w-[210px] h-64 melo-skeleton rounded-2xl shrink-0" />
             ))}
           </div>
         ) : (
@@ -696,9 +781,9 @@ export function HomePage() {
       </section>
 
       {/* ── Algorithmic Shelves (from API if online) ─────────────────────── */}
-      {apiShelves && apiShelves.length > 0 && (
-        <div className="space-y-12 pt-6 border-t border-white/5">
-          {apiShelves.map((shelf, idx) => (
+      {filteredApiShelves && filteredApiShelves.length > 0 && (
+        <div className="space-y-12 pt-6 border-t border-white/5 melo-scroll-section">
+          {filteredApiShelves.map((shelf, idx) => (
             <CarouselShelf
               key={shelf.id || idx}
               title={shelf.title}

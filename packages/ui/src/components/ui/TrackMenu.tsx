@@ -22,6 +22,7 @@ import { useEqualizerStore } from '../../store/useEqualizerStore';
 import { useSleepTimerStore } from '../../store/useSleepTimerStore';
 import { useNavigationStore } from '../../store/useNavigationStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
+import { isSameTrack } from '../../lib/trackDeduplication';
 import { toast } from 'sonner';
 
 interface TrackMenuProps {
@@ -31,67 +32,98 @@ interface TrackMenuProps {
   onRemoveFromPlaylist?: () => void;
 }
 
-export const TrackMenu: React.FC<TrackMenuProps> = ({
+export const TrackMenu: React.FC<TrackMenuProps> = React.memo(({
   track,
   className = '',
   triggerClassName = '',
   onRemoveFromPlaylist,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
-  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+
+  return (
+    <div className={`relative inline-block text-left ${className}`}>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={(e) => {
+          e.stopPropagation();
+          setIsOpen((prev) => !prev);
+        }}
+        className={`p-1.5 rounded-full bg-zinc-950/80 hover:bg-zinc-900 border border-white/15 text-white/80 hover:text-white transition-colors duration-150 active:scale-95 cursor-pointer ${triggerClassName}`}
+        title="More options"
+        aria-label="More options"
+      >
+        <MoreVertical className="w-4 h-4" />
+      </button>
+
+      {isOpen && (
+        <TrackMenuPortal
+          track={track}
+          triggerRef={triggerRef}
+          onClose={() => setIsOpen(false)}
+          onRemoveFromPlaylist={onRemoveFromPlaylist}
+        />
+      )}
+    </div>
+  );
+});
+
+function TrackMenuPortal({
+  track,
+  triggerRef,
+  onClose,
+  onRemoveFromPlaylist,
+}: {
+  track: Track;
+  triggerRef: React.RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+  onRemoveFromPlaylist?: () => void;
+}) {
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  const { playNext, addToQueue } = usePlayerStore();
+  const playNext = usePlayerStore((s) => s.playNext);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
   const { data: favorites } = useFavorites();
   const addFavorite = useAddFavorite();
   const removeFavorite = useRemoveFavorite();
-  const { openPlaylistModal } = useUIStore();
+  const openPlaylistModal = useUIStore((s) => s.openPlaylistModal);
   const navigate = useNavigationStore((s) => s.navigate);
-  
+
   const { isDownloaded, isDownloading, downloadTrack, removeTrack } = useOfflineSync();
   const trackId = track?.providerTrackId || track?.id || '';
   const downloaded = isDownloaded(trackId);
   const downloading = isDownloading(trackId);
 
-  const isFavorite = favorites?.some(
-    (f) => f.providerTrackId === track.providerTrackId
-  );
+  const isFavorite = Boolean(trackId && favorites?.some((f) => isSameTrack(f, track)));
 
-  const updateCoords = () => {
-    if (!triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    const menuWidth = 192; // 12rem / w-48
-    const menuHeight = 180;
-
-    let top = rect.bottom + 6;
-    // If overflowing bottom of viewport, flip above trigger
-    if (top + menuHeight > window.innerHeight && rect.top - menuHeight > 0) {
-      top = rect.top - menuHeight - 6;
-    }
-
-    // Align right edge of menu with right edge of trigger button
-    let left = rect.right - menuWidth;
-    if (left < 8) left = 8;
-    if (left + menuWidth > window.innerWidth - 8) {
-      left = window.innerWidth - menuWidth - 8;
-    }
-
-    setCoords({ top, left });
-  };
-
-  // Close when clicked outside, scrolled, or on Escape
   useEffect(() => {
-    if (!isOpen) return;
+    const updateCoords = () => {
+      if (!triggerRef.current) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      const menuWidth = 196;
+      const menuHeight = 220;
+
+      let top = rect.bottom + 6;
+      if (top + menuHeight > window.innerHeight && rect.top - menuHeight > 0) {
+        top = rect.top - menuHeight - 6;
+      }
+
+      let left = rect.right - menuWidth;
+      if (left < 8) left = 8;
+      if (left + menuWidth > window.innerWidth - 8) {
+        left = window.innerWidth - menuWidth - 8;
+      }
+
+      setCoords({ top, left });
+    };
 
     updateCoords();
 
     const handleScroll = (e: Event) => {
-      // Don't close if scrolling inside the dropdown itself
-      if (menuRef.current && menuRef.current.contains(e.target as Node)) {
-        return;
-      }
-      setIsOpen(false);
+      if (menuRef.current && menuRef.current.contains(e.target as Node)) return;
+      onClose();
     };
 
     const handleClickOutside = (e: MouseEvent) => {
@@ -101,14 +133,12 @@ export const TrackMenu: React.FC<TrackMenuProps> = ({
         triggerRef.current &&
         !triggerRef.current.contains(e.target as Node)
       ) {
-        setIsOpen(false);
+        onClose();
       }
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setIsOpen(false);
-      }
+      if (e.key === 'Escape') onClose();
     };
 
     window.addEventListener('scroll', handleScroll, true);
@@ -122,239 +152,183 @@ export const TrackMenu: React.FC<TrackMenuProps> = ({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen]);
+  }, [onClose, triggerRef]);
 
-  const handlePlayNext = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    playNext(track);
-    toast.success('Playing next');
-    setIsOpen(false);
-  };
+  if (!coords || typeof document === 'undefined') return null;
 
-  const handleAddToQueue = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    addToQueue(track);
-    toast.success('Added to queue');
-    setIsOpen(false);
-  };
-
-  const handleToggleFavorite = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (isFavorite) {
-      removeFavorite.mutate(track.providerTrackId, {
-        onSuccess: () => toast.success('Removed from favorites'),
-        onError: () => toast.error('Failed to remove favorite'),
-      });
-    } else {
-      addFavorite.mutate(track, {
-        onSuccess: () => toast.success('Added to favorites'),
-        onError: () => toast.error('Failed to add favorite'),
-      });
-    }
-    setIsOpen(false);
-  };
-
-  const handleAddToPlaylist = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    openPlaylistModal(track);
-    setIsOpen(false);
-  };
-
-  const handleToggleDownload = async (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setIsOpen(false);
-    if (!trackId) return;
-
-    if (downloaded) {
-      await removeTrack(trackId);
-    } else {
-      await downloadTrack(track);
+  const triggerFly = (e: React.MouseEvent) => {
+    if (typeof window !== 'undefined' && useUIStore.getState().areAnimationsEnabled) {
+      window.dispatchEvent(
+        new CustomEvent('melo_fly_to_queue', {
+          detail: {
+            x: e.clientX,
+            y: e.clientY,
+            art: track.albumArt || (track as any).thumbnail || '',
+          },
+        })
+      );
     }
   };
 
-  const handleOpenAlbum = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    setIsOpen(false);
-    
-    // Check various possible locations for the album ID
-    const albumId = track.albumId || 
-                   (track.album && typeof track.album === 'object' && (track.album as any).id) ? 
-                   (track.albumId || (track.album as any).id) : null;
-                   
-    if (albumId) {
-      navigate(`/album?id=${encodeURIComponent(albumId)}`);
-    } else {
-      toast.error('Album information not available');
-    }
-  };
-
-  return (
-    <div className={`relative inline-block text-left ${className}`}>
-      {/* 3-Dot Trigger Button */}
+  return createPortal(
+    <div
+      ref={menuRef}
+      style={{
+        position: 'fixed',
+        top: `${coords.top}px`,
+        left: `${coords.left}px`,
+      }}
+      onClick={(e) => e.stopPropagation()}
+      className="w-52 rounded-2xl bg-zinc-950/95 backdrop-blur-xl py-1.5 z-[9999] overflow-hidden shadow-2xl border border-white/15 select-none"
+    >
       <button
-        ref={triggerRef}
-        type="button"
         onClick={(e) => {
           e.stopPropagation();
-          setIsOpen((prev) => !prev);
+          triggerFly(e);
+          playNext(track);
+          toast.success('Playing next');
+          onClose();
         }}
-        className={`p-1.5 rounded-full liquid-glass-pill text-white/80 hover:text-white transition-all duration-200 active:scale-95 ${triggerClassName}`}
-        title="More options"
-        aria-label="More options"
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group cursor-pointer"
       >
-        <MoreVertical className="w-4 h-4" />
+        <CornerDownRight className="w-3.5 h-3.5 text-primary" />
+        <span>Play Next</span>
       </button>
 
-      {/* Floating Liquid Glass Dropdown Menu in Portal (Always above cards) */}
-      {isOpen &&
-        coords &&
-        typeof document !== 'undefined' &&
-        createPortal(
-          <div
-            ref={menuRef}
-            style={{
-              position: 'fixed',
-              top: `${coords.top}px`,
-              left: `${coords.left}px`,
-              WebkitBackdropFilter: 'blur(32px) saturate(160%)',
-              backdropFilter: 'blur(32px) saturate(160%)',
-            }}
-            onClick={(e) => e.stopPropagation()}
-            className="w-52 rounded-2xl liquid-glass-dropdown py-1.5 z-[9999] overflow-hidden shadow-[0_20px_50px_rgba(0,0,0,0.85)] border border-white/20 animate-in fade-in zoom-in-95 duration-150 select-none transform-gpu will-change-transform"
-          >
-            {/* Apple iOS Deep Blurred Album Art inside Dropdown */}
-            {track?.albumArt && (
-              <div className="absolute -inset-10 overflow-hidden pointer-events-none -z-10">
-                <div
-                  className="absolute -inset-10 bg-cover bg-center filter blur-[35px] opacity-75 scale-130 transition-all duration-500"
-                  style={{ backgroundImage: `url(${track.albumArt})` }}
-                />
-                <div className="absolute inset-0 bg-black/45" />
-              </div>
-            )}
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          triggerFly(e);
+          addToQueue(track);
+          toast.success('Added to queue');
+          onClose();
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <ListPlus className="w-3.5 h-3.5 text-zinc-400" />
+        <span>Add to Queue</span>
+      </button>
 
-            {/* Play Next */}
-            <button
-              onClick={handlePlayNext}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group"
-            >
-              <CornerDownRight className="w-3.5 h-3.5 text-primary group-hover:translate-x-0.5 transition-transform" />
-              <span>Play Next</span>
-            </button>
+      {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+            const albumId = track.albumId || (track.album as any)?.id;
+            if (albumId) navigate(`/album/${encodeURIComponent(albumId)}`);
+          }}
+          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+        >
+          <Disc className="w-3.5 h-3.5 text-zinc-400" />
+          <span>Open Album</span>
+        </button>
+      )}
 
-            {/* Add to Queue */}
-            <button
-              onClick={handleAddToQueue}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
-            >
-              <ListPlus className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Add to Queue</span>
-            </button>
+      <div className="my-1 border-t border-white/10" />
 
-            {/* Open Album */}
-            {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
-              <button
-                onClick={handleOpenAlbum}
-                className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group"
-              >
-                <Disc className="w-3.5 h-3.5 text-zinc-400 group-hover:text-primary transition-colors" />
-                <span>Open Album</span>
-              </button>
-            )}
-
-            <div className="my-1 border-t border-white/10" />
-
-            {/* Offline Download */}
-            <button
-              onClick={handleToggleDownload}
-              disabled={downloading}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left disabled:opacity-50"
-            >
-              {downloaded ? (
-                <>
-                  <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
-                  <span className="text-cyan-400">Remove Download</span>
-                </>
-              ) : (
-                <>
-                  <Download className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>{downloading ? 'Downloading...' : 'Download Offline'}</span>
-                </>
-              )}
-            </button>
-
-            <div className="my-1 border-t border-white/10" />
-
-            {/* Add to / Remove from Favorites */}
-            <button
-              onClick={handleToggleFavorite}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
-            >
-              <Heart
-                className={`w-3.5 h-3.5 ${
-                  isFavorite ? 'text-primary fill-primary' : 'text-zinc-400'
-                }`}
-              />
-              <span>{isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}</span>
-            </button>
-
-            {/* Add to Playlist */}
-            <button
-              onClick={handleAddToPlaylist}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
-            >
-              <Plus className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Add to Playlist</span>
-            </button>
-
-            <div className="my-1 border-t border-white/10" />
-
-            {/* Equalizer & Audio FX */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                useEqualizerStore.getState().setIsModalOpen(true);
-                setIsOpen(false);
-              }}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
-            >
-              <Sliders className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Equalizer & FX</span>
-            </button>
-
-            {/* Sleep Timer */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                useSleepTimerStore.getState().setIsModalOpen(true);
-                setIsOpen(false);
-              }}
-              className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left"
-            >
-              <Moon className="w-3.5 h-3.5 text-zinc-400" />
-              <span>Sleep Timer</span>
-            </button>
-
-            {/* Remove from this Playlist */}
-            {onRemoveFromPlaylist && (
-              <>
-                <div className="my-1 border-t border-white/10" />
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onRemoveFromPlaylist();
-                    setIsOpen(false);
-                  }}
-                  className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors text-left group"
-                >
-                  <Trash2 className="w-3.5 h-3.5 text-red-400 group-hover:scale-110 transition-transform" />
-                  <span>Remove from playlist</span>
-                </button>
-              </>
-            )}
-          </div>,
-          document.body
+      <button
+        onClick={async (e) => {
+          e.stopPropagation();
+          onClose();
+          if (!trackId) return;
+          if (downloaded) await removeTrack(trackId);
+          else await downloadTrack(track);
+        }}
+        disabled={downloading}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left disabled:opacity-50 cursor-pointer"
+      >
+        {downloaded ? (
+          <>
+            <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
+            <span className="text-cyan-400">Remove Download</span>
+          </>
+        ) : (
+          <>
+            <Download className="w-3.5 h-3.5 text-zinc-400" />
+            <span>{downloading ? 'Downloading...' : 'Download Offline'}</span>
+          </>
         )}
-    </div>
+      </button>
+
+      <div className="my-1 border-t border-white/10" />
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          if (isFavorite) {
+            const matchedFav = favorites?.find((f) => isSameTrack(f, track));
+            const favIdToRemove = matchedFav?.providerTrackId || matchedFav?.id || trackId;
+            removeFavorite.mutate(favIdToRemove, {
+              onSuccess: () => toast.success('Removed from favorites'),
+            });
+          } else {
+            addFavorite.mutate(track, {
+              onSuccess: () => toast.success('Added to favorites'),
+            });
+          }
+          onClose();
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <Heart className={`w-3.5 h-3.5 ${isFavorite ? 'text-primary fill-primary' : 'text-zinc-400'}`} />
+        <span>{isFavorite ? 'Remove from Favorites' : 'Add to Favorites'}</span>
+      </button>
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          openPlaylistModal(track);
+          onClose();
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <Plus className="w-3.5 h-3.5 text-zinc-400" />
+        <span>Add to Playlist</span>
+      </button>
+
+      <div className="my-1 border-t border-white/10" />
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          useEqualizerStore.getState().setIsModalOpen(true);
+          onClose();
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <Sliders className="w-3.5 h-3.5 text-zinc-400" />
+        <span>Equalizer & FX</span>
+      </button>
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          useSleepTimerStore.getState().setIsModalOpen(true);
+          onClose();
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+      >
+        <Moon className="w-3.5 h-3.5 text-zinc-400" />
+        <span>Sleep Timer</span>
+      </button>
+
+      {onRemoveFromPlaylist && (
+        <>
+          <div className="my-1 border-t border-white/10" />
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              onRemoveFromPlaylist();
+              onClose();
+            }}
+            className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-red-400 hover:text-red-300 hover:bg-red-500/10 transition-colors text-left cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-red-400" />
+            <span>Remove from playlist</span>
+          </button>
+        </>
+      )}
+    </div>,
+    document.body
   );
-};
+}

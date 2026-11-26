@@ -12,7 +12,8 @@ import {
   sqliteGetHistory,
   sqliteGetFavorites,
   sqliteGetPlaylists,
-  Track
+  Track,
+  useRouter
 } from '@melo/ui';
 import { 
   Sparkles, 
@@ -41,6 +42,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 
 export function StatsPage() {
+  const router = useRouter();
   const { data: serverStats, isLoading: isServerLoading } = useListeningStats();
   const { user } = useAuthStore();
   const { setCurrentTrack } = usePlayerStore();
@@ -80,28 +82,24 @@ export function StatsPage() {
     loadLocalData();
   }, []);
 
-  const displayHandle = user?.username 
-    ? (user.username.startsWith('@') ? user.username : `@${user.username}`)
-    : (user?.name || 'You');
   const cleanUserName = (user?.username || user?.name || 'You').replace(/^@/, '');
+  const displayHandle = cleanUserName;
 
   // Active track pool: prioritize local SQLite history, fallback to server top tracks
   const activeTracks: Track[] = localHistory.length > 0 
     ? localHistory 
     : (serverStats?.topTracks || []);
 
-  // Filter tracks based on timeframe
+  // Filter tracks based on timeframe (using timestamp if present; otherwise include full history)
   const now = Date.now();
-  const filteredTracks = activeTracks.filter((t, idx) => {
-    if (timeframe === 'weekly') {
-      // Last 7 days or top 30% of tracks
-      return idx < Math.max(15, Math.floor(activeTracks.length * 0.4));
+  const ONE_DAY = 24 * 60 * 60 * 1000;
+  const filteredTracks = activeTracks.filter((t) => {
+    const playedAt = (t as any).playedAt || (t as any).played_at || (t as any).timestamp;
+    if (playedAt && typeof playedAt === 'number') {
+      if (timeframe === 'weekly') return now - playedAt <= 7 * ONE_DAY;
+      if (timeframe === 'monthly') return now - playedAt <= 30 * ONE_DAY;
     }
-    if (timeframe === 'monthly') {
-      // Last 30 days or top 70% of tracks
-      return idx < Math.max(30, Math.floor(activeTracks.length * 0.75));
-    }
-    return true; // Lifetime
+    return true; // Lifetime or fallback to full listening pool
   });
 
   // 1. Compute Sonic Persona
@@ -123,7 +121,13 @@ export function StatsPage() {
   const totalTracks = serverStats?.totalTracks || activeTracks.length || 0;
   const totalPlays = serverStats?.totalPlays || activeTracks.length || 0;
 
-  // 3. Compute Top 5 Artists with Profile Pictures and Listening Share Bars
+  // Mathematically synchronize total minutes strictly with total hours
+  const parsedHours = parseFloat(String(totalHours));
+  const totalMinutes = (!isNaN(parsedHours) && parsedHours > 0)
+    ? Math.round(parsedHours * 60)
+    : (stats.totalMinutes || Math.max(1, activeTracks.length * 3));
+
+  // 3. Compute Top 5 Artists with Profile Pictures and Listening Share Bars ranked strictly by streamed minutes
   const top5Artists = React.useMemo(() => {
     const artistMap: Record<string, { plays: number; durationSec: number; thumbnail: string }> = {};
 
@@ -137,8 +141,11 @@ export function StatsPage() {
           thumbnail: t.albumArt || (t as any).thumbnail || '',
         };
       }
-      artistMap[primaryArtist].plays += (t as any).playCount || 1;
-      artistMap[primaryArtist].durationSec += t.duration || 180;
+      const p = (t as any).playCount || 1;
+      const dur = t.duration || 180;
+      const sec = (t as any).totalSecondsStreamed || (p * dur);
+      artistMap[primaryArtist].plays += p;
+      artistMap[primaryArtist].durationSec += sec;
       if (!artistMap[primaryArtist].thumbnail && (t.albumArt || (t as any).thumbnail)) {
         artistMap[primaryArtist].thumbnail = t.albumArt || (t as any).thumbnail || '';
       }
@@ -155,6 +162,7 @@ export function StatsPage() {
           };
         } else {
           artistMap[name].plays = Math.max(artistMap[name].plays, sa.plays);
+          artistMap[name].durationSec = Math.max(artistMap[name].durationSec, (sa.minutesStreamed || 0) * 60);
           if (!artistMap[name].thumbnail && sa.thumbnail) {
             artistMap[name].thumbnail = sa.thumbnail;
           }
@@ -169,62 +177,122 @@ export function StatsPage() {
       thumbnail: data.thumbnail,
     }));
 
-    list.sort((a, b) => b.plays - a.plays);
-
-    // Supplement from user preferences if fewer than 5
-    const prefArtists = user?.preferences?.favoriteArtists || [];
-    for (const pa of prefArtists) {
-      if (list.length >= 5) break;
-      if (!list.some((a) => a.name.toLowerCase() === pa.name.toLowerCase())) {
-        list.push({
-          name: pa.name,
-          plays: Math.max(1, 5 - list.length),
-          minutesStreamed: Math.max(3, (5 - list.length) * 4),
-          thumbnail: pa.thumbnail || '',
-        });
+    // Rank strictly descending by minutesStreamed, then play count
+    list.sort((a, b) => {
+      if (b.minutesStreamed !== a.minutesStreamed) {
+        return b.minutesStreamed - a.minutesStreamed;
       }
-    }
-
-    // High quality fallbacks if fresh user
-    const fallbackPresets = [
-      { name: 'Arijit Singh', thumbnail: 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=300&auto=format&fit=crop&q=80' },
-      { name: 'Diljit Dosanjh', thumbnail: 'https://images.unsplash.com/photo-1493225457124-a3eb161ffa5f?w=300&auto=format&fit=crop&q=80' },
-      { name: 'The Weeknd', thumbnail: 'https://images.unsplash.com/photo-1501386761578-eac5c94b800a?w=300&auto=format&fit=crop&q=80' },
-      { name: 'Taylor Swift', thumbnail: 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80' },
-      { name: 'AP Dhillon', thumbnail: 'https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?w=300&auto=format&fit=crop&q=80' }
-    ];
-
-    for (const fb of fallbackPresets) {
-      if (list.length >= 5) break;
-      if (!list.some((a) => a.name.toLowerCase() === fb.name.toLowerCase())) {
-        list.push({
-          name: fb.name,
-          plays: Math.max(1, 5 - list.length),
-          minutesStreamed: Math.max(3, (5 - list.length) * 4),
-          thumbnail: fb.thumbnail,
-        });
-      }
-    }
+      return b.plays - a.plays;
+    });
 
     const top5 = list.slice(0, 5);
-    const maxPlays = Math.max(...top5.map((a) => a.plays), 1);
+    const maxMinutes = Math.max(...top5.map((a) => a.minutesStreamed), 1);
 
     return top5.map((a) => ({
       ...a,
-      percentage: Math.max(14, Math.round((a.plays / maxPlays) * 100)),
+      percentage: Math.max(14, Math.round((a.minutesStreamed / maxMinutes) * 100)),
     }));
   }, [activeTracks, serverStats, user]);
+
+  // 3b. Compute Top Streamed Tracks ranked strictly by total minutes streamed & cumulative play count
+  const topStreamedTracks = React.useMemo(() => {
+    const trackMap: Record<
+      string,
+      {
+        track: Track;
+        plays: number;
+        durationSec: number;
+        totalSeconds: number;
+        minutesStreamed: number;
+      }
+    > = {};
+
+    // Group active/filtered tracks by unique identifier
+    const trackPool = (filteredTracks && filteredTracks.length > 0) ? filteredTracks : activeTracks;
+
+    trackPool.forEach((t) => {
+      const key = (t.providerTrackId || t.id || `${t.title}::${t.artist}`).trim().toLowerCase();
+      const dur = t.duration && t.duration > 10 ? t.duration : 180;
+      const plays = (t as any).playCount || 1;
+      const totalSec = (t as any).totalSecondsStreamed || (plays * dur);
+
+      if (!trackMap[key]) {
+        trackMap[key] = {
+          track: t,
+          plays,
+          durationSec: dur,
+          totalSeconds: totalSec,
+          minutesStreamed: Math.max(1, Math.round(totalSec / 60)),
+        };
+      } else {
+        trackMap[key].plays += plays;
+        trackMap[key].totalSeconds += totalSec;
+        trackMap[key].minutesStreamed = Math.max(1, Math.round(trackMap[key].totalSeconds / 60));
+        if (!trackMap[key].track.albumArt && t.albumArt) {
+          trackMap[key].track = { ...trackMap[key].track, albumArt: t.albumArt };
+        }
+        if (!trackMap[key].track.streamUrl && (t.streamUrl || (t as any).url)) {
+          trackMap[key].track = { ...trackMap[key].track, streamUrl: t.streamUrl || (t as any).url };
+        }
+      }
+    });
+
+    // Also incorporate server stats top tracks if available
+    if (serverStats?.topTracks && (timeframe === 'lifetime' || Object.keys(trackMap).length < 5)) {
+      serverStats.topTracks.forEach((st) => {
+        const key = (st.providerTrackId || st.id || `${st.title}::${st.artist}`).trim().toLowerCase();
+        const dur = st.duration && st.duration > 10 ? st.duration : 180;
+        const plays = st.playCount || 1;
+        const totalSec = (st as any).totalSecondsStreamed || (st.minutesStreamed ? st.minutesStreamed * 60 : plays * dur);
+
+        if (!trackMap[key]) {
+          trackMap[key] = {
+            track: st,
+            plays,
+            durationSec: dur,
+            totalSeconds: totalSec,
+            minutesStreamed: Math.max(1, Math.round(totalSec / 60)),
+          };
+        } else {
+          trackMap[key].plays = Math.max(trackMap[key].plays, plays);
+          trackMap[key].totalSeconds = Math.max(trackMap[key].totalSeconds, totalSec);
+          trackMap[key].minutesStreamed = Math.max(1, Math.round(trackMap[key].totalSeconds / 60));
+          if (!trackMap[key].track.albumArt && st.albumArt) {
+            trackMap[key].track = { ...trackMap[key].track, albumArt: st.albumArt };
+          }
+        }
+      });
+    }
+
+    // Rank strictly descending by minutes streamed, then seconds, then plays
+    const sorted = Object.values(trackMap).sort((a, b) => {
+      if (b.minutesStreamed !== a.minutesStreamed) {
+        return b.minutesStreamed - a.minutesStreamed;
+      }
+      if (b.totalSeconds !== a.totalSeconds) {
+        return b.totalSeconds - a.totalSeconds;
+      }
+      return b.plays - a.plays;
+    });
+
+    return sorted.map((item) => ({
+      ...item.track,
+      playCount: item.plays,
+      minutesStreamed: item.minutesStreamed,
+      totalSecondsStreamed: item.totalSeconds,
+    }));
+  }, [filteredTracks, activeTracks, serverStats, timeframe]);
 
   // 4. Wrapped Stats Object ensuring non-empty Wrapped experience
   const wrappedStats = React.useMemo(() => ({
     totalTracks,
     totalPlays,
-    totalMinutes: stats.totalMinutes || Math.max(1, activeTracks.length * 3),
+    totalMinutes,
     totalHours: String(totalHours),
-    topTracks: activeTracks.map((t) => ({
+    topTracks: topStreamedTracks.map((t) => ({
       ...t,
-      playCount: (t as any).playCount || 1,
-      minutesStreamed: Math.min(stats.totalMinutes || 57, Math.round((t.duration || 180) / 60)),
+      playCount: t.playCount || 1,
+      minutesStreamed: t.minutesStreamed || Math.min(totalMinutes || 57, Math.round((t.duration || 180) / 60)),
     })),
     topArtists: top5Artists.map((a) => ({
       name: a.name,
@@ -236,7 +304,7 @@ export function StatsPage() {
       title: persona.name,
       description: persona.description,
     },
-  }), [totalTracks, totalPlays, stats.totalMinutes, totalHours, activeTracks, top5Artists, persona]);
+  }), [totalTracks, totalPlays, totalMinutes, totalHours, topStreamedTracks, top5Artists, persona]);
 
   const handleCopyCard = () => {
     const text = `🎧 MELØ Sonic Persona: ${persona.name} (${persona.tagline})\n🏆 Mastery Tier: ${tier.name} (${tier.unlockedCount}/${tier.totalCount} Milestones)\n✨ Dominant Traits: ${persona.dominantTraits.join(', ')}\n${persona.signatureQuote}`;
@@ -472,30 +540,79 @@ export function StatsPage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 pt-4">
             {/* Top Tracks */}
             <div className="space-y-4">
-              <div className="flex items-center gap-2 text-white font-bold text-lg">
-                <TrendingUp className="w-5 h-5 text-primary" />
-                <h3>Your Top Tracks</h3>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2 text-white font-bold text-lg">
+                  <TrendingUp className="w-5 h-5 text-primary" />
+                  <h3>Your Top Tracks</h3>
+                </div>
+                <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+                  Streamed Minutes
+                </span>
               </div>
 
               <div className="space-y-2">
-                {activeTracks.length > 0 ? (
-                  activeTracks.slice(0, 5).map((track, idx) => (
-                    <div
-                      key={idx}
-                      onClick={() => setCurrentTrack(track)}
-                      className="flex items-center justify-between p-3 rounded-2xl bg-zinc-900/60 hover:bg-zinc-800/80 border border-white/5 transition-all cursor-pointer group"
-                    >
-                      <div className="flex items-center gap-3 truncate">
-                        <span className="text-sm font-bold text-zinc-500 w-4">{idx + 1}</span>
-                        <img src={track.albumArt || (track as any).thumbnail || ''} alt={track.title} className="w-10 h-10 rounded-xl object-cover shrink-0" />
-                        <div className="truncate">
-                          <p className="text-sm font-semibold text-white truncate group-hover:text-primary transition-colors">{track.title}</p>
-                          <p className="text-xs text-zinc-400 truncate">{track.artist}</p>
+                {topStreamedTracks.length > 0 ? (
+                  topStreamedTracks.slice(0, 5).map((track, idx) => {
+                    const rankBadge = [
+                      'bg-gradient-to-br from-amber-400 to-amber-600 text-zinc-950 font-black shadow-[0_0_10px_rgba(245,158,11,0.4)]',
+                      'bg-gradient-to-br from-zinc-200 to-zinc-400 text-zinc-950 font-black shadow-[0_0_8px_rgba(212,212,216,0.3)]',
+                      'bg-gradient-to-br from-amber-700 to-amber-900 text-amber-100 font-black shadow-[0_0_8px_rgba(180,83,9,0.3)]',
+                      'bg-zinc-800 text-zinc-400 font-bold border border-white/10',
+                      'bg-zinc-800 text-zinc-400 font-bold border border-white/10',
+                    ][idx] || 'bg-zinc-800 text-zinc-400 font-bold';
+
+                    return (
+                      <div
+                        key={idx}
+                        onClick={() => setCurrentTrack(track)}
+                        className="flex items-center justify-between p-3 rounded-2xl bg-zinc-900/60 hover:bg-zinc-800/80 border border-white/5 hover:border-white/15 transition-all cursor-pointer group"
+                      >
+                        <div className="flex items-center gap-3 truncate min-w-0">
+                          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs shrink-0 ${rankBadge}`}>
+                            {idx + 1}
+                          </span>
+                          <img
+                            src={track.albumArt || (track as any).thumbnail || ''}
+                            alt={track.title}
+                            className="w-10 h-10 rounded-xl object-cover shrink-0 shadow-md group-hover:scale-105 transition-transform"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src = 'https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?w=100&auto=format&fit=crop&q=80';
+                            }}
+                          />
+                          <div className="truncate min-w-0">
+                            <p className="text-sm font-semibold text-white truncate group-hover:text-primary transition-colors">
+                              {track.title}
+                            </p>
+                            <div className="flex items-center gap-1.5 text-xs text-zinc-400 truncate">
+                              <span
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  router.push('/artist/' + encodeURIComponent(track.artist));
+                                }}
+                                className="hover:text-primary hover:underline transition-colors cursor-pointer truncate"
+                                title={`Visit ${track.artist}'s page`}
+                              >
+                                {track.artist}
+                              </span>
+                              <span className="text-zinc-600">•</span>
+                              <span className="text-[11px] text-zinc-400 font-mono shrink-0">
+                                {track.minutesStreamed} min{track.minutesStreamed !== 1 ? 's' : ''}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 ml-2">
+                          <span className="text-[10px] font-mono font-bold text-primary/90 bg-primary/10 border border-primary/20 px-2 py-0.5 rounded-full shrink-0">
+                            {track.minutesStreamed}m
+                          </span>
+                          <div className="w-8 h-8 rounded-full flex items-center justify-center bg-white/10 group-hover:bg-primary group-hover:text-zinc-950 transition-all opacity-0 group-hover:opacity-100">
+                            <Play className="w-4 h-4 fill-current ml-0.5" />
+                          </div>
                         </div>
                       </div>
-                      <Play className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity shrink-0 ml-2" />
-                    </div>
-                  ))
+                    );
+                  })
                 ) : (
                   <p className="text-xs text-zinc-500 p-4">No top tracks recorded yet.</p>
                 )}
@@ -557,7 +674,9 @@ export function StatsPage() {
                   return (
                     <div
                       key={idx}
-                      className="p-3 sm:p-3.5 rounded-2xl bg-zinc-900/70 hover:bg-zinc-800/80 border border-white/10 transition-all space-y-2 group"
+                      onClick={() => router.push('/artist/' + encodeURIComponent(artist.name))}
+                      className="p-3 sm:p-3.5 rounded-2xl bg-zinc-900/70 hover:bg-zinc-800/80 border border-white/10 hover:border-white/20 transition-all space-y-2 group cursor-pointer"
+                      title={`Visit ${artist.name}'s page`}
                     >
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
@@ -567,7 +686,7 @@ export function StatsPage() {
                           </div>
 
                           {/* Artist Profile Picture */}
-                          <div className="relative w-10 h-10 rounded-full overflow-hidden border-2 border-white/15 shadow-md shrink-0 bg-zinc-800">
+                          <div className="relative w-10 h-10 rounded-full overflow-hidden border-2 border-white/15 shadow-md shrink-0 bg-zinc-800 group-hover:border-primary/60 transition-colors">
                             {artist.thumbnail ? (
                               <img
                                 src={artist.thumbnail}
@@ -586,8 +705,9 @@ export function StatsPage() {
 
                           {/* Artist Info */}
                           <div className="min-w-0 truncate">
-                            <p className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors">
-                              {artist.name}
+                            <p className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors flex items-center gap-1.5">
+                              <span className="truncate">{artist.name}</span>
+                              <ArrowRight className="w-3.5 h-3.5 opacity-0 -translate-x-1 group-hover:opacity-100 group-hover:translate-x-0 transition-all text-primary shrink-0" />
                             </p>
                             <p className="text-[11px] text-zinc-400 truncate">
                               {artist.plays} stream{artist.plays !== 1 ? 's' : ''} • {artist.minutesStreamed} mins
@@ -632,15 +752,15 @@ export function StatsPage() {
           className="space-y-6"
         >
           {/* Mastery Tier Showcase Hero Banner */}
-          <div className="relative overflow-hidden rounded-3xl p-6 sm:p-8 border border-amber-500/20 bg-gradient-to-br from-amber-500/10 via-zinc-900/90 to-zinc-950 shadow-2xl backdrop-blur-xl">
+          <div className="relative overflow-hidden rounded-3xl p-6 sm:p-8 border border-primary/20 bg-gradient-to-br from-primary/10 via-zinc-900/90 to-zinc-950 shadow-2xl backdrop-blur-xl">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-6">
               <div className="flex items-center gap-4">
-                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-4xl sm:text-5xl shadow-[0_0_25px_rgba(245,158,11,0.25)] shrink-0">
+                <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-primary/20 border border-primary/30 flex items-center justify-center text-4xl sm:text-5xl shadow-[0_0_25px_var(--primary-glow-subtle)] shrink-0">
                   {tier.badge}
                 </div>
                 <div>
                   <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">
+                    <span className="text-[10px] font-black uppercase tracking-widest px-2.5 py-0.5 rounded-full bg-primary/20 text-primary border border-primary/30">
                       Tier Progress
                     </span>
                     <span className="text-xs text-zinc-400 font-mono">

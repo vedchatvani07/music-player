@@ -17,6 +17,7 @@ def _bootstrap_local_deps():
 
 _bootstrap_local_deps()
 
+import json
 import threading
 import queue
 import yt_dlp
@@ -28,12 +29,18 @@ ydl_opts = {
     'skip_download': True,
     'lazy_playlist': True,
     'noplaylist': True,
-    'socket_timeout': 6,
+    'socket_timeout': 10,
     'no_color': True,
-    # Android client bypasses datacenter bot checks, falling back to web
+    'http_headers': {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    },
+    # Android client bypasses datacenter bot checks for YouTube
     'extractor_args': {
         'youtube': {
             'player_client': ['android', 'web'],
+        },
+        'bilibili': {
+            'danmaku': ['false'],
         },
     },
 }
@@ -85,23 +92,50 @@ def worker_loop():
         
     while True:
         try:
-            priority, _, url = task_queue.get()
+            priority, _, req_id, target_url = task_queue.get()
             try:
                 ydl = get_ydl()
-                info = ydl.extract_info(url, download=False)
-                vid_id = info.get('id', '')
+                info = ydl.extract_info(target_url, download=False)
+                
+                # Unpack search results or playlists (e.g. scsearch: or bilisearch:)
+                if 'entries' in info and info['entries']:
+                    first_entry = next((e for e in info['entries'] if e), None)
+                    if first_entry:
+                        info = first_entry
+                
                 stream_url = info.get('url', '')
+                http_headers = info.get('http_headers', {})
+                
+                # Fallback to formats list if url is not at the top level (common for Bilibili, Niconico, SoundCloud)
+                if not stream_url and info.get('formats'):
+                    audio_formats = [f for f in info['formats'] if f.get('acodec') != 'none' and f.get('url')]
+                    if audio_formats:
+                        stream_url = audio_formats[-1]['url']
+                        if not http_headers:
+                            http_headers = audio_formats[-1].get('http_headers', {})
+                    elif info['formats']:
+                        stream_url = info['formats'][-1].get('url', '')
+                        if not http_headers:
+                            http_headers = info['formats'][-1].get('http_headers', {})
+                
+                # Apply origin headers for anti-hotlinking domains
+                if 'bilibili.com' in target_url or 'bilivideo' in stream_url or 'akamaized.net' in stream_url:
+                    http_headers.setdefault('Referer', 'https://www.bilibili.com/')
+                    http_headers.setdefault('User-Agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36')
+                elif 'nicovideo.jp' in target_url:
+                    http_headers.setdefault('Referer', 'https://www.nicovideo.jp/')
+                elif 'soundcloud.com' in target_url or 'media-streaming.soundcloud.cloud' in stream_url:
+                    http_headers.setdefault('Referer', 'https://soundcloud.com/')
+
+                headers_json = json.dumps(http_headers) if http_headers else ''
                 with print_lock:
-                    print(f"{vid_id}|{stream_url}", flush=True)
+                    if headers_json:
+                        print(f"{req_id}|{stream_url}|{headers_json}", flush=True)
+                    else:
+                        print(f"{req_id}|{stream_url}", flush=True)
             except Exception as e:
-                vid_id = ''
-                if 'v=' in url:
-                    try:
-                        vid_id = url.split('v=')[1].split('&')[0]
-                    except Exception:
-                        pass
                 with print_lock:
-                    print(f"{vid_id or 'ERROR'}|{str(e)}", flush=True)
+                    print(f"{req_id}|ERROR|{str(e)}", flush=True)
             finally:
                 task_queue.task_done()
         except Exception:
@@ -124,16 +158,30 @@ for line in sys.stdin:
         continue
     
     priority = 0
-    url = line
-    if line.startswith('HIGH|'):
-        priority = 0
-        url = line[5:].strip()
-    elif line.startswith('LOW|'):
-        priority = 1
-        url = line[4:].strip()
+    req_id = ''
+    target_url = ''
     
+    parts = line.split('|')
+    if len(parts) >= 3 and parts[0] in ('HIGH', 'LOW'):
+        priority = 0 if parts[0] == 'HIGH' else 1
+        req_id = parts[1].strip()
+        target_url = '|'.join(parts[2:]).strip()
+    elif len(parts) == 2 and parts[0] in ('HIGH', 'LOW'):
+        priority = 0 if parts[0] == 'HIGH' else 1
+        target_url = parts[1].strip()
+        if 'v=' in target_url:
+            try:
+                req_id = target_url.split('v=')[1].split('&')[0]
+            except Exception:
+                req_id = target_url
+        else:
+            req_id = target_url
+    else:
+        target_url = line
+        req_id = line
+        
     with counter_lock:
         counter += 1
         c = counter
         
-    task_queue.put((priority, c, url))
+    task_queue.put((priority, c, req_id, target_url))

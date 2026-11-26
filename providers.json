@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-26T00:00:00Z",
+  "youtube": {
+    "clients": [
+      {
+        "name": "IOS",
+        "clientId": "5",
+        "clientVersion": "20.10.4",
+        "userAgent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iPhone OS 18_3_2 like Mac OS X; en_US)",
+        "deviceMake": "Apple",
+        "deviceModel": "iPhone16,2",
+        "osName": "iPhone",
+        "osVersion": "18.3.2.22D82"
+      },
+      {
+        "name": "VISIONOS",
+        "clientId": "101",
+        "clientVersion": "0.1",
+        "userAgent": "Mozilla/5.0 (VisionOS; Vision; Apple Vision Pro) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/1.0 Mobile/21N307 Safari/604.1",
+        "deviceMake": "Apple",
+        "deviceModel": "Apple Vision Pro",
+        "osName": "visionOS",
+        "osVersion": "1.0"
+      },
+      {
+        "name": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        "clientId": "85",
+        "clientVersion": "2.0",
+        "userAgent": "Mozilla/5.0 (PlayStation 4 5.05) AppleWebKit/601.2 (KHTML, like Gecko)",
+        "embedUrl": "https://www.youtube.com/"
+      },
+      {
+        "name": "ANDROID_VR",
+        "clientId": "28",
+        "clientVersion": "1.61.48",
+        "userAgent": "com.google.android.apps.youtube.vr.oculus/1.61.48 (Linux; U; Android 12L; Quest 3 Build/SQ3A.220605.009.A1)",
+        "deviceMake": "Oculus",
+        "deviceModel": "Quest 3",
+        "osName": "Android",
+        "osVersion": "12L",
+        "androidSdkVersion": 32
+      }
+    ],
+    "itagPriority": [251, 140, 250, 249],
+    "cookieItagPriority": [774, 141, 251, 140]
+  },
+  "jiosaavn": {
+    "apiBase": "https://www.jiosaavn.com/api.php",
+    "referer": "https://www.jiosaavn.com/",
+    "preferredBitrate": 320
+  },
+  "lossless": {
+    "defaultQuality": "HI_RES_LOSSLESS"
+  }
+}

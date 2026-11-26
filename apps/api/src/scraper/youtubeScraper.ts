@@ -170,10 +170,25 @@ export async function getArtistDetails(
 
     // Extract best thumbnail
     let thumbnail = '';
-    const headerThumb = anyHeader.thumbnail?.contents || anyHeader.thumbnails;
+    const headerThumb =
+      anyHeader.thumbnail?.contents ||
+      anyHeader.thumbnails ||
+      anyHeader.foreground_thumbnail?.contents ||
+      anyHeader.foreground_thumbnail?.thumbnails ||
+      anyHeader.background_thumbnail?.contents ||
+      anyHeader.background_thumbnail?.thumbnails ||
+      anyArtist.header?.thumbnail?.contents ||
+      anyArtist.header?.thumbnails ||
+      anyArtist.thumbnails;
     if (Array.isArray(headerThumb) && headerThumb.length > 0) {
       thumbnail =
         headerThumb[headerThumb.length - 1]?.url || headerThumb[0]?.url || '';
+    } else if (typeof headerThumb === 'string') {
+      thumbnail = headerThumb;
+    }
+
+    if (thumbnail && thumbnail.startsWith('//')) {
+      thumbnail = `https:${thumbnail}`;
     }
 
     // 1. Fetch Top 15 Songs
@@ -196,7 +211,24 @@ export async function getArtistDetails(
       rawSongs = songsSec?.contents || [];
     }
 
-    const topSongs = rawSongs.slice(0, 15).map((s: any) => ({
+    const seenSongKeys = new Set<string>();
+    const uniqueRawSongs: any[] = [];
+    for (const s of rawSongs) {
+      const cleanTitle = (s.title?.toString() || '')
+        .toLowerCase()
+        .replace(/[\(\[][^\)\]]*(?:feat|ft|official|remix|version|mix|edit|deluxe|instrumental|acoustic|live|video|audio|clean|explicit|remaster)[^\)\]]*[\)\]]/gi, '')
+        .replace(/\s*-\s*(?:single|ep|deluxe|remaster(?:ed)?|acoustic|remix|live|version).*$/gi, '')
+        .replace(/[^\w\s\u0900-\u097F]/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const key = cleanTitle || s.id;
+      if (!key || seenSongKeys.has(key)) continue;
+      seenSongKeys.add(key);
+      uniqueRawSongs.push(s);
+      if (uniqueRawSongs.length >= 15) break;
+    }
+
+    const topSongs = uniqueRawSongs.map((s: any) => ({
       provider: 'youtube',
       providerTrackId: s.id,
       title: s.title?.toString() || 'Unknown Title',
@@ -386,11 +418,19 @@ export async function getAlbumDetails(
       anyAlbum.artists?.[0]?.channel_id ||
       '';
 
-    const thumbContents = anyHeader.thumbnail?.contents || anyHeader.thumbnails;
-    const thumbnail =
+    const thumbContents =
+      anyHeader.thumbnail?.contents ||
+      anyHeader.thumbnails ||
+      anyHeader.thumbnail?.[0]?.url ||
+      anyAlbum.header?.thumbnail?.contents;
+    let thumbnail =
       Array.isArray(thumbContents) && thumbContents.length > 0
         ? thumbContents[thumbContents.length - 1]?.url || thumbContents[0]?.url
-        : '';
+        : (typeof thumbContents === 'string' ? thumbContents : '');
+
+    if (thumbnail && thumbnail.startsWith('//')) {
+      thumbnail = `https:${thumbnail}`;
+    }
 
     const tracks = (anyAlbum.contents || []).map((t: any, idx: number) => ({
       provider: 'youtube',

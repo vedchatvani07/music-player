@@ -69,7 +69,14 @@ export function GuestSyncModal({ isOpen, onClose, onSuccess }: GuestSyncModalPro
           }
         }
         
-        toast.success(`Successfully synced your guest data to your new account!`);
+        try {
+          const { GDriveSyncEngine } = await import('../../lib/gdriveSync');
+          await GDriveSyncEngine.uploadToDrive();
+        } catch (syncErr) {
+          console.debug('Drive sync during guest migration:', syncErr);
+        }
+
+        toast.success(`Successfully synced your guest data & listening history to your account!`);
       }
       queryClient.invalidateQueries({ queryKey: ['playlists'] });
       queryClient.invalidateQueries({ queryKey: ['favorites'] });

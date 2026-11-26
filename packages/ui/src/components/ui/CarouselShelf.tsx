@@ -154,7 +154,7 @@ export function CarouselShelf({
             <div className="w-[180px] sm:w-[210px] flex-shrink-0 snap-start">
               <div
                 onClick={handleEndCardClick}
-                className="group/endcard aspect-square w-full rounded-2xl bg-white/[0.03] hover:bg-zinc-800/80 border border-white/10 hover:border-primary/40 shadow-lg hover:shadow-[0_8px_30px_rgba(245,158,11,0.15)] flex flex-col items-center justify-center text-center p-4 cursor-pointer transition-all duration-300 select-none"
+                className="group/endcard aspect-square w-full rounded-2xl bg-white/[0.03] hover:bg-zinc-800/80 border border-white/10 hover:border-primary/40 shadow-lg hover:shadow-[0_8px_30px_var(--primary-glow-subtle)] flex flex-col items-center justify-center text-center p-4 cursor-pointer transition-all duration-300 select-none"
               >
                 <div className="w-12 h-12 rounded-full bg-white/[0.04] group-hover/endcard:bg-primary/20 border border-white/15 group-hover/endcard:border-primary/50 flex items-center justify-center mb-3 shadow-md transition-all duration-300">
                   <ArrowRight className="w-5 h-5 text-primary group-hover/endcard:translate-x-0.5 transition-transform duration-300" />

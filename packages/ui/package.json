@@ -3,5 +3,8 @@
   "version": "1.0.0",
   "private": true,
   "main": "index.ts",
-  "dependencies": {}
+  "dependencies": {
+    "@tauri-apps/plugin-http": "^2.8.0",
+    "youtubei.js": "^18.1.0"
+  }
 }

@@ -3,6 +3,7 @@ import localforage from 'localforage';
 import { toast } from 'sonner';
 import { encryptBlob, decryptBlob, generateOrLoadKey } from '../lib/crypto';
 import { useAuthStore } from '../store/useAuthStore';
+import { create } from 'zustand';
 
 export interface OfflineTrackMetadata {
   id: string; // The provider track ID (e.g. YouTube ID)
@@ -132,19 +133,22 @@ export const linkLocalFolder = async () => {
               await metadataStore.setItem(trackId, metadata);
               foundNewFiles = true;
             } else {
-              const res = await fetch(`http://localhost:3001/music/track/youtube/${trackId}`);
-              if (res.ok) {
-                const trackData = await res.json();
-                const metadata: OfflineTrackMetadata = {
-                  id: trackId,
-                  title: trackData.title || 'Unknown Title',
-                  artist: trackData.artist || 'Unknown Artist',
-                  albumArt: trackData.albumArt || '',
-                  duration: trackData.duration || 0,
-                  downloadedAt: Date.now(),
-                };
-                await metadataStore.setItem(trackId, metadata);
-                foundNewFiles = true;
+              const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+              if (!isTauri) {
+                const res = await fetch(`http://localhost:3001/music/track/youtube/${trackId}`);
+                if (res.ok) {
+                  const trackData = await res.json();
+                  const metadata: OfflineTrackMetadata = {
+                    id: trackId,
+                    title: trackData.title || 'Unknown Title',
+                    artist: trackData.artist || 'Unknown Artist',
+                    albumArt: trackData.albumArt || '',
+                    duration: trackData.duration || 0,
+                    downloadedAt: Date.now(),
+                  };
+                  await metadataStore.setItem(trackId, metadata);
+                  foundNewFiles = true;
+                }
               }
             }
           } catch (e) {
@@ -168,36 +172,146 @@ export const linkLocalFolder = async () => {
   }
 };
 
-export const useOfflineSync = () => {
-  const [downloadedTracks, setDownloadedTracks] = useState<Record<string, OfflineTrackMetadata>>({});
-  const [downloadingIds, setDownloadingIds] = useState<Set<string>>(new Set());
-  const [needsPermission, setNeedsPermission] = useState(false);
+export function slugifyFolderNameWithEmojis(name: string): string {
+  if (!name || !name.trim()) return 'playlist';
 
-  // Load metadata on mount
-  useEffect(() => {
-    const loadMetadata = async () => {
+  const emojiMap: Record<string, string> = {
+    '🔥': 'fire',
+    '❤️': 'heart',
+    '💖': 'heart',
+    '💕': 'hearts',
+    '💓': 'heartbeat',
+    '🎧': 'headphones',
+    '🎵': 'music',
+    '🎶': 'notes',
+    '💿': 'album',
+    '🌙': 'moon',
+    '⚡': 'lightning',
+    '🌟': 'star',
+    '⭐': 'star',
+    '✨': 'sparkles',
+    '🎉': 'party',
+    '🎸': 'guitar',
+    '🎹': 'piano',
+    '☕': 'coffee',
+    '🌊': 'ocean',
+    '🚀': 'rocket',
+    '💤': 'sleep',
+    '💀': 'skull',
+    '👑': 'crown',
+    '💎': 'diamond',
+    '🚗': 'drive',
+    '🏎️': 'speed',
+    '☀️': 'sun',
+    '🏖️': 'beach',
+    '🌧️': 'rain',
+    '🧘': 'chill',
+    '🏋️': 'workout',
+    '🕺': 'dance',
+    '💃': 'dance',
+    '🔊': 'bass',
+    '🖤': 'black-heart',
+    '🤍': 'white-heart',
+    '💯': 'hundred',
+    '🕊️': 'peace',
+  };
+
+  let converted = name;
+  for (const [emoji, word] of Object.entries(emojiMap)) {
+    converted = converted.split(emoji).join(`-${word}-`);
+  }
+
+  // Replace remaining unicode emojis with descriptor
+  converted = converted.replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, (match) => {
+    return `-emoji-${match.codePointAt(0)?.toString(16) || 'icon'}-`;
+  });
+
+  // Strip invalid Windows filesystem characters: \ / : * ? " < > |
+  const sanitized = converted
+    .replace(/[\\/:*?"<>|]/g, '-')
+    .replace(/[\s_]+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+    .trim();
+
+  return sanitized || 'playlist';
+}
+
+interface OfflineSyncStoreState {
+  downloadedTracks: Record<string, OfflineTrackMetadata>;
+  downloadingIds: Set<string>;
+  needsPermission: boolean;
+  initialized: boolean;
+  setDownloadedTracks: (
+    updater:
+      | Record<string, OfflineTrackMetadata>
+      | ((prev: Record<string, OfflineTrackMetadata>) => Record<string, OfflineTrackMetadata>)
+  ) => void;
+  setDownloadingIds: (updater: (prev: Set<string>) => Set<string>) => void;
+  setNeedsPermission: (val: boolean) => void;
+}
+
+const useOfflineSyncStore = create<OfflineSyncStoreState>((set) => ({
+  downloadedTracks: {},
+  downloadingIds: new Set(),
+  needsPermission: false,
+  initialized: false,
+  setDownloadedTracks: (updater) =>
+    set((state) => ({
+      downloadedTracks:
+        typeof updater === 'function' ? updater(state.downloadedTracks) : updater,
+    })),
+  setDownloadingIds: (updater) =>
+    set((state) => ({
+      downloadingIds: updater(state.downloadingIds),
+    })),
+  setNeedsPermission: (val) => set({ needsPermission: val }),
+}));
+
+let metadataInitPromise: Promise<void> | null = null;
+
+function ensureOfflineMetadataLoaded() {
+  if (metadataInitPromise || typeof window === 'undefined') return;
+  metadataInitPromise = (async () => {
+    try {
       const stored: Record<string, OfflineTrackMetadata> = {};
       await metadataStore.iterate<OfflineTrackMetadata, void>((value, key) => {
         stored[key] = value;
       });
-      setDownloadedTracks(stored);
+      useOfflineSyncStore.getState().setDownloadedTracks(stored);
 
       const hasPerm = await checkLocalFolderPermission();
       if (Object.keys(stored).length > 0 && !hasPerm && 'showDirectoryPicker' in window) {
         const handle = await configStore.getItem<FileSystemDirectoryHandle>('downloads_directory_handle');
         if (handle) {
-          setNeedsPermission(true);
+          useOfflineSyncStore.getState().setNeedsPermission(true);
         }
       }
-    };
-    loadMetadata();
+    } catch (e) {
+      console.warn('Failed to init offline metadata:', e);
+    }
+  })();
+}
+
+export const useOfflineSync = () => {
+  const downloadedTracks = useOfflineSyncStore((s) => s.downloadedTracks);
+  const downloadingIds = useOfflineSyncStore((s) => s.downloadingIds);
+  const needsPermission = useOfflineSyncStore((s) => s.needsPermission);
+  const setDownloadedTracks = useOfflineSyncStore((s) => s.setDownloadedTracks);
+  const setDownloadingIds = useOfflineSyncStore((s) => s.setDownloadingIds);
+  const setNeedsPermission = useOfflineSyncStore((s) => s.setNeedsPermission);
+
+  useEffect(() => {
+    ensureOfflineMetadataLoaded();
   }, []);
 
-  const downloadTrack = async (track: any) => {
+  const downloadTrack = async (track: any, collectionName?: string) => {
     const trackId = track.providerTrackId || track.id;
     if (!trackId) return;
 
     if (downloadedTracks[trackId] || downloadingIds.has(trackId)) return;
+
+    const subFolderName = collectionName ? slugifyFolderNameWithEmojis(collectionName) : undefined;
 
     let dirHandle = await getDirectoryHandle();
     if (!dirHandle && typeof window !== 'undefined' && 'showDirectoryPicker' in window) {
@@ -218,14 +332,80 @@ export const useOfflineSync = () => {
     const toastId = toast.loading(`Downloading ${track.title}...`);
 
     try {
-      const token = useAuthStore.getState().token || (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null);
-      const res = await fetch(`http://localhost:3001/music/proxy/youtube/${trackId}`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : {},
-      });
+      // 1. Resolve Audio Stream URL across Direct CDN, yt-dlp sidecar, and backend
+      let streamUrl: string | null = null;
+      if (track.audioUrl && track.audioUrl.startsWith('http') && !track.audioUrl.includes('localhost:3001')) {
+        streamUrl = track.audioUrl;
+      }
 
-      if (!res.ok) throw new Error('Failed to fetch audio stream');
-      const blob = await res.blob();
-      if (blob.size < 50000) throw new Error('Blob too small, likely an error response');
+      if (!streamUrl) {
+        try {
+          const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
+          streamUrl = await DirectMusicProvider.resolveDirectAudioUrl(track);
+        } catch {}
+      }
+
+      if (!streamUrl) {
+        try {
+          const { YoutubeStreamProvider } = await import('../lib/providers/YoutubeStreamProvider');
+          const resolved = await YoutubeStreamProvider.resolveDirectStream(track);
+          if (resolved?.streamUrl) {
+            streamUrl = resolved.streamUrl;
+          }
+        } catch {}
+      }
+
+      // Helper for native or CORS-free smart fetch
+      let smartFetch: typeof fetch = fetch;
+      if (typeof window !== 'undefined') {
+        const w = window as any;
+        if (w.__TAURI_INTERNALS__ || w.__TAURI__) {
+          try {
+            const httpPlugin = await import('@tauri-apps/plugin-http');
+            if (httpPlugin && typeof httpPlugin.fetch === 'function') {
+              smartFetch = httpPlugin.fetch as any;
+            }
+          } catch {}
+        }
+      }
+
+      let blob: Blob | null = null;
+
+      // 2. Fetch Audio Bytes from direct CDN / yt-dlp
+      if (streamUrl) {
+        try {
+          const res = await smartFetch(streamUrl);
+          if (res.ok && res.status === 200) {
+            const b = await res.blob();
+            if (b.size > 600000) {
+              blob = b;
+            }
+          }
+        } catch (fetchErr) {
+          console.warn('[useOfflineSync] Direct stream fetch failed, trying fallback:', fetchErr);
+        }
+      }
+
+      // 3. Fallback: Backend streaming proxy (Web only)
+      if (!blob) {
+        const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+        if (!isTauri) {
+          try {
+            const token = useAuthStore.getState().token || (typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null);
+            const res = await fetch(`http://localhost:3001/music/proxy/youtube/${trackId}`, {
+              headers: token ? { Authorization: `Bearer ${token}` } : {},
+            });
+            if (res.ok && res.status === 200) {
+              const b = await res.blob();
+              if (b.size > 600000) {
+                blob = b;
+              }
+            }
+          } catch {}
+        }
+      }
+
+      if (!blob) throw new Error('Could not resolve or download playable audio stream for this track');
 
       // Encrypt the blob
       const key = await generateOrLoadKey();
@@ -249,7 +429,11 @@ export const useOfflineSync = () => {
       // 1. If directory handle is available, write .melo file to user folder
       if (dirHandle) {
         try {
-          const fileHandle = await (dirHandle as FileSystemDirectoryHandle).getFileHandle(`${trackId}.melo`, { create: true });
+          let targetDir = dirHandle as FileSystemDirectoryHandle;
+          if (subFolderName) {
+            targetDir = await (dirHandle as FileSystemDirectoryHandle).getDirectoryHandle(subFolderName, { create: true });
+          }
+          const fileHandle = await targetDir.getFileHandle(`${trackId}.melo`, { create: true });
           // @ts-ignore
           const writable = await fileHandle.createWritable();
           await writable.write(magicBytes);
@@ -262,7 +446,7 @@ export const useOfflineSync = () => {
         }
       }
 
-      // 2. If running under Tauri, save to native offline folder as well
+      // 2. If running under Tauri, save to native offline folder as well (with playlist subfolder)
       if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
@@ -270,6 +454,7 @@ export const useOfflineSync = () => {
           await invoke('save_offline_melo', {
             filename: `${trackId}.melo`,
             data: Array.from(new Uint8Array(fullArrayBuffer)),
+            folderName: subFolderName || null,
           });
         } catch (tauriErr) {
           console.warn('Could not save to Tauri offline storage', tauriErr);
@@ -291,6 +476,25 @@ export const useOfflineSync = () => {
         return next;
       });
     }
+  };
+
+  // 1-Click Batch Playlist / Album Downloader
+  const downloadPlaylistOrAlbum = async (tracks: any[], collectionName: string) => {
+    if (!tracks || tracks.length === 0) {
+      toast.error('No tracks to download in this collection');
+      return;
+    }
+
+    const safeFolderName = slugifyFolderNameWithEmojis(collectionName);
+    toast.info(`Queued ${tracks.length} tracks from "${collectionName}" to folder "${safeFolderName}" 📥`);
+
+    for (const track of tracks) {
+      const trackId = track.providerTrackId || track.id;
+      if (downloadedTracks[trackId]) continue;
+      await downloadTrack(track, collectionName);
+    }
+
+    toast.success(`Completed downloading tracks from "${collectionName}"! ✨`);
   };
 
   const removeTrack = async (trackId: string) => {
@@ -319,6 +523,7 @@ export const useOfflineSync = () => {
   return {
     downloadedTracks,
     downloadTrack,
+    downloadPlaylistOrAlbum,
     removeTrack,
     isDownloaded,
     isDownloading,
@@ -327,36 +532,33 @@ export const useOfflineSync = () => {
   };
 };
 
+// Session cache for track IDs whose encrypted blobs fail to decrypt (key mismatch or corrupted)
+const failedDecryptTrackIds = new Set<string>();
+
 export const getOfflineAudioBlobUrl = async (trackId: string): Promise<string | null> => {
-  try {
-    let encryptedBlob: Blob | null = null;
+  if (!trackId) return null;
+  const cleanId = trackId.replace(/^yt-/, '');
+  if (failedDecryptTrackIds.has(trackId) || failedDecryptTrackIds.has(cleanId)) {
+    return null;
+  }
 
-    // 1. Try directory handle
-    const dirHandle = await getDirectoryHandle();
-    if (dirHandle) {
-      try {
-        const fileHandle = await dirHandle.getFileHandle(`${trackId}.melo`);
-        const file = await fileHandle.getFile();
-        const magicBytesBlob = file.slice(0, 4);
-        const magicBytesText = await magicBytesBlob.text();
-        if (magicBytesText === 'MELO') {
-          const lengthBlob = file.slice(4, 8);
-          const lengthBuffer = await lengthBlob.arrayBuffer();
-          const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
-          encryptedBlob = file.slice(8 + metadataLength);
-        } else {
-          encryptedBlob = file;
-        }
-      } catch {}
-    }
+  // Only attempt getOfflineAudioBlobUrl(trackId) if trackId is actually present in the downloaded offline tracks index
+  const downloaded = useOfflineSyncStore.getState().downloadedTracks;
+  const isDownloaded = Boolean(downloaded[trackId] || downloaded[cleanId] || downloaded[`yt-${cleanId}`]);
+  if (!isDownloaded) {
+    return null;
+  }
 
-    // 2. Try Tauri offline files
-    if (!encryptedBlob && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
-        const bytes = await invoke<number[]>('read_offline_melo', { filename: `${trackId}.melo` });
-        if (bytes && bytes.length > 0) {
-          const file = new Blob([new Uint8Array(bytes)]);
+  const resolvePromise = (async (): Promise<string | null> => {
+    try {
+      let encryptedBlob: Blob | null = null;
+
+      // 1. Try directory handle
+      const dirHandle = await getDirectoryHandle();
+      if (dirHandle) {
+        try {
+          const fileHandle = await dirHandle.getFileHandle(`${trackId}.melo`);
+          const file = await fileHandle.getFile();
           const magicBytesBlob = file.slice(0, 4);
           const magicBytesText = await magicBytesBlob.text();
           if (magicBytesText === 'MELO') {
@@ -367,22 +569,55 @@ export const getOfflineAudioBlobUrl = async (trackId: string): Promise<string | 
           } else {
             encryptedBlob = file;
           }
+        } catch {}
+      }
+
+      // 2. Try Tauri offline files
+      if (!encryptedBlob && typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
+        try {
+          const { invoke } = await import('@tauri-apps/api/core');
+          const bytes = await invoke<number[]>('read_offline_melo', { filename: `${trackId}.melo` });
+          if (bytes && bytes.length > 0) {
+            const file = new Blob([new Uint8Array(bytes)]);
+            const magicBytesBlob = file.slice(0, 4);
+            const magicBytesText = await magicBytesBlob.text();
+            if (magicBytesText === 'MELO') {
+              const lengthBlob = file.slice(4, 8);
+              const lengthBuffer = await lengthBlob.arrayBuffer();
+              const metadataLength = new DataView(lengthBuffer).getUint32(0, true);
+              encryptedBlob = file.slice(8 + metadataLength);
+            } else {
+              encryptedBlob = file;
+            }
+          }
+        } catch {}
+      }
+
+      // 3. Try IndexedDB blobStore
+      if (!encryptedBlob) {
+        encryptedBlob = await blobStore.getItem<Blob>(trackId);
+      }
+
+      if (!encryptedBlob) return null;
+
+      try {
+        const key = await generateOrLoadKey();
+        const decryptedBlob = await decryptBlob(encryptedBlob, key);
+        return URL.createObjectURL(decryptedBlob);
+      } catch (decryptErr: any) {
+        failedDecryptTrackIds.add(trackId);
+        failedDecryptTrackIds.add(cleanId);
+        // Suppress OperationError console storm (zero retries, zero console spam)
+        if (decryptErr?.name !== 'OperationError') {
+          console.warn('Failed to decrypt offline audio blob for', trackId, decryptErr?.message || decryptErr);
         }
-      } catch {}
+        return null;
+      }
+    } catch (e) {
+      return null;
     }
+  })();
 
-    // 3. Try IndexedDB blobStore
-    if (!encryptedBlob) {
-      encryptedBlob = await blobStore.getItem<Blob>(trackId);
-    }
-
-    if (!encryptedBlob) return null;
-
-    const key = await generateOrLoadKey();
-    const decryptedBlob = await decryptBlob(encryptedBlob, key);
-    return URL.createObjectURL(decryptedBlob);
-  } catch (e) {
-    console.error('Failed to get offline audio blob URL', e);
-    return null;
-  }
+  const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 400));
+  return Promise.race([resolvePromise, timeoutPromise]);
 };

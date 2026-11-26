@@ -16,6 +16,7 @@ import { HistoryModule } from './history/history.module';
 import { PlaylistsModule } from './playlists/playlists.module';
 import { FavoritesModule } from './favorites/favorites.module';
 import { RecommendationsModule } from './recommendations/recommendations.module';
+import { JamModule } from './jam/jam.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { RecommendationsModule } from './recommendations/recommendations.module'
     FavoritesModule,
     LyricsModule,
     RecommendationsModule,
+    JamModule,
   ],
   controllers: [AppController],
   providers: [

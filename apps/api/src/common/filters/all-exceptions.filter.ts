@@ -13,6 +13,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
     const ctx = host.switchToHttp();
     const response = ctx.getResponse<Response>();
 
+    if (!(exception instanceof HttpException)) {
+      console.error('[AllExceptionsFilter] Unhandled Error:', exception);
+    }
     const status =
       exception instanceof HttpException
         ? exception.getStatus()

@@ -298,7 +298,7 @@ export function GDriveSyncModal({ isOpen, onClose }: GDriveSyncModalProps) {
                       onClick={handleUpload}
                       disabled={isLoading}
                       className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-blue-600/30 hover:bg-blue-600/50 border border-blue-500/40 text-blue-200 text-xs font-semibold transition-all active:scale-95 cursor-pointer disabled:opacity-50"
-                      title="Two-way delta sync with zero data loss"
+                      title="Sync and merge with cloud"
                     >
                       {isLoading ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <CloudUpload className="w-3.5 h-3.5" />}
                       <span>Sync & Merge</span>

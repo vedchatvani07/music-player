@@ -106,7 +106,7 @@ export function DownloadedPage() {
         <button
           onClick={handlePlayAll}
           disabled={tracks.length === 0}
-          className="w-14 h-14 flex items-center justify-center rounded-full bg-primary hover:bg-amber-300 text-zinc-950 hover:scale-105 active:scale-95 transition-all shadow-[0_0_25px_rgba(245,158,11,0.25)] disabled:opacity-50 disabled:hover:scale-100 cursor-pointer"
+          className="w-14 h-14 flex items-center justify-center rounded-full bg-primary hover:brightness-110 text-zinc-950 hover:scale-105 active:scale-95 transition-all shadow-[0_0_25px_var(--primary-glow-subtle)] disabled:opacity-50 disabled:hover:scale-100 cursor-pointer"
           title="Play All"
         >
           <Play className="w-6 h-6 fill-zinc-950 ml-1" />

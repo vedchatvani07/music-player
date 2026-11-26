@@ -10,6 +10,8 @@ import { LrclibService } from './lrclib/lrclib.service';
 
 import { YoutubeService } from './youtube/youtube.service';
 import { ItunesService } from './itunes/itunes.service';
+import { JioSaavnService } from './jiosaavn/jiosaavn.service';
+import { ArchiveService } from './archive/archive.service';
 
 @Module({
   imports: [HttpModule, ConfigModule, CacheModule.register()],
@@ -20,6 +22,8 @@ import { ItunesService } from './itunes/itunes.service';
     LrclibService,
     YoutubeService,
     ItunesService,
+    JioSaavnService,
+    ArchiveService,
   ],
   exports: [
     AudiusService,
@@ -28,6 +32,9 @@ import { ItunesService } from './itunes/itunes.service';
     LrclibService,
     YoutubeService,
     ItunesService,
+    JioSaavnService,
+    ArchiveService,
   ],
 })
 export class ProvidersModule {}
+
