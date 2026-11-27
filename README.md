@@ -1,91 +1,61 @@
-# MELØ Music Player 🎵
+<div align="center">
 
-A modern, high-performance, full-stack music streaming web application built with **Next.js (Web)** and **NestJS (API)**, featuring an ultra-sleek glassmorphic purple aesthetic, instant song streaming, albums, artists, search autocomplete, playlist management, and keyboard shortcuts.
+# MELØ
 
----
+**Listen Differently.**
 
-## 🚀 Easiest Ways to Run the Project
+A clean, modern desktop music player — **100% free**, with **zero ads**, **zero logins**, and **zero subscriptions**.
 
-You no longer need to open multiple terminals or remember complicated directory paths. Everything can be launched with **1 click** or **1 command** from the project root:
+[![Latest Release](https://img.shields.io/github/v/release/vedchatvani07/music-player?style=for-the-badge&label=Download&color=1DB954)](https://github.com/vedchatvani07/music-player/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge)](https://github.com/vedchatvani07/music-player/releases/latest)
 
-### 🌟 Option 1: 1-Click Launch (Recommended)
-Simply **double-click** the file:
-```
-start.bat
-```
-*This automatically starts both the NestJS API and the Next.js Web frontend in a single colored window and shows you the local URLs.*
+</div>
 
 ---
 
-### 💻 Option 2: 1-Command from Terminal
-Open PowerShell or Command Prompt in the project folder and run:
+## Download & Install (Windows)
+
+1. Head to the [**Latest Release**](https://github.com/vedchatvani07/music-player/releases/latest) page.
+2. Download **`MELO_setup.exe`** from the **Assets** section.
+3. Double-click the installer to set up MELØ.
+
+> **Note:** Because MELØ is an independent open-source app, Windows Defender SmartScreen may appear on first launch. Click **More info** → **Run anyway** to continue.
+
+---
+
+## Highlights
+
+- **Stream & Offline Listening:** Play millions of tracks instantly, download favorites for offline playback, or listen to your own local music files.
+- **Live Radio:** Explore live radio stations across moods, genres, and countries right from the **Radio** tab.
+- **Seamless Transitions:** Built-in crossfade keeps your playlists flowing smoothly from one song to the next.
+- **Smart Library & Stats:** Organize playlists, pin favorites, rediscover forgotten tracks, and view your listening history in **Stats & Wrapped**.
+- **Listen Together:** Share sessions and listen along with friends in real time.
+- **Fast & Minimal:** Native desktop performance with a clean, distraction-free interface.
+
+---
+
+## Keyboard Shortcuts
+
+| Key | Action |
+| :--- | :--- |
+| `Space` | Play / Pause |
+| `Arrow Up` / `Arrow Down` | Navigate search suggestions |
+| `Enter` | Select / Play highlighted result |
+| `Esc` | Close active popup or search |
+
+---
+
+<details>
+<summary><strong>For Developers — Tech Stack & Local Setup</strong></summary>
+
+### Tech Stack
+- **Desktop Shell & Backend:** Tauri (Rust)
+- **Frontend:** React, TypeScript, Vite, Tailwind CSS
+
+### Running Locally
 ```bash
-npm run dev
-```
-*(or simply `npm start`)*
+# 1. Install dependencies
+npm install
 
-This runs both services concurrently with color-coded log prefixes:
-- `[API]` (Magenta): NestJS Backend
-- `[WEB]` (Cyan): Next.js Frontend
-
----
-
-### 🪟 Option 3: Separate Terminal Windows
-If you want to view the API and Web logs in separate dedicated CMD windows, **double-click**:
-```
-start-separate-windows.bat
-```
-
----
-
-## 🌐 Local Access URLs
-
-| Service | URL | Description |
-| :--- | :--- | :--- |
-| **Frontend Web** | [http://localhost:3000](http://localhost:3000) | Next.js Glassmorphic Web App |
-| **Backend API** | [http://localhost:3001](http://localhost:3001) | NestJS Streaming & Metadata REST API |
-| **API Health Check** | [http://localhost:3001/music/suggest?q=coldplay](http://localhost:3001/music/suggest?q=coldplay) | Verify YouTube Music stream connection |
-
----
-
-## 🛠️ Individual Service Commands
-
-If you ever want to run or test a single service individually:
-
-```bash
-# Start Backend API only (Port 3001)
-npm run dev:api
-
-# Start Frontend Web only (Port 3000)
-npm run dev:web
-
-# Build both applications for production
-npm run build
-```
-
----
-
-## ⌨️ Keyboard Shortcuts
-
-- **Spacebar**: Toggle Play / Pause anywhere on the site (unless typing in an input field).
-- **Arrow Down (↓)**: Select the next suggestion from the search autocomplete dropdown.
-- **Arrow Up (↑)**: Select the previous suggestion from the search dropdown.
-- **Enter (↵)**: Confirm and search / play the highlighted item.
-- **Escape (Esc)**: Close the search suggestions modal.
-
----
-
-## 📁 Project Structure
-
-```
-music-player/
-├── start.bat                  # 1-Click launcher (unified window)
-├── start-separate-windows.bat # 1-Click launcher (dual separate windows)
-├── package.json               # Root monorepo workspace scripts
-├── apps/
-│   ├── api/                   # NestJS Backend (Port 3001)
-│   │   └── src/               # Music streaming, playlists, auth, search
-│   └── web/                   # Next.js 15 Frontend (Port 3000)
-│       └── src/               # Glassmorphic UI components, player store
-└── README.md
-```
+# 2. Start the desktop app in development mode
+npm run tauri dev --prefix apps/desktop
