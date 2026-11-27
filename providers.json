@@ -1,18 +1,8 @@
 {
-  "version": 2,
+  "version": 3,
   "updatedAt": "2026-11-26T00:00:00Z",
   "youtube": {
     "clients": [
-      {
-        "name": "IOS",
-        "clientId": "5",
-        "clientVersion": "20.10.4",
-        "userAgent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iPhone OS 18_3_2 like Mac OS X; en_US)",
-        "deviceMake": "Apple",
-        "deviceModel": "iPhone16,2",
-        "osName": "iPhone",
-        "osVersion": "18.3.2.22D82"
-      },
       {
         "name": "VISIONOS",
         "clientId": "101",
@@ -22,6 +12,16 @@
         "deviceModel": "Apple Vision Pro",
         "osName": "visionOS",
         "osVersion": "1.0"
+      },
+      {
+        "name": "IOS",
+        "clientId": "5",
+        "clientVersion": "20.10.4",
+        "userAgent": "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iPhone OS 18_3_2 like Mac OS X; en_US)",
+        "deviceMake": "Apple",
+        "deviceModel": "iPhone16,2",
+        "osName": "iPhone",
+        "osVersion": "18.3.2.22D82"
       },
       {
         "name": "TVHTML5_SIMPLY_EMBEDDED_PLAYER",

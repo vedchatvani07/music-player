@@ -332,6 +332,8 @@ export async function ensurePlayableTauriUrl(url: string | null | undefined): Pr
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
   if (!isTauri) return url;
   if (
+    url.startsWith('http://127.0.0.1') ||
+    url.startsWith('http://localhost') ||
     url.startsWith('http://melostream.localhost') ||
     url.startsWith('https://melostream.localhost') ||
     url.startsWith('asset:') ||
@@ -669,13 +671,41 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
     };
     active.addEventListener('loadedmetadata', onMetadata, { once: true });
 
-    usePlayerStore.getState().setActiveStreamSource(label);
+    const currentTrackId = getTrackId(currentTrack) || currentTrack.id || '';
+    usePlayerStore.getState().lockActiveStreamSource(currentTrackId, sourceId, label);
     toast.success(`Switched audio to ${label} at ${curTime.toFixed(0)}s`, { id: toastId });
     return true;
   } catch (err: any) {
     toast.error(`Failed to switch source: ${err?.message || err}`, { id: toastId });
     return false;
   }
+}
+
+function syncActiveStreamSourceIfCurrent(
+  track: Track,
+  sourceId: string,
+  sourceLabel: string,
+  qualityLabel?: string
+) {
+  const currentTr = usePlayerStore.getState().currentTrack;
+  const currentTrackId = currentTr ? getTrackId(currentTr) : null;
+  const trackId = getTrackId(track);
+  if (!trackId || !currentTrackId || trackId !== currentTrackId) {
+    // Standby or background preload track: DO NOT mutate active source!
+    return;
+  }
+  const identity = usePlayerStore.getState().activeStreamIdentity;
+  // If user locked a manual selection on this track (switchGen > 0), preserve it!
+  if (identity && identity.trackId === trackId && identity.switchGen > 0) {
+    return;
+  }
+  usePlayerStore.getState().setActiveStreamIdentity({
+    trackId,
+    sourceId,
+    sourceLabel,
+    qualityLabel,
+    switchGen: 0,
+  });
 }
 
 async function resolveStreamUrl(track: Track): Promise<string | null> {
@@ -698,7 +728,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
 
   // 0. Only trust local blob URLs directly attached to the track (avoid expired CDN tokens)
   if (cleanTrack.streamUrl && cleanTrack.streamUrl.startsWith('blob:')) {
-    usePlayerStore.getState().setActiveStreamSource('Local');
+    syncActiveStreamSourceIfCurrent(cleanTrack, 'local', 'Local');
     return cleanTrack.streamUrl;
   }
   
@@ -713,7 +743,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
           const ext = filePath.split('.').pop()?.toLowerCase() || 'mp3';
           const mime = ext === 'wav' ? 'audio/wav' : ext === 'flac' ? 'audio/flac' : ext === 'ogg' ? 'audio/ogg' : 'audio/mpeg';
           const blob = new Blob([new Uint8Array(bytes)], { type: mime });
-          usePlayerStore.getState().setActiveStreamSource('Local');
+          syncActiveStreamSourceIfCurrent(cleanTrack, 'local', 'Local');
           return URL.createObjectURL(blob);
         }
       }
@@ -737,7 +767,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
       ]);
       if (diskPath) {
         const { convertFileSrc } = await import('@tauri-apps/api/core');
-        usePlayerStore.getState().setActiveStreamSource('Offline');
+        syncActiveStreamSourceIfCurrent(cleanTrack, 'offline', 'Saved Offline');
         return convertFileSrc(diskPath);
       }
     } catch {}
@@ -758,7 +788,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     ]);
     offlineMs = Math.round(performance.now() - offlineStart);
     if (offlineUrl) {
-      usePlayerStore.getState().setActiveStreamSource('Offline');
+      syncActiveStreamSourceIfCurrent(cleanTrack, 'offline', 'Saved Offline');
       meloLog('RESOLVE_TIMING', {
         title: cleanTrack.title,
         source: 'Offline',
@@ -783,7 +813,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     const jioUrl = await tryResolveJioSaavn(cleanTrack, 3500);
     jiosaavnMs = Math.round(performance.now() - jioStart);
     if (jioUrl) {
-      usePlayerStore.getState().setActiveStreamSource('JioSaavn 320k');
+      syncActiveStreamSourceIfCurrent(cleanTrack, 'direct_320k', 'JioSaavn 320k', '320 kbps');
       meloLog('RESOLVE_TIMING', {
         title: cleanTrack.title,
         source: 'JioSaavn 320k',
@@ -801,7 +831,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     // Failover to YouTube
     const ytUrl = await tryResolveYoutube(cleanTrack, 3500);
     if (ytUrl) {
-      usePlayerStore.getState().setActiveStreamSource('YouTube');
+      syncActiveStreamSourceIfCurrent(cleanTrack, 'studio_hd', 'YouTube Music', 'Studio HD');
       return ytUrl;
     }
   }
@@ -811,7 +841,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
   const ytUrl = await tryResolveYoutube(cleanTrack, 3500);
   ytdlpMs = Math.round(performance.now() - ytFastStart);
   if (ytUrl) {
-    usePlayerStore.getState().setActiveStreamSource('YouTube');
+    syncActiveStreamSourceIfCurrent(cleanTrack, 'studio_hd', 'YouTube Music', 'Studio HD');
     meloLog('RESOLVE_TIMING', {
       title: cleanTrack.title,
       source: 'YouTube',
@@ -829,7 +859,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     const jioUrl = await tryResolveJioSaavn(cleanTrack, 3000);
     jiosaavnMs = Math.round(performance.now() - jioStart);
     if (jioUrl) {
-      usePlayerStore.getState().setActiveStreamSource('JioSaavn 320k');
+      syncActiveStreamSourceIfCurrent(cleanTrack, 'direct_320k', 'JioSaavn 320k (Failover)', '320 kbps');
       meloLog('RESOLVE_TIMING', {
         title: cleanTrack.title,
         source: 'JioSaavn 320k (Failover)',
@@ -858,7 +888,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
         const rawYtdlpUrl = typeof ytdlpRes === 'string' ? ytdlpRes : ytdlpRes?.url;
         if (rawYtdlpUrl && typeof rawYtdlpUrl === 'string' && !isPreviewAudioUrl(rawYtdlpUrl)) {
           const playable = await ensurePlayableTauriUrl(rawYtdlpUrl);
-          usePlayerStore.getState().setActiveStreamSource('YouTube');
+          syncActiveStreamSourceIfCurrent(cleanTrack, 'studio_hd', 'YouTube Music', 'Studio HD');
           return playable;
         }
       }
@@ -2334,8 +2364,7 @@ function ensureGlobalListeners() {
       });
 
       import('sonner').then(({ toast }) => {
-        const errorDetail = el.error?.message ? ` (${el.error.message})` : '';
-        toast.error(`Audio error ${el.error?.code}${errorDetail}: ${(el.src || 'empty').slice(0, 70)}`, { duration: 5000 });
+        toast.error("Connection interrupted. Tap Play to retry or switch sources.", { duration: 5000 });
       }).catch(() => {});
 
       const runFallbackChain = () => {
@@ -2940,7 +2969,7 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
           ]);
           if (directUrl && !isPreviewAudioUrl(directUrl) && !directUrl.includes('googlevideo.com')) {
             targetUrl = (await ensurePlayableTauriUrl(directUrl)) || null;
-            usePlayerStore.getState().setActiveStreamSource('JioSaavn 320k');
+            syncActiveStreamSourceIfCurrent(currentTrack, 'direct_320k', 'JioSaavn 320k', '320 kbps');
           }
         } catch (e) {
           console.warn('[AudioPlayer] Emergency JioSaavn resolution failed:', e);
@@ -2958,7 +2987,7 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
             const url = typeof res === 'string' ? res : res?.url;
             if (url && typeof url === 'string' && url.startsWith('http')) {
               targetUrl = url;
-              usePlayerStore.getState().setActiveStreamSource('YouTube');
+              syncActiveStreamSourceIfCurrent(currentTrack, 'studio_hd', 'YouTube Music', 'Studio HD');
             }
           } catch (e) {
             console.warn('[AudioPlayer] Emergency yt-dlp resolution failed:', e);

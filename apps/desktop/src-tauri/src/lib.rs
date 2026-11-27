@@ -30,30 +30,31 @@ static IN_FLIGHT_RESOLUTIONS: LazyLock<tokio::sync::Mutex<HashMap<String, tokio:
     LazyLock::new(|| tokio::sync::Mutex::new(HashMap::new()));
 
 pub fn register_audio_stream_target(upstream_url: &str, headers: HashMap<String, String>) -> String {
-    if let Ok(map) = AUDIO_TARGET_MAP.read() {
-        for (existing_id, target) in map.iter() {
-            if target.url == upstream_url {
-                return format!("http://melostream.localhost/stream?id={}", existing_id);
-            }
-        }
-    }
-
-    let counter = AUDIO_PROXY_KEY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let key = format!("{:x}{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(), counter);
+    // Keep legacy AUDIO_TARGET_MAP populated as harmless fallback
     if let Ok(mut map) = AUDIO_TARGET_MAP.write() {
         if map.len() > 100 {
             map.clear();
         }
-        map.insert(key.clone(), StreamTarget {
+        let counter = AUDIO_PROXY_KEY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let key = format!("{:x}{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(), counter);
+        map.insert(key, StreamTarget {
             url: upstream_url.to_string(),
-            headers,
+            headers: headers.clone(),
         });
     }
-    format!("http://melostream.localhost/stream?id={}", key)
+
+    // Register with native loopback streaming proxy (Zero-Stutter byte streaming on 127.0.0.1)
+    stream_proxy::register_stream_target(upstream_url, headers)
 }
 
 pub fn get_or_create_audio_proxy_url(upstream_url: &str) -> String {
-    if upstream_url.starts_with("http://melostream.localhost") || upstream_url.starts_with("https://melostream.localhost") || upstream_url.starts_with("asset:") || upstream_url.starts_with("blob:") {
+    if upstream_url.starts_with("http://127.0.0.1")
+        || upstream_url.starts_with("http://localhost")
+        || upstream_url.starts_with("http://melostream.localhost")
+        || upstream_url.starts_with("https://melostream.localhost")
+        || upstream_url.starts_with("asset:")
+        || upstream_url.starts_with("blob:")
+    {
         return upstream_url.to_string();
     }
     register_audio_stream_target(upstream_url, HashMap::new())
@@ -64,7 +65,13 @@ pub fn direct_url(url: &str) -> String {
 }
 
 pub fn proxy_if_needed(url: &str) -> String {
-    if url.starts_with("http://melostream.localhost") || url.starts_with("https://melostream.localhost") || url.starts_with("asset:") || url.starts_with("blob:") {
+    if url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("http://melostream.localhost")
+        || url.starts_with("https://melostream.localhost")
+        || url.starts_with("asset:")
+        || url.starts_with("blob:")
+    {
         url.to_string()
     } else {
         get_or_create_audio_proxy_url(url)
@@ -73,7 +80,13 @@ pub fn proxy_if_needed(url: &str) -> String {
 
 #[tauri::command]
 async fn proxy_audio_url(url: String) -> Result<String, String> {
-    if url.starts_with("http://melostream.localhost") || url.starts_with("https://melostream.localhost") || url.starts_with("asset:") || url.starts_with("blob:") {
+    if url.starts_with("http://127.0.0.1")
+        || url.starts_with("http://localhost")
+        || url.starts_with("http://melostream.localhost")
+        || url.starts_with("https://melostream.localhost")
+        || url.starts_with("asset:")
+        || url.starts_with("blob:")
+    {
         return Ok(url);
     }
     Ok(register_audio_stream_target(&url, HashMap::new()))
@@ -99,6 +112,7 @@ pub mod db;
 use db::*;
 
 pub mod providers;
+pub mod stream_proxy;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct EngineState {
@@ -2904,6 +2918,13 @@ pub fn run() {
         })
         .setup(|app| {
             println!("[TAURI-LOG] Setup hook executing...");
+
+            // Start Native Loopback Zero-Stutter Streaming Proxy on 127.0.0.1
+            tauri::async_runtime::spawn(async {
+                if let Err(e) = stream_proxy::start_streaming_proxy().await {
+                    eprintln!("[STREAM_PROXY] Error starting local proxy: {}", e);
+                }
+            });
 
             // One-time cache migration: purge corrupted/truncated audio files from previous versions
             if let Ok(app_data) = app.path().app_data_dir() {

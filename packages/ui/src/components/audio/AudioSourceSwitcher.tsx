@@ -13,6 +13,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
   const {
     currentTrack,
     activeStreamSource,
+    activeStreamIdentity,
     availableSourcesForCurrentTrack,
     preferredAudioProfile,
   } = usePlayerStore();
@@ -34,7 +35,9 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
   if (!currentTrack) return null;
 
   const isLiveRadio = Boolean((currentTrack as any).isLiveRadio || currentTrack.provider === 'radio');
-  const currentDisplayLabel = isLiveRadio ? 'Live Radio' : (activeStreamSource || 'YouTube Music');
+  const currentDisplayLabel = isLiveRadio
+    ? 'Live Radio'
+    : (activeStreamIdentity?.sourceLabel || activeStreamSource || 'YouTube Music');
 
   const handleManualProbe = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -127,14 +130,16 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                 </div>
               ) : availableSourcesForCurrentTrack && availableSourcesForCurrentTrack.length > 0 ? (
                 availableSourcesForCurrentTrack.map((source: TrackAvailableSource) => {
-                  const isActive =
-                    (activeStreamSource && activeStreamSource.toLowerCase().includes(source.id.toLowerCase())) ||
-                    (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD' || activeStreamSource?.includes('YouTube'))) ||
-                    (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
-                    (source.id === 'offline' && activeStreamSource?.includes('Offline')) ||
-                    (source.id === 'soundcloud' && activeStreamSource?.includes('SoundCloud')) ||
-                    (source.id === 'bandcamp' && activeStreamSource?.includes('Bandcamp')) ||
-                    (source.id === 'archive' && activeStreamSource?.includes('Archive'));
+                  const curSourceId = activeStreamIdentity?.sourceId;
+                  const isActive = curSourceId
+                    ? curSourceId === source.id
+                    : (activeStreamSource && activeStreamSource.toLowerCase().includes(source.id.toLowerCase())) ||
+                      (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD' || activeStreamSource?.includes('YouTube'))) ||
+                      (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
+                      (source.id === 'offline' && activeStreamSource?.includes('Offline')) ||
+                      (source.id === 'soundcloud' && activeStreamSource?.includes('SoundCloud')) ||
+                      (source.id === 'bandcamp' && activeStreamSource?.includes('Bandcamp')) ||
+                      (source.id === 'archive' && activeStreamSource?.includes('Archive'));
 
                   return (
                     <button

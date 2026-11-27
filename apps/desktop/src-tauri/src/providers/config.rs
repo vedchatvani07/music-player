@@ -215,7 +215,7 @@ mod tests {
             .expect("Embedded providers.json must parse into ProvidersConfig");
         assert!(cfg.version >= 2);
         assert!(!cfg.youtube.clients.is_empty());
-        assert_eq!(cfg.youtube.clients[0].name, "IOS", "IOS must be client #1 in providers.json");
+        assert_eq!(cfg.youtube.clients[0].name, "VISIONOS", "VISIONOS must be client #1 in providers.json");
         assert_eq!(cfg.youtube.itag_priority[0], 251, "itag 251 (Opus 160k) must be #1 priority");
         assert!(cfg.piped.is_some(), "Piped config should be present");
         assert!(cfg.radio.is_some(), "Radio config should be present");

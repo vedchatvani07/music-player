@@ -583,4 +583,116 @@ mod tests {
             eprintln!("================================================================================\n");
         }
     }
+
+    #[tokio::test]
+    async fn test_multi_chunk_streaming() {
+        let http_client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(10))
+            .build()
+            .unwrap();
+
+        let visitor_data = get_anonymous_visitor_data(&http_client).await;
+        eprintln!("Obtained visitorData: {:?}", visitor_data.as_deref().map(|s| &s[..20.min(s.len())]));
+
+        let test_videos = [
+            ("yRVotpLaCD4", "In Your Eyes"),
+            ("gaA7RAy5rYg", "Harvey"),
+        ];
+
+        for (vid, title) in test_videos {
+            eprintln!("\n========================================================");
+            eprintln!("TESTING VISIONOS STREAMING: {} ({})", title, vid);
+            eprintln!("========================================================");
+
+            let mut client_obj = serde_json::json!({
+                "clientName": "VISIONOS",
+                "clientVersion": "0.1",
+                "hl": "en",
+                "gl": "US",
+                "deviceMake": "Apple",
+                "deviceModel": "Apple Vision Pro",
+                "osName": "visionOS",
+                "osVersion": "1.0"
+            });
+            if let Some(ref vd) = visitor_data { client_obj["visitorData"] = serde_json::Value::String(vd.clone()); }
+
+            let payload = serde_json::json!({
+                "context": { "client": client_obj },
+                "videoId": vid,
+                "contentCheckOk": true,
+                "racyCheckOk": true,
+                "playbackContext": {
+                    "contentPlaybackContext": { "signatureTimestamp": 19800 }
+                }
+            });
+
+            let mut req = http_client.post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (VisionOS; Vision; Apple Vision Pro) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/1.0 Mobile/21N307 Safari/604.1")
+                .header("X-YouTube-Client-Name", "101")
+                .header("X-YouTube-Client-Version", "0.1")
+                .header("Origin", "https://www.youtube.com");
+            if let Some(ref vd) = visitor_data {
+                req = req.header("X-Goog-Visitor-Id", vd);
+            }
+
+            let resp = req.json(&payload).send().await.unwrap();
+            let body_json: Value = resp.json().await.unwrap();
+            let status = body_json.pointer("/playabilityStatus/status").and_then(|v| v.as_str()).unwrap_or("UNKNOWN");
+            eprintln!("{} playabilityStatus: {}", title, status);
+            assert_eq!(status, "OK");
+
+            let mut audio_url = None;
+            let mut chosen_itag = 0;
+            if let Some(formats) = body_json.pointer("/streamingData/adaptiveFormats").and_then(|v| v.as_array()) {
+                for f in formats {
+                    if let Some(u) = f.get("url").and_then(|u| u.as_str()) {
+                        let it = f.get("itag").and_then(|v| v.as_u64()).unwrap_or(0);
+                        if it == 251 || it == 140 {
+                            audio_url = Some(u.to_string());
+                            chosen_itag = it;
+                            if it == 251 { break; } // prefer 251
+                        }
+                    }
+                }
+            }
+
+            let stream_url = audio_url.expect("Should have direct audio URL");
+            eprintln!("Testing {} with itag {}...", title, chosen_itag);
+
+            // Test 3 consecutive 512KB ranges:
+            let ranges = ["bytes=0-524287", "bytes=524288-1048575", "bytes=1048576-1572863"];
+            for (i, r) in ranges.iter().enumerate() {
+                let chunk_resp = http_client.get(&stream_url)
+                    .header(reqwest::header::RANGE, *r)
+                    .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (VisionOS; Vision; Apple Vision Pro) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/1.0 Mobile/21N307 Safari/604.1")
+                    .send()
+                    .await
+                    .unwrap();
+                let st = chunk_resp.status();
+                let b_len = chunk_resp.bytes().await.map(|b| b.len()).unwrap_or(0);
+                eprintln!("  Chunk {}: {} -> status={} (bytes={})", i + 1, r, st, b_len);
+                assert_eq!(st, 206);
+                assert_eq!(b_len, 524288);
+            }
+
+            // Test open-ended stream for 1.5MB:
+            let mut s_resp = http_client.get(&stream_url)
+                .header(reqwest::header::RANGE, "bytes=0-")
+                .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (VisionOS; Vision; Apple Vision Pro) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/1.0 Mobile/21N307 Safari/604.1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(s_resp.status(), 206);
+            let mut total = 0;
+            while let Ok(Some(chunk)) = s_resp.chunk().await {
+                total += chunk.len();
+                if total >= 1_572_864 {
+                    eprintln!("  Open-ended streamed >=1.5MB: {} bytes successfully!", total);
+                    break;
+                }
+            }
+            assert!(total >= 1_572_864);
+        }
+    }
 }

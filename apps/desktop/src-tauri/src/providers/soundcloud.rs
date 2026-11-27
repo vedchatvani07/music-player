@@ -127,58 +127,94 @@ pub async fn resolve_soundcloud_stream(
         return Err("No tracks found on SoundCloud".to_string());
     }
 
-    let track = &collection[0];
-    let transcodings = track
-        .pointer("/media/transcodings")
-        .and_then(|t| t.as_array())
-        .ok_or_else(|| "SoundCloud transcodings not found".to_string())?;
-
-    let mut target_transcoding = None;
-    for t in transcodings {
-        let protocol = t.pointer("/format/protocol").and_then(|p| p.as_str()).unwrap_or("");
-        if protocol == "progressive" {
-            target_transcoding = Some((t, "SoundCloud · 128k MP3"));
-            break;
+    for track in collection {
+        // Guard 1: Reject 30-second snippet preview clips (SoundCloud Go+ preview policy == "SNIP")
+        if let Some(policy) = track.get("policy").and_then(|p| p.as_str()) {
+            if policy == "SNIP" || policy.eq_ignore_ascii_case("snip") {
+                continue;
+            }
         }
-    }
 
-    if target_transcoding.is_none() {
+        let transcodings = match track
+            .pointer("/media/transcodings")
+            .and_then(|t| t.as_array())
+        {
+            Some(t) if !t.is_empty() => t,
+            _ => continue,
+        };
+
+        let mut target_transcoding = None;
         for t in transcodings {
+            // Guard 2: Skip snippet / preview transcodings
+            let preset = t.get("preset").and_then(|p| p.as_str()).unwrap_or("");
+            let url_field = t.get("url").and_then(|u| u.as_str()).unwrap_or("");
+            if preset.contains("preview") || url_field.contains("preview-media") {
+                continue;
+            }
+
             let protocol = t.pointer("/format/protocol").and_then(|p| p.as_str()).unwrap_or("");
-            if protocol == "hls" {
-                target_transcoding = Some((t, "SoundCloud · HLS Stream"));
+            if protocol == "progressive" {
+                target_transcoding = Some((t, "SoundCloud · 128k MP3"));
                 break;
             }
         }
+
+        if target_transcoding.is_none() {
+            for t in transcodings {
+                let preset = t.get("preset").and_then(|p| p.as_str()).unwrap_or("");
+                let url_field = t.get("url").and_then(|u| u.as_str()).unwrap_or("");
+                if preset.contains("preview") || url_field.contains("preview-media") {
+                    continue;
+                }
+
+                let protocol = t.pointer("/format/protocol").and_then(|p| p.as_str()).unwrap_or("");
+                if protocol == "hls" {
+                    target_transcoding = Some((t, "SoundCloud · HLS Stream"));
+                    break;
+                }
+            }
+        }
+
+        let (chosen, quality_label) = match target_transcoding {
+            Some(ct) => ct,
+            None => continue,
+        };
+
+        let stream_auth_url = match chosen.get("url").and_then(|u| u.as_str()) {
+            Some(u) => u,
+            None => continue,
+        };
+
+        let auth_resp = match client
+            .get(stream_auth_url)
+            .query(&[("client_id", client_id.as_str())])
+            .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            _ => continue,
+        };
+
+        let auth_json: Value = match auth_resp.json().await {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        let direct_url = match auth_json.get("url").and_then(|u| u.as_str()) {
+            Some(u) => u,
+            None => continue,
+        };
+
+        // Guard 3: Reject resolved URLs that redirect to preview media
+        if direct_url.contains("preview-media") {
+            continue;
+        }
+
+        return Ok((direct_url.to_string(), quality_label.to_string()));
     }
 
-    let (chosen, quality_label) = target_transcoding
-        .ok_or_else(|| "No usable SoundCloud audio streams found".to_string())?;
-
-    let stream_auth_url = chosen
-        .get("url")
-        .and_then(|u| u.as_str())
-        .ok_or_else(|| "SoundCloud stream target URL missing".to_string())?;
-
-    let auth_resp = client
-        .get(stream_auth_url)
-        .query(&[("client_id", client_id.as_str())])
-        .header(reqwest::header::USER_AGENT, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36")
-        .send()
-        .await
-        .map_err(|e| format!("SoundCloud stream resolve error: {}", e))?;
-
-    if !auth_resp.status().is_success() {
-        return Err(format!("SoundCloud stream resolve HTTP error {}", auth_resp.status()));
-    }
-
-    let auth_json: Value = auth_resp.json().await.map_err(|e| format!("SoundCloud stream JSON error: {}", e))?;
-    let direct_url = auth_json
-        .get("url")
-        .and_then(|u| u.as_str())
-        .ok_or_else(|| "SoundCloud direct stream URL not in JSON".to_string())?;
-
-    Ok((direct_url.to_string(), quality_label.to_string()))
+    Err("No full-length playable SoundCloud tracks found (snippets rejected)".to_string())
 }
 
 #[cfg(test)]

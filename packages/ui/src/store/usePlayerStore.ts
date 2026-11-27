@@ -77,6 +77,14 @@ export interface TrackAvailableSource {
   latencyMs?: number;
 }
 
+export interface ActiveStreamIdentity {
+  trackId: string;
+  sourceId: string;
+  sourceLabel: string;
+  qualityLabel?: string;
+  switchGen: number;
+}
+
 export interface PlayerState {
   currentTrack: Track | null;
   queue: Track[];
@@ -93,6 +101,7 @@ export interface PlayerState {
   isInstantLaunch: boolean;
   warmedTrackIds: string[];
   activeStreamSource: string | null;
+  activeStreamIdentity: ActiveStreamIdentity | null;
   availableSourcesForCurrentTrack: TrackAvailableSource[];
   preferredAudioProfile: AudioProfile;
   strictSourceMode: boolean;
@@ -102,6 +111,8 @@ export interface PlayerState {
 
   // Core Actions
   setActiveStreamSource: (source: string | null) => void;
+  setActiveStreamIdentity: (identity: ActiveStreamIdentity | null) => void;
+  lockActiveStreamSource: (trackId: string, sourceId: string, sourceLabel: string, qualityLabel?: string) => void;
   setAvailableSourcesForCurrentTrack: (sources: TrackAvailableSource[]) => void;
   setPreferredAudioProfile: (profile: AudioProfile) => void;
   setStrictSourceMode: (strict: boolean) => void;
@@ -191,6 +202,7 @@ export const usePlayerStore = create<PlayerState>()(
       isInstantLaunch: false,
       warmedTrackIds: [],
       activeStreamSource: null,
+      activeStreamIdentity: null,
       availableSourcesForCurrentTrack: [],
       preferredAudioProfile: 'studio_hd',
       strictSourceMode: true,
@@ -199,6 +211,24 @@ export const usePlayerStore = create<PlayerState>()(
   dominantColors: null,
 
   setActiveStreamSource: (source) => set({ activeStreamSource: source }),
+  setActiveStreamIdentity: (identity) => set({
+    activeStreamIdentity: identity,
+    activeStreamSource: identity?.sourceLabel || null,
+  }),
+  lockActiveStreamSource: (trackId, sourceId, sourceLabel, qualityLabel) => {
+    const cur = get().activeStreamIdentity;
+    const nextGen = (cur?.trackId === trackId ? cur.switchGen : 0) + 1;
+    set({
+      activeStreamIdentity: {
+        trackId,
+        sourceId,
+        sourceLabel,
+        qualityLabel,
+        switchGen: nextGen,
+      },
+      activeStreamSource: sourceLabel,
+    });
+  },
   setAvailableSourcesForCurrentTrack: (sources) => set({ availableSourcesForCurrentTrack: sources }),
   setPreferredAudioProfile: (profile) => {
     set({ preferredAudioProfile: profile });
@@ -249,8 +279,18 @@ export const usePlayerStore = create<PlayerState>()(
         ? { type: 'artist' as const, name: `${track.artist} Radio` }
         : { type: 'custom' as const, name: track.title };
 
+    const isNewTrack = getTrackId(get().currentTrack) !== trackId;
+    const baseReset = isNewTrack
+      ? {
+          activeStreamIdentity: null,
+          activeStreamSource: null,
+          availableSourcesForCurrentTrack: [],
+        }
+      : {};
+
     if (existingIndex !== -1) {
       set({
+        ...baseReset,
         currentTrack: cleanTrack,
         currentIndex: existingIndex,
         isPlaying: true,
@@ -259,6 +299,7 @@ export const usePlayerStore = create<PlayerState>()(
     } else {
       // If queue is empty or song is not in queue, set it as current track at index 0
       set({
+        ...baseReset,
         currentTrack: cleanTrack,
         queue: [cleanTrack, ...queue],
         originalQueue: [cleanTrack, ...originalQueue],
