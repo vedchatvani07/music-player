@@ -113,6 +113,7 @@ use db::*;
 
 pub mod providers;
 pub mod stream_proxy;
+pub mod auro_overlay;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct EngineState {
@@ -647,6 +648,7 @@ async fn update_tray_menu(
         let next_i = MenuItem::with_id(&app, "next", "Next Track", true, None::<&str>).map_err(|e| e.to_string())?;
         let prev_i = MenuItem::with_id(&app, "prev", "Previous Track", true, None::<&str>).map_err(|e| e.to_string())?;
         let sep2 = PredefinedMenuItem::separator(&app).map_err(|e| e.to_string())?;
+        let auro_toggle_i = MenuItem::with_id(&app, "toggle_auro", "Toggle AURØ", true, None::<&str>).map_err(|e| e.to_string())?;
         let show_i = MenuItem::with_id(&app, "show", "Show MELØ", true, None::<&str>).map_err(|e| e.to_string())?;
         let quit_i = MenuItem::with_id(&app, "quit", "Quit", true, None::<&str>).map_err(|e| e.to_string())?;
 
@@ -659,6 +661,7 @@ async fn update_tray_menu(
                 &next_i,
                 &prev_i,
                 &sep2,
+                &auro_toggle_i,
                 &show_i,
                 &quit_i,
             ],
@@ -671,6 +674,7 @@ async fn update_tray_menu(
 
 #[tauri::command]
 async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
+    auro_overlay::destroy_auro_overlay(&app);
     app.exit(0);
     Ok(())
 }
@@ -2851,6 +2855,19 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    if event.state() == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        if let Ok(target) = "ctrl+shift+l".parse::<tauri_plugin_global_shortcut::Shortcut>() {
+                            if shortcut == &target {
+                                auro_overlay::toggle_auro_overlay(app);
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
         .manage(Mutex::new(EngineState::default()))
         .register_asynchronous_uri_scheme_protocol("melostream", |_ctx, request, responder| {
             // Handle OPTIONS preflight requests immediately with 204 No Content
@@ -2982,7 +2999,11 @@ pub fn run() {
                         if close_to_tray != "false" {
                             api.prevent_close();
                             let _ = window_clone.hide();
+                        } else {
+                            auro_overlay::destroy_auro_overlay(&app_handle);
                         }
+                    } else if let tauri::WindowEvent::Destroyed = event {
+                        auro_overlay::destroy_auro_overlay(&app_handle);
                     }
                 });
 
@@ -2999,6 +3020,7 @@ pub fn run() {
             let next_i = MenuItem::with_id(app, "next", "Next Track", true, None::<&str>)?;
             let prev_i = MenuItem::with_id(app, "prev", "Previous Track", true, None::<&str>)?;
             let sep2 = PredefinedMenuItem::separator(app)?;
+            let auro_toggle_i = MenuItem::with_id(app, "toggle_auro", "Toggle AURØ", true, None::<&str>)?;
             let show_i = MenuItem::with_id(app, "show", "Show MELØ", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
 
@@ -3011,6 +3033,7 @@ pub fn run() {
                     &next_i,
                     &prev_i,
                     &sep2,
+                    &auro_toggle_i,
                     &show_i,
                     &quit_i,
                 ],
@@ -3031,7 +3054,11 @@ pub fn run() {
                                     let _ = window.set_focus();
                                 }
                             }
+                            "toggle_auro" => {
+                                auro_overlay::toggle_auro_overlay(app);
+                            }
                             "quit" => {
+                                auro_overlay::destroy_auro_overlay(app);
                                 app.exit(0);
                             }
                             "play_pause" => {
@@ -3114,9 +3141,15 @@ pub fn run() {
                 }
             });
 
+            // Register AURØ global shortcut (Ctrl+Shift+L)
+            auro_overlay::register_auro_global_shortcut(app.handle());
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            auro_overlay::set_auro_overlay_visible,
+            auro_overlay::emit_auro_frame,
+            auro_overlay::get_auro_state,
             minimize_window,
             maximize_window,
             close_window,

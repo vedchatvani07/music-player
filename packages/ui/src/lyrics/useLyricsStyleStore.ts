@@ -1,0 +1,135 @@
+import { create } from 'zustand';
+import { persist } from 'zustand/middleware';
+import { LyricStyleId } from './types';
+
+export const ALL_LYRIC_STYLES: LyricStyleId[] = [
+  'ship',
+  'fisheye',
+  'visual',
+  'fisheye_visual',
+  'codestyle',
+  'codestyle_visual',
+  'branches',
+  'web',
+  'constellation',
+  'native',
+];
+
+interface LyricsStyleState {
+  selectionMode: 'auto' | 'fixed';
+  fixedStyleId: LyricStyleId;
+  pinnedTrackStyles: Record<string, LyricStyleId>;
+  viewMode: 'animated' | 'classic';
+  timingOffsets: Record<string, number>; // in seconds, e.g. -0.2 or +0.1
+  cinemaFullscreen: boolean;
+
+  setSelectionMode: (mode: 'auto' | 'fixed') => void;
+  setFixedStyleId: (style: LyricStyleId) => void;
+  pinTrackStyle: (trackId: string, style: LyricStyleId) => void;
+  unpinTrackStyle: (trackId: string) => void;
+  setViewMode: (mode: 'animated' | 'classic') => void;
+  toggleViewMode: () => void;
+  setTimingOffset: (trackId: string, offsetSeconds: number) => void;
+  nudgeTimingOffset: (trackId: string, deltaSeconds: number) => void;
+  resetTimingOffset: (trackId: string) => void;
+  setCinemaFullscreen: (fullscreen: boolean) => void;
+  toggleCinemaFullscreen: () => void;
+  resolveStyleForTrack: (trackId?: string) => LyricStyleId;
+}
+
+/**
+ * Fast deterministic 32-bit FNV-1a hash
+ */
+function fnv1a(str: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+export const useLyricsStyleStore = create<LyricsStyleState>()(
+  persist(
+    (set, get) => ({
+      selectionMode: 'auto',
+      fixedStyleId: 'ship',
+      pinnedTrackStyles: {},
+      viewMode: 'classic',
+      timingOffsets: {},
+      cinemaFullscreen: false,
+
+      setSelectionMode: (selectionMode) => set({ selectionMode }),
+      setFixedStyleId: (fixedStyleId) => set({ fixedStyleId }),
+
+      pinTrackStyle: (trackId, style) => {
+        if (!trackId) return;
+        const current = { ...get().pinnedTrackStyles };
+        current[trackId] = style;
+
+        // LRU cap at 300 entries
+        const keys = Object.keys(current);
+        if (keys.length > 300) {
+          delete current[keys[0]];
+        }
+        set({ pinnedTrackStyles: current });
+      },
+
+      unpinTrackStyle: (trackId) => {
+        if (!trackId) return;
+        const current = { ...get().pinnedTrackStyles };
+        delete current[trackId];
+        set({ pinnedTrackStyles: current });
+      },
+
+      setViewMode: (viewMode) => set({ viewMode }),
+      toggleViewMode: () =>
+        set((state) => ({ viewMode: state.viewMode === 'animated' ? 'classic' : 'animated' })),
+
+      setTimingOffset: (trackId, offsetSeconds) => {
+        if (!trackId) return;
+        const clamped = Math.max(-3.0, Math.min(3.0, Math.round(offsetSeconds * 10) / 10));
+        set((state) => ({
+          timingOffsets: { ...state.timingOffsets, [trackId]: clamped },
+        }));
+      },
+
+      nudgeTimingOffset: (trackId, deltaSeconds) => {
+        if (!trackId) return;
+        const current = get().timingOffsets[trackId] || 0;
+        const next = Math.max(-3.0, Math.min(3.0, Math.round((current + deltaSeconds) * 10) / 10));
+        set((state) => ({
+          timingOffsets: { ...state.timingOffsets, [trackId]: next },
+        }));
+      },
+
+      resetTimingOffset: (trackId) => {
+        if (!trackId) return;
+        const current = { ...get().timingOffsets };
+        delete current[trackId];
+        set({ timingOffsets: current });
+      },
+
+      setCinemaFullscreen: (cinemaFullscreen) => set({ cinemaFullscreen }),
+      toggleCinemaFullscreen: () =>
+        set((state) => ({ cinemaFullscreen: !state.cinemaFullscreen })),
+
+      resolveStyleForTrack: (trackId?: string): LyricStyleId => {
+        if (!trackId) return get().fixedStyleId;
+        const pinned = get().pinnedTrackStyles[trackId];
+        if (pinned) return pinned;
+
+        if (get().selectionMode === 'fixed') {
+          return get().fixedStyleId;
+        }
+
+        // Auto-Variety: deterministic distribution across all 10 styles
+        const idx = fnv1a(trackId) % ALL_LYRIC_STYLES.length;
+        return ALL_LYRIC_STYLES[idx];
+      },
+    }),
+    {
+      name: 'melo-lyrics-style-settings',
+    }
+  )
+);

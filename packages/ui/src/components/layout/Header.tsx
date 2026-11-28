@@ -6,6 +6,7 @@ import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings
 import { useAuthStore } from '../../store/useAuthStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import { AuroControlPopover } from '../auro/AuroControlPopover';
 
 export function Header() {
   const { user, logout } = useAuthStore();
@@ -96,6 +97,9 @@ export function Header() {
             {isInRoom ? `Jam · ${roomCode}` : 'Listen Together'}
           </span>
         </button>
+
+        {/* AURØ Ambient Lighting Popover */}
+        <AuroControlPopover />
 
         {/* Quick Settings Icon Button */}
         <button

@@ -17,6 +17,7 @@ import {
   useCoverColors,
   EqualizerBars,
   LyricsView,
+  AnimatedLyricsStage,
   NowPlayingProgressBar,
   fetchFastItunesArtwork,
   getCachedArtwork,
@@ -1050,27 +1051,14 @@ export function NowPlayingPage() {
 
         {/* ── TAB 2: LYRICS ─────────────────────────────────────────────── */}
         {activeTab === 'lyrics' && (
-          <div className="flex-1 overflow-hidden relative">
-            {isLyricsLoading ? (
-              <div className="flex flex-col items-center justify-center h-full gap-3 py-16 text-zinc-400">
-                <Mic2 className="w-8 h-8 text-primary animate-pulse" />
-                <p className="text-xs">Fetching synchronized lyrics...</p>
-              </div>
-            ) : lyricsData?.lyrics && lyricsData.lyrics.length > 0 ? (
-              <LyricsView
-                lyricsData={lyricsData}
-                isPlaying={isPlaying}
-                onSeek={seek}
-              />
-            ) : (
-              <div className="flex flex-col items-center justify-center h-full gap-2 py-16 text-center">
-                <Mic2 className="w-8 h-8 text-zinc-600 mb-1" />
-                <p className="text-sm font-semibold text-zinc-300">No lyrics available for this track</p>
-                <p className="text-xs text-zinc-500 max-w-xs">
-                  We couldn&apos;t find matching synchronized lyrics for &quot;{currentTrack.title}&quot;.
-                </p>
-              </div>
-            )}
+          <div className="flex-1 min-h-0 h-full relative overflow-hidden flex flex-col">
+            <AnimatedLyricsStage
+              lyricsData={lyricsData}
+              currentTrack={currentTrack}
+              isPlaying={isPlaying}
+              onSeek={seek}
+              isLoading={isLyricsLoading}
+            />
           </div>
         )}
 

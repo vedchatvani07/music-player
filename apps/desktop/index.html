@@ -9,6 +9,24 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800;900&display=swap" rel="stylesheet" />
+    <script>
+      if (window.location.href.indexOf('overlay=auro') !== -1) {
+        document.documentElement.classList.add('auro-overlay-root');
+      }
+    </script>
+    <style>
+      html.auro-overlay-root,
+      html.auro-overlay-root body,
+      html.auro-overlay-root #root {
+        background: transparent !important;
+        background-color: transparent !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100vw !important;
+        height: 100vh !important;
+        overflow: hidden !important;
+      }
+    </style>
   </head>
 
   <body>

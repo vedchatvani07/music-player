@@ -1,6 +1,6 @@
 /* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
 import React, { useEffect } from "react";
-import { MainLayout, Providers, useNavigationStore, useAuthStore, useLocalMusicStore, api, sqliteGetSetting } from "@melo/ui";
+import { MainLayout, Providers, useNavigationStore, useAuthStore, useLocalMusicStore, api, sqliteGetSetting, AuroOverlayApp } from "@melo/ui";
 import { HomePage } from "./pages/HomePage";
 import { SearchPage } from "./pages/SearchPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -94,6 +94,16 @@ function AppRouter() {
 }
 
 function App() {
+  // Dedicated Lightweight AURØ Overlay Window Route
+  const isAuroOverlay =
+    typeof window !== 'undefined' &&
+    (window.location.search.includes('overlay=auro') ||
+      window.location.hash.includes('overlay=auro') ||
+      window.location.href.includes('overlay=auro'));
+  if (isAuroOverlay) {
+    return <AuroOverlayApp />;
+  }
+
   const { token, user, setAuth, updateUser } = useAuthStore();
   const navigate = useNavigationStore((s) => s.navigate);
 

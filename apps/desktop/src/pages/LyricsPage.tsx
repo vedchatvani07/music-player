@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { usePlayerStore, useAudioPlayer, useLyrics, LyricsView, Track } from '@melo/ui';
+import { usePlayerStore, useAudioPlayer, useLyrics, AnimatedLyricsStage, Track } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { Music2, Sparkles, ChevronDown, Disc3 } from 'lucide-react';
 import { motion } from 'framer-motion';
@@ -98,36 +98,14 @@ export function LyricsPage() {
       </div>
 
       {/* Main Lyrics Area */}
-      <div className="flex-grow overflow-hidden relative">
-        {isLoading ? (
-          <div className="p-8 space-y-5 max-w-xl">
-            {[1, 2, 3, 4, 5, 6, 7].map((i) => (
-              <div
-                key={i}
-                className="h-8 melo-skeleton rounded-lg"
-                style={{ width: `${Math.min(95, 40 + i * 9)}%` }}
-              />
-            ))}
-          </div>
-        ) : lyricsData && lyricsData.lyrics && lyricsData.lyrics.length > 0 ? (
-          <LyricsView
-            lyricsData={lyricsData}
-            isPlaying={isPlaying}
-            onSeek={seek}
-          />
-        ) : (
-          <div className="flex flex-col items-center justify-center h-3/4 text-center p-8">
-            <div className="p-8 sm:p-10 rounded-3xl max-w-md border border-white/10 bg-white/[0.02] shadow-2xl">
-              <div className="w-12 h-12 rounded-full bg-white/5 flex items-center justify-center mx-auto mb-4">
-                <Music2 className="w-6 h-6 text-zinc-500" />
-              </div>
-              <h3 className="text-xl font-bold text-white mb-2">Lyrics not found</h3>
-              <p className="text-xs sm:text-sm text-zinc-400">
-                Time-synced lyrics are unavailable for this specific track. Try another song or enjoy the audio visualizer!
-              </p>
-            </div>
-          </div>
-        )}
+      <div className="flex-grow min-h-0 overflow-hidden relative flex flex-col">
+        <AnimatedLyricsStage
+          lyricsData={lyricsData}
+          currentTrack={activeTrack}
+          isPlaying={isPlaying}
+          onSeek={seek}
+          isLoading={isLoading}
+        />
       </div>
     </motion.div>
   );

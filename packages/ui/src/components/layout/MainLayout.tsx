@@ -22,6 +22,9 @@ import { FloatingReactionOverlay } from '../sync/FloatingReactionOverlay';
 import { useListenTogetherSync } from '../../hooks/useListenTogetherSync';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
+import { useAuroStore } from '../../store/useAuroStore';
+import { useAuroAudioTap } from '../../hooks/useAuroAudioTap';
+import { AuroEdgeCanvas } from '../auro/AuroEdgeCanvas';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
 
@@ -33,6 +36,12 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
 
   // Activate real-time synced playback for Listen Together / Jam sessions
   useListenTogetherSync();
+
+  // Run AURØ audio sampler and album art color extraction in parallel
+  useAuroAudioTap();
+
+  const auroEnabled = useAuroStore((s) => s.enabled);
+  const auroScope = useAuroStore((s) => s.scope);
 
   const coverUrl = currentTrack?.albumArt || (currentTrack as any)?.thumbnail || '';
   const coverColors = useCoverColors(coverUrl);
@@ -215,6 +224,13 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       <SpotlightModal />
       <ListenTogetherModal />
       <FloatingReactionOverlay />
+
+      {/* AURØ In-Window Edge Lighting */}
+      {auroEnabled && auroScope === 'window' && (
+        <div className="fixed inset-0 pointer-events-none z-50 overflow-hidden">
+          <AuroEdgeCanvas />
+        </div>
+      )}
     </div>
   );
 }

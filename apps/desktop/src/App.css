@@ -100,3 +100,16 @@ img, svg {
 .theme-matte [class*="blur-[140px]"] {
   display: none !important;
 }
+
+/* AURØ Desktop Overlay - Force 100% Transparent Root & Body */
+html.auro-overlay-root,
+html.auro-overlay-root body,
+html.auro-overlay-root #root {
+  background: transparent !important;
+  background-color: transparent !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  overflow: hidden !important;
+}

@@ -1,0 +1,70 @@
+import React from 'react';
+
+export type LyricStyleId =
+  | 'ship'
+  | 'fisheye'
+  | 'visual'
+  | 'fisheye_visual'
+  | 'codestyle'
+  | 'codestyle_visual'
+  | 'branches'
+  | 'web'
+  | 'constellation'
+  | 'native';
+
+export interface WordIconMatch {
+  id: string;
+  emoji: string;
+  icon?: React.ComponentType<{ className?: string; style?: React.CSSProperties }>;
+  accentColor: string;
+}
+
+export interface LyricWord {
+  text: string;
+  cleanText: string;
+  startMs: number;
+  endMs: number;
+  isEmphatic: boolean;
+  iconMatch: WordIconMatch | null;
+  wordIndex: number;
+  lineIndex: number;
+  clusterIndex: number;
+}
+
+export interface LyricLine {
+  id: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+  words: LyricWord[];
+  clusters: LyricWord[][];
+}
+
+export interface LyricTimeline {
+  mode: 'word_synced' | 'line_synced' | 'unsynced';
+  lines: LyricLine[];
+  plainLines: string[];
+  rawLrc?: string;
+}
+
+export interface PlaybackSnapshot {
+  activeLineIndex: number;
+  activeClusterIndex: number;
+  activeWordIndex: number;
+  wordProgress: number; // 0..1
+  lineProgress: number; // 0..1
+  isInstrumental: boolean;
+  gapProgress: number; // 0..1
+  activeLine: LyricLine | null;
+  activeWord: LyricWord | null;
+  activeCluster: LyricWord[] | null;
+}
+
+export interface LyricStyleProps {
+  timeline: LyricTimeline;
+  currentTimeRef: React.MutableRefObject<number>;
+  activeSnapshot: PlaybackSnapshot;
+  onSeek?: (seconds: number) => void;
+  showIcons?: boolean;
+  className?: string;
+}
