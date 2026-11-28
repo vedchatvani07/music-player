@@ -33,6 +33,7 @@ jobs:
         run: |
           mkdir -p apps/desktop/src-tauri/binaries
           mkdir -p apps/desktop/src-tauri/backend
+          touch apps/desktop/src-tauri/backend/.keep
 
       - name: Download & configure yt-dlp sidecar
         run: |
