@@ -2,17 +2,16 @@
   "name": "music-player-root",
   "private": true,
   "workspaces": [
-    "apps/*",
+    "apps/desktop",
     "packages/*"
   ],
   "scripts": {
-    "dev": "concurrently -n \"API,WEB\" -c \"magenta,cyan\" \"npm --workspace=apps/api run start:dev\" \"npm --workspace=apps/web run dev\"",
-    "start": "npm run dev",
-    "dev:api": "npm --workspace=apps/api run start:dev",
-    "build": "npm --workspace=apps/api run build && npm --workspace=apps/web run build",
-    "test": "npm run test:ui && npm run test:api",
+    "dev": "npm --workspace=apps/desktop run dev",
+    "start": "npm --workspace=apps/desktop run dev",
+    "build": "npm --workspace=apps/desktop run build",
+    "tauri": "npm --workspace=apps/desktop run tauri",
+    "test": "npm run test:ui",
     "test:ui": "vitest run",
-    "test:api": "npm --workspace=apps/api run test",
     "test:jam": "node scripts/test-jam-session.js",
     "test:bench": "node scripts/benchmark-audio-latency.js"
   },

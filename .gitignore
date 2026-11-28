@@ -1,4 +1,4 @@
-# Dependencies
+# ── Dependencies ──────────────────────────────────────────────────────────────
 node_modules/
 **/node_modules/
 /.pnp
@@ -9,32 +9,23 @@ node_modules/
 !.yarn/releases
 !.yarn/versions
 
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-
-# Next.js & Turborepo
-.next/
-/.next/
-apps/web/.next/
-/out/
-.turbo/
-.vercel/
-
-# Build outputs & caches
+# ── Build Outputs & Caches ───────────────────────────────────────────────────
 dist/
 **/dist/
 build/
-/build/
-/apps/api/dist/
-/apps/api/python-deps/
-/apps/api/bundled/
-/apps/api/.cache/
+**/build/
+out/
+**/out/
+.next/
+**/.next/
+.turbo/
+.vercel/
 coverage/
-/coverage/
+**/coverage/
+*.tsbuildinfo
+next-env.d.ts
 
-# Rust / Tauri build artifacts & binaries
+# ── Rust & Tauri Build Artifacts ─────────────────────────────────────────────
 target/
 **/target/
 apps/desktop/src-tauri/target/
@@ -43,16 +34,20 @@ apps/desktop/src-tauri/backend/
 apps/desktop/assigned
 apps/desktop/eqInputGain
 
-# Executables, Installers, & Packages
+# ── Executables, Installers & Binaries ─────────────────────────────────────────
 *.exe
 *.msi
+*.nsis
 *.dmg
 *.AppImage
 *.deb
 *.apk
 *.iso
+MELØ_setup.exe
+MELO_setup.exe
+MELÃ˜_setup.exe
 
-# Local Databases & Storage
+# ── Local Databases & SQLite Storage ─────────────────────────────────────────
 *.db
 *.sqlite
 *.sqlite3
@@ -61,17 +56,19 @@ apps/desktop/eqInputGain
 *.sqlite-wal
 *.sqlite-shm
 
-# Logs, temporary files, & dumps
+# ── Logs, Debug & Temporary Files ────────────────────────────────────────────
 *.log
 *.log*
+melo_debug.log
 *.tmp
 *.bak
+*.orig
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# Environment files, secrets & cookies
+# ── Environment Files, Secrets & Cookies ─────────────────────────────────────
 .env
 .env.*
 .env*.local
@@ -80,41 +77,37 @@ yarn-error.log*
 *cookies*.txt
 cookies.txt
 
-# Documents & History
+# ── Local Documents & Chat Exports (Saved locally, not on GitHub) ─────────────
 *.docx
 Chat_History.docx
+web_scrapper.docx
 create_web_scrapper_doc.py
 export_chat_to_word.py
 
-# Media files & test captures
-*.mp4
-*.mp3
-*.wav
-*.flac
-*.m4a
-*.ogg
-*.webm
-*.avi
-*.mkv
-
-# External/Vendor references
-LastWave-Native-main/
-
-# Misc & OS files
+# ── OS & IDE Clutter ──────────────────────────────────────────────────────────
 .DS_Store
 Thumbs.db
-*.tsbuildinfo
-next-env.d.ts
-
-# IDEs and Editors
+desktop.ini
 .idea/
 .vscode/
 *.swp
 *.swo
 
-# AI Agent files
-*.md
-!README.md
+# ── Reference & Temporary Folders ────────────────────────────────────────────
+LastWave-Native-main/
+_references/
+adapters/
+scratch/
+MELO_FULL_SYSTEM_SNAPSHOT.md
+MELO_PART_*.md
+web_scrapper.md
+Chat_History_Session_Oct13_2026.md
+GSD-STYLE.md
+MELO_exe_document.md
+PROJECT_RULES.md
+design.md
+
+# ── Agent System Dirs ────────────────────────────────────────────────────────
 .agent/
 .agents/
 .gemini/
