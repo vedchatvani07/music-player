@@ -39,13 +39,13 @@ jobs:
           echo "Fetching official yt-dlp_macos Universal executable..."
           curl -fsSL -o /tmp/yt-dlp_macos https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos
           chmod +x /tmp/yt-dlp_macos
-          
+
           # Populate all Darwin target triples expected by Tauri
           cp /tmp/yt-dlp_macos apps/desktop/src-tauri/binaries/yt-dlp-aarch64-apple-darwin
           cp /tmp/yt-dlp_macos apps/desktop/src-tauri/binaries/yt-dlp-x86_64-apple-darwin
           cp /tmp/yt-dlp_macos apps/desktop/src-tauri/binaries/yt-dlp-universal-apple-darwin
           chmod +x apps/desktop/src-tauri/binaries/yt-dlp-*
-          
+
           echo "yt-dlp sidecar architecture check:"
           file apps/desktop/src-tauri/binaries/yt-dlp-*
 
@@ -53,27 +53,27 @@ jobs:
         run: |
           echo "Fetching official Node.js standalone binaries for Darwin (ARM64 & x64)..."
           NODE_VERSION="v22.14.0"
-          
+
           mkdir -p /tmp/node_arm64 /tmp/node_x64
           curl -fsSL https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-arm64.tar.gz | tar -xz -C /tmp/node_arm64 --strip-components=1
           curl -fsSL https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-darwin-x64.tar.gz | tar -xz -C /tmp/node_x64 --strip-components=1
-          
+
           cp /tmp/node_arm64/bin/node apps/desktop/src-tauri/binaries/node-aarch64-apple-darwin
           cp /tmp/node_x64/bin/node apps/desktop/src-tauri/binaries/node-x86_64-apple-darwin
-          
+
           # Combine into Universal binary with lipo
           lipo -create \
             apps/desktop/src-tauri/binaries/node-aarch64-apple-darwin \
             apps/desktop/src-tauri/binaries/node-x86_64-apple-darwin \
             -output apps/desktop/src-tauri/binaries/node-universal-apple-darwin
-            
+
           chmod +x apps/desktop/src-tauri/binaries/node-*
-          
+
           echo "Node sidecar architecture check:"
           file apps/desktop/src-tauri/binaries/node-*
 
       - name: Install dependencies
-        run: npm install
+        run: npm install --ignore-scripts
 
       - name: Build desktop frontend
         run: npm --workspace=apps/desktop run build
