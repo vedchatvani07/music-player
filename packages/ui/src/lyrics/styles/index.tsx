@@ -224,3 +224,5 @@ export * from './BranchesStyle';
 export * from './WebStyle';
 export * from './ConstellationStyle';
 export * from './NativeDesignStyle';
+export * from './constellations';
+export * from './spiderManEasterEgg';

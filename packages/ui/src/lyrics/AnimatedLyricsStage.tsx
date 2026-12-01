@@ -10,8 +10,6 @@ import React, {
 import {
   Sparkles,
   Tv,
-  Plus,
-  Minus,
   Music2,
 } from 'lucide-react';
 import { LyricsPayload } from '../types/lyrics';
@@ -89,8 +87,6 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
     viewMode,
     setViewMode,
     timingOffsets,
-    nudgeTimingOffset,
-    resetTimingOffset,
     setCinemaFullscreen,
     resolveStyleForTrack,
   } = useLyricsStyleStore();
@@ -112,7 +108,11 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
   }, [propTimeline, lyricsData]);
 
   // Current style configuration
-  const currentStyleId = resolveStyleForTrack(currentTrack?.id);
+  const currentStyleId = resolveStyleForTrack(currentTrack?.id, {
+    title: currentTrack?.title,
+    artist: currentTrack?.artist,
+    album: (currentTrack as any)?.album,
+  });
   const styleDef = useMemo(() => getLyricStyle(currentStyleId), [currentStyleId]);
   const StyleComponent = styleDef.component;
 
@@ -212,7 +212,11 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
     return (
       <div
         ref={classicContainerRef}
-        className="flex-1 min-h-0 w-full overflow-y-auto px-5 py-6 flex flex-col items-center gap-4 scroll-smooth select-none scrollbar-thin scrollbar-thumb-white/10"
+        className="flex-1 min-h-0 w-full overflow-y-auto px-6 sm:px-10 py-10 flex flex-col items-center gap-6 scroll-smooth select-none scrollbar-thin scrollbar-thumb-white/10"
+        style={{
+          maskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+          WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+        }}
       >
         {snapshot.isInstrumental && snapshot.activeLineIndex === -1 && (
           <div className="py-2 px-4 rounded-full bg-white/[0.05] border border-white/10 text-white/60 text-xs font-medium tracking-wide flex items-center gap-2 animate-pulse my-2">
@@ -223,7 +227,15 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
 
         {linesToRender.map((line, idx) => {
           const isActive = idx === snapshot.activeLineIndex;
-          const isPast = idx < snapshot.activeLineIndex;
+          const effectiveCenterIdx = snapshot.activeLineIndex >= 0 ? snapshot.activeLineIndex : 0;
+          const distance = Math.abs(idx - effectiveCenterIdx);
+          const isPast = idx < effectiveCenterIdx;
+
+          let blurClass = '';
+          if (!isActive) {
+            if (distance === 1) blurClass = 'blur-[0.8px]';
+            else if (distance >= 2) blurClass = 'blur-[2px]';
+          }
 
           return (
             <div
@@ -232,12 +244,12 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
                 lineRefs.current[idx] = el;
               }}
               onClick={() => onSeek && onSeek(line.startMs / 1000)}
-              className={`w-full max-w-xl text-center cursor-pointer transition-all duration-300 py-2 px-4 rounded-xl ${
+              className={`w-full max-w-xl text-center cursor-pointer transition-[transform,opacity,filter] duration-500 ease-out transform-gpu py-1.5 px-4 font-bold tracking-tight text-2xl sm:text-3xl ${
                 isActive
-                  ? 'text-white text-xl md:text-2xl font-bold bg-white/[0.08] border border-white/10 shadow-lg scale-[1.02]'
+                  ? 'scale-[1.04] -translate-y-0.5 opacity-100 text-white drop-shadow-[0_4px_20px_rgba(255,255,255,0.22)]'
                   : isPast
-                  ? 'text-white/45 text-base md:text-lg font-medium hover:text-white/70'
-                  : 'text-white/30 text-base md:text-lg font-medium hover:text-white/60'
+                  ? `scale-[0.97] translate-y-1 opacity-30 hover:opacity-65 text-zinc-500 ${blurClass}`
+                  : `scale-[0.96] translate-y-1.5 opacity-25 hover:opacity-65 text-zinc-500 ${blurClass}`
               }`}
             >
               {line.text}
@@ -303,34 +315,8 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
             </button>
           </div>
 
-          {/* Right: Timing Nudge + Monochrome AURØ Cinema Mode Button */}
+          {/* Right: Monochrome AURØ Cinema Mode Button */}
           <div className="flex items-center gap-2">
-            {hasLyrics && (
-              <div className="flex items-center rounded-full bg-white/[0.06] border border-white/10 p-0.5 text-xs text-white">
-                <button
-                  onClick={() => nudgeTimingOffset(trackId, -0.1)}
-                  className="px-1.5 py-0.5 hover:bg-white/15 rounded-full text-white/70 hover:text-white transition-colors cursor-pointer"
-                  title="Earlier (-0.1s)"
-                >
-                  <Minus className="w-3 h-3" />
-                </button>
-                <button
-                  onClick={() => resetTimingOffset(trackId)}
-                  className="px-1.5 py-0.5 font-mono text-[11px] text-white/90 hover:text-white cursor-pointer"
-                  title="Click to reset timing offset to 0.0s"
-                >
-                  {timingOffset > 0 ? `+${timingOffset.toFixed(1)}s` : `${timingOffset.toFixed(1)}s`}
-                </button>
-                <button
-                  onClick={() => nudgeTimingOffset(trackId, 0.1)}
-                  className="px-1.5 py-0.5 hover:bg-white/15 rounded-full text-white/70 hover:text-white transition-colors cursor-pointer"
-                  title="Later (+0.1s)"
-                >
-                  <Plus className="w-3 h-3" />
-                </button>
-              </div>
-            )}
-
             {/* Monochrome Cinema Mode Button (Zero AI Slop Gradient) */}
             <button
               onClick={() => setCinemaFullscreen(true)}
@@ -372,6 +358,9 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
                 activeSnapshot={snapshot}
                 onSeek={onSeek}
                 showIcons={styleDef.showIcons}
+                trackTitle={currentTrack?.title}
+                trackArtist={currentTrack?.artist}
+                trackAlbum={(currentTrack as any)?.album}
               />
             </div>
           </LyricsErrorBoundary>

@@ -24,6 +24,7 @@ import {
   TurntableVisualizer,
   isSameTrack,
   AudioSourceSwitcher,
+  isSpiderManTrack,
 } from '@melo/ui';
 import {
   Play,
@@ -97,6 +98,15 @@ export function NowPlayingPage() {
 
   const [coverFailed, setCoverFailed] = useState(false);
   const trackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id || currentTrack.title) : '';
+  const isSpiderMan = useMemo(
+    () =>
+      isSpiderManTrack(
+        currentTrack?.title,
+        currentTrack?.artist,
+        (currentTrack as any)?.album
+      ),
+    [currentTrack?.title, currentTrack?.artist, (currentTrack as any)?.album]
+  );
   useEffect(() => {
     setCoverFailed(false);
   }, [trackId]);
@@ -578,7 +588,11 @@ export function NowPlayingPage() {
             whileTap={{ scale: 0.92 }}
             onClick={togglePlay}
             disabled={isLoading}
-            className="w-14 h-14 flex items-center justify-center rounded-full bg-white text-black shadow-xl shadow-black/50 hover:bg-zinc-100 transition-all disabled:opacity-50 cursor-pointer"
+            className={`w-14 h-14 flex items-center justify-center rounded-full bg-white text-black shadow-xl shadow-black/50 hover:bg-zinc-100 transition-all duration-300 disabled:opacity-50 cursor-pointer ${
+              isSpiderMan
+                ? 'ring-2 ring-[#E11D48]/85 shadow-[0_0_22px_rgba(225,29,72,0.55),0_0_22px_rgba(37,99,235,0.55)]'
+                : ''
+            }`}
             title={isPlaying ? 'Pause' : 'Play'}
           >
             {isLoading ? (
@@ -606,9 +620,11 @@ export function NowPlayingPage() {
             whileHover={{ scale: 1.15, y: -2 }}
             whileTap={{ scale: 0.9 }}
             onClick={toggleAutoplay}
-            className={`p-2 rounded-xl transition-all duration-200 cursor-pointer ${
+            className={`p-2 rounded-xl transition-all duration-300 cursor-pointer ${
               isAutoplayEnabled
-                ? 'text-cyan-400 bg-cyan-500/15 border border-cyan-500/30'
+                ? isSpiderMan
+                  ? 'text-[#E11D48] bg-[#E11D48]/15 border border-[#2563EB]/45 shadow-[0_0_12px_rgba(225,29,72,0.3)]'
+                  : 'text-cyan-400 bg-cyan-500/15 border border-cyan-500/30'
                 : 'text-zinc-400 hover:text-white'
             }`}
             title={isAutoplayEnabled ? 'Autoplay is active' : 'Autoplay is paused'}
@@ -621,9 +637,11 @@ export function NowPlayingPage() {
             whileHover={{ scale: 1.15, y: -2 }}
             whileTap={{ scale: 0.9 }}
             onClick={handleToggleRepeat}
-            className={`p-2 rounded-xl transition-all duration-200 cursor-pointer relative ${
+            className={`p-2 rounded-xl transition-all duration-300 cursor-pointer relative ${
               repeatMode !== 'off'
-                ? 'text-primary bg-primary/20 border border-primary/30 shadow-sm'
+                ? isSpiderMan
+                  ? 'text-[#60A5FA] bg-[#2563EB]/20 border border-[#E11D48]/45 shadow-[0_0_12px_rgba(37,99,235,0.3)]'
+                  : 'text-primary bg-primary/20 border border-primary/30 shadow-sm'
                 : 'text-zinc-400 hover:text-white'
             }`}
             title={

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { LyricStyleId } from './types';
+import { isSpiderManTrack } from './styles/spiderManEasterEgg';
 
 export const ALL_LYRIC_STYLES: LyricStyleId[] = [
   'ship',
@@ -34,7 +35,10 @@ interface LyricsStyleState {
   resetTimingOffset: (trackId: string) => void;
   setCinemaFullscreen: (fullscreen: boolean) => void;
   toggleCinemaFullscreen: () => void;
-  resolveStyleForTrack: (trackId?: string) => LyricStyleId;
+  resolveStyleForTrack: (
+    trackId?: string,
+    trackMeta?: { title?: string; artist?: string; album?: string }
+  ) => LyricStyleId;
 }
 
 /**
@@ -114,13 +118,24 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
       toggleCinemaFullscreen: () =>
         set((state) => ({ cinemaFullscreen: !state.cinemaFullscreen })),
 
-      resolveStyleForTrack: (trackId?: string): LyricStyleId => {
+      resolveStyleForTrack: (
+        trackId?: string,
+        trackMeta?: { title?: string; artist?: string; album?: string }
+      ): LyricStyleId => {
         if (!trackId) return get().fixedStyleId;
         const pinned = get().pinnedTrackStyles[trackId];
         if (pinned) return pinned;
 
         if (get().selectionMode === 'fixed') {
           return get().fixedStyleId;
+        }
+
+        // Spider-Man Easter Egg: Auto mode resolves directly to Web
+        if (
+          trackMeta &&
+          isSpiderManTrack(trackMeta.title, trackMeta.artist, trackMeta.album)
+        ) {
+          return 'web';
         }
 
         // Auto-Variety: deterministic distribution across all 10 styles

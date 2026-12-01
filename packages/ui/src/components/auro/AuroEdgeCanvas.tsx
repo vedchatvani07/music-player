@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { useAuroStore, AuroStyle } from '../../store/useAuroStore';
-import { getLatestAuroTelemetry } from '../../hooks/useAuroAudioTap';
+import { usePlayerStore } from '../../store/usePlayerStore';
+import { getLatestAuroTelemetry, resolveActiveAuroColors } from '../../hooks/useAuroAudioTap';
 
 export interface AuroFrameData {
   bass: number;
@@ -220,12 +221,9 @@ export const AuroEdgeCanvas: React.FC<AuroEdgeCanvasProps> = ({ className, exter
 
         const w = canvas.width;
         const h = canvas.height;
-        const hex1 = externalFrame
-          ? externalFrame.color1
-          : store.colorMode === 'album' ? store.albumColor1 : store.customColor1;
-        const hex2 = externalFrame
-          ? externalFrame.color2
-          : store.colorMode === 'album' ? store.albumColor2 : store.customColor2;
+        const [resolved1, resolved2] = resolveActiveAuroColors(store, usePlayerStore.getState().currentTrack);
+        const hex1 = externalFrame ? externalFrame.color1 : resolved1;
+        const hex2 = externalFrame ? externalFrame.color2 : resolved2;
 
         ctx2d.save();
         ctx2d.globalAlpha = stateRef.current.opacity * (externalFrame ? externalFrame.brightness : store.brightness);
@@ -356,12 +354,9 @@ export const AuroEdgeCanvas: React.FC<AuroEdgeCanvasProps> = ({ className, exter
       stateRef.current.beat += (telemetry.beat - stateRef.current.beat) * Math.min(1.0, dt * 12.0);
 
       // Color crossfade over ~1.5s
-      const hex1 = externalFrame
-        ? externalFrame.color1
-        : store.colorMode === 'album' ? store.albumColor1 : store.customColor1;
-      const hex2 = externalFrame
-        ? externalFrame.color2
-        : store.colorMode === 'album' ? store.albumColor2 : store.customColor2;
+      const [resolved1, resolved2] = resolveActiveAuroColors(store, usePlayerStore.getState().currentTrack);
+      const hex1 = externalFrame ? externalFrame.color1 : resolved1;
+      const hex2 = externalFrame ? externalFrame.color2 : resolved2;
 
       stateRef.current.targetC1 = hexToRgb(hex1);
       stateRef.current.targetC2 = hexToRgb(hex2);

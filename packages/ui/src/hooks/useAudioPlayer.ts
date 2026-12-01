@@ -8,6 +8,9 @@ import { YoutubeStreamProvider } from '../lib/providers/YoutubeStreamProvider';
 import { purgeCorruptedAudioCache, evictCachedAudio } from '../lib/audioCache';
 import api from '../lib/api';
 import { create } from 'zustand';
+import { useListenTogetherStore } from '../store/useListenTogetherStore';
+import { listenTogetherRelay } from '../lib/listenTogetherRelay';
+import { isApplyingRemoteSync } from './useListenTogetherSync';
 
 // ── Persistent Dual-Audio Nodes & Web Audio Engine ────────────────────────
 let audioA: HTMLAudioElement | null = null;
@@ -198,8 +201,14 @@ function startPlaybackStallWatchdog(track: Track | null) {
   }, 8000);
 }
 
+function isJamFollowerLocked(): boolean {
+  const jam = useListenTogetherStore.getState();
+  return jam.isInRoom && !jam.isHost && !jam.allowGuestControl;
+}
+
 async function checkAndPreloadNextTrack() {
   if (isPreloadingNext || isCrossfading) return;
+  if (useListenTogetherStore.getState().isInRoom) return;
   const { queue, currentIndex, repeatMode, queueSource, isAutoplayEnabled, currentTrack, appendAutoplayTracks } = usePlayerStore.getState();
   if (!currentTrack) return;
 
@@ -1590,7 +1599,9 @@ async function performCrossfade(nextTrack: Track, xfadeSec: number) {
   const prevActive = getActiveAudio();
   const standby = getStandbyAudio();
   if (!prevActive || !standby) {
-    usePlayerStore.getState().nextTrack();
+    if (!isJamFollowerLocked()) {
+      usePlayerStore.getState().nextTrack();
+    }
     return;
   }
 
@@ -2068,6 +2079,11 @@ function ensureGlobalListeners() {
       }
 
       lastTransitionTimestamp = Date.now();
+      if (isJamFollowerLocked()) {
+        console.log('[AudioPlayer] Track ended in Host-Only Jam room. Waiting for Host next track.');
+        usePlayerStore.getState().setIsPlaying(false);
+        return;
+      }
       console.log('[AudioPlayer] Track ended naturally. Advancing to next track in queue...');
       usePlayerStore.getState().nextTrack();
     };
@@ -2104,6 +2120,7 @@ function ensureGlobalListeners() {
 
       // Stalled-near-end check: ONLY apply when crossfade is disabled (0s) and song reached final 1.2s!
       if (xfadeSec === 0 && cur >= 30 && elDur >= 35 && cur >= elDur * 0.95 && (elDur - cur) <= 1.2 && !isCrossfading && !isStartingCrossfade) {
+        if (isJamFollowerLocked()) return;
         console.warn(`[AudioPlayer] Stream stalled near the end (${cur.toFixed(1)}s / ${elDur}s). Advancing track.`);
         usePlayerStore.getState().nextTrack();
       }
@@ -2726,9 +2743,24 @@ function handlePlayPauseChange(isPlaying: boolean) {
       idleGain.gain.cancelScheduledValues(now);
       idleGain.gain.setValueAtTime(0.0001, now);
     }
-    if (!isChangingTrack && active && active.src && active.paused) {
+    const currentTrackId = currentTrack ? getTrackId(currentTrack) : null;
+    const needsStreamResolution =
+      !active ||
+      !active.src ||
+      active.readyState === 0 ||
+      Boolean(active.error) ||
+      (currentTrackId && currentLoadedTrackId !== currentTrackId);
+
+    if (!isChangingTrack && currentTrack && needsStreamResolution) {
+      if (!activeLoadingTrackId) {
+        fetchAndPlayStream(currentTrack);
+      }
+    } else if (!isChangingTrack && active && active.src && active.paused) {
       active.play().catch((err) => {
         console.warn('Playback interrupted:', err.message);
+        if (err?.name !== 'AbortError' && currentTrack && !activeLoadingTrackId) {
+          fetchAndPlayStream(currentTrack);
+        }
       });
     }
   } else {
@@ -3417,8 +3449,25 @@ export function useAudioPlayer() {
   const togglePlay = useCallback(() => {
     const { currentTrack, isPlaying, setIsPlaying } = usePlayerStore.getState();
     if (!currentTrack) return;
+
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && !isApplyingRemoteSync()) {
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      return;
+    }
+
     const nextPlaying = !isPlaying;
     setIsPlaying(nextPlaying);
+
+    // Instant Listen Together (Jam) PLAY/PAUSE broadcast (guarded by anti-echo lock)
+    if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl) && !isApplyingRemoteSync()) {
+      const liveTime = getCurrentAudioTime();
+      listenTogetherRelay.sendAction(nextPlaying ? 'PLAY' : 'PAUSE', {
+        currentTime: liveTime,
+        position: liveTime,
+        trackId: getTrackId(currentTrack),
+      });
+    }
     if (nextPlaying) {
       resumeAudioContext();
       if (audioCtx && gainA && gainB && !isCrossfading) {
@@ -3439,6 +3488,12 @@ export function useAudioPlayer() {
   }, []);
 
   const seek = useCallback((time: number) => {
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && !isApplyingRemoteSync()) {
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      return;
+    }
+
     lastSeekAtRef.current = Date.now();
     cancelDelayedPostPlayTasks();
     if (crossfadeRaf) {
@@ -3469,6 +3524,18 @@ export function useAudioPlayer() {
         console.warn('Seek error:', e);
       }
       useAudioStateStore.setState({ currentTime: validTime });
+
+      // Instant Listen Together (Jam) SEEK broadcast (guarded by anti-echo lock)
+      const jamState = useListenTogetherStore.getState();
+      if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl) && !isApplyingRemoteSync()) {
+        const curTrack = usePlayerStore.getState().currentTrack;
+        listenTogetherRelay.sendAction('SEEK', {
+          currentTime: validTime,
+          position: validTime,
+          trackId: curTrack ? getTrackId(curTrack) : undefined,
+        });
+      }
+
       if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
         import('@tauri-apps/api/core').then(({ invoke }) => {
           invoke('engine_seek', { positionSecs: validTime }).catch(() => {});
@@ -3478,7 +3545,7 @@ export function useAudioPlayer() {
       // If user seeks near the end of the track (within crossfadeDuration + 25s), prime next track onto standby immediately!
       const playerState = usePlayerStore.getState();
       const xfadeSec = Math.max(0, playerState.crossfadeDuration ?? 5);
-      if (dur > 0 && validTime >= Math.max(0, dur - (xfadeSec + 25))) {
+      if (!useListenTogetherStore.getState().isInRoom && dur > 0 && validTime >= Math.max(0, dur - (xfadeSec + 25))) {
         checkAndPreloadNextTrack();
         const nextTrack = playerState.queue[playerState.currentIndex + 1];
         if (nextTrack) {

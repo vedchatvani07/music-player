@@ -1,5 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useMemo } from 'react';
 import { LyricStyleProps } from '../types';
+import { usePlayerStore } from '../../store/usePlayerStore';
+import { isSpiderManTrack } from './spiderManEasterEgg';
 
 interface WordNode {
   x: number;
@@ -9,55 +11,40 @@ interface WordNode {
   text: string;
 }
 
-interface LegPoseDef {
-  bendMod: number[];
-  reachMod: number[];
-  angleOffset: number[];
+interface LegDef {
+  // Knee relative to joint
+  kneeOffsetX: number;
+  kneeOffsetY: number;
+  // Tip relative to knee
+  tipOffsetX: number;
+  tipOffsetY: number;
 }
-
-// 4 distinct beat-synced poses for the 8 legs
-const SPIDER_POSES: LegPoseDef[] = [
-  // 0: Balanced Stalking (natural predatory poise)
-  {
-    bendMod: [0, 0, 0, 0, 0, 0, 0, 0],
-    reachMod: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
-    angleOffset: [0, 0, 0, 0, 0, 0, 0, 0],
-  },
-  // 1: Crouched Tense (tucked in, sharp high knees ready to spring)
-  {
-    bendMod: [-0.35, -0.4, 0.4, 0.45, 0.35, 0.4, -0.4, -0.45],
-    reachMod: [0.82, 0.85, 0.84, 0.80, 0.82, 0.85, 0.84, 0.80],
-    angleOffset: [0.1, 0.08, -0.08, -0.1, -0.1, -0.08, 0.08, 0.1],
-  },
-  // 2: Reaching Hunting (front legs reaching forward, rear legs anchored back)
-  {
-    bendMod: [0.25, 0.2, -0.15, -0.3, -0.25, -0.2, 0.15, 0.3],
-    reachMod: [1.32, 1.25, 0.95, 0.9, 1.32, 1.25, 0.95, 0.9],
-    angleOffset: [-0.18, -0.12, 0.1, 0.15, 0.18, 0.12, -0.1, -0.15],
-  },
-  // 3: Radial Splay (fully extended along web spokes)
-  {
-    bendMod: [0.1, 0.15, -0.1, -0.15, -0.1, -0.15, 0.1, 0.15],
-    reachMod: [1.18, 1.22, 1.2, 1.15, 1.18, 1.22, 1.2, 1.15],
-    angleOffset: [-0.08, 0, 0.05, 0.1, 0.08, 0, -0.05, -0.1],
-  },
-];
 
 export const WebStyle: React.FC<LyricStyleProps> = ({
   activeSnapshot,
+  trackTitle,
+  trackArtist,
+  trackAlbum,
   className,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const { activeLine, activeWordIndex, wordProgress, isInstrumental } = activeSnapshot;
 
+  const playerTrack = usePlayerStore((s) => s.currentTrack);
+  const effectiveTitle = trackTitle ?? playerTrack?.title;
+  const effectiveArtist = trackArtist ?? playerTrack?.artist;
+  const effectiveAlbum = trackAlbum ?? (playerTrack as any)?.album;
+
+  const isSpiderMan = useMemo(() => {
+    return isSpiderManTrack(effectiveTitle, effectiveArtist, effectiveAlbum);
+  }, [effectiveTitle, effectiveArtist, effectiveAlbum]);
+
   const prevLineIdRef = useRef<string | null>(null);
   const fadeAlphaRef = useRef<number>(1.0);
   const lastTimeRef = useRef<number>(performance.now());
-  const currentPoseIdxRef = useRef<number>(0);
-  const targetPoseIdxRef = useRef<number>(0);
-  const poseTransitionRef = useRef<number>(1.0); // 0..1 lerp
   const lastWordIndexRef = useRef<number>(-1);
   const silkGlowPulseRef = useRef<number>(0);
+  const spiderManBlendRef = useRef<number>(isSpiderMan ? 1 : 0);
 
   useEffect(() => {
     let animId: number;
@@ -93,23 +80,23 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
       const currentLineId = activeLine?.id || (activeLine?.text ?? null);
       if (currentLineId !== prevLineIdRef.current) {
         prevLineIdRef.current = currentLineId;
-        fadeAlphaRef.current = 0.2;
+        fadeAlphaRef.current = 0.25;
       } else {
-        fadeAlphaRef.current = Math.min(1.0, fadeAlphaRef.current + dt * 3.2);
+        fadeAlphaRef.current = Math.min(1.0, fadeAlphaRef.current + dt * 3.5);
       }
 
-      // Check new word arrival -> trigger next pose & silk glow pulse
+      // Check new word arrival -> trigger pulse
       if (activeWordIndex !== lastWordIndexRef.current) {
         lastWordIndexRef.current = activeWordIndex;
-        currentPoseIdxRef.current = targetPoseIdxRef.current;
-        targetPoseIdxRef.current = (targetPoseIdxRef.current + 1) % SPIDER_POSES.length;
-        poseTransitionRef.current = 0;
         silkGlowPulseRef.current = 1.0;
       }
 
-      // Progress pose transition (lerp over ~240ms)
-      poseTransitionRef.current = Math.min(1.0, poseTransitionRef.current + dt * 4.16);
-      silkGlowPulseRef.current = Math.max(0, silkGlowPulseRef.current - dt * 2.5);
+      silkGlowPulseRef.current = Math.max(0, silkGlowPulseRef.current - dt * 2.6);
+
+      // Smooth transition for Spider-Man Easter egg toggle
+      const targetSpiderBlend = isSpiderMan ? 1.0 : 0.0;
+      spiderManBlendRef.current += (targetSpiderBlend - spiderManBlendRef.current) * Math.min(1.0, dt * 5.0);
+      const easterEggActive = spiderManBlendRef.current > 0.05;
 
       ctx.globalAlpha = fadeAlphaRef.current;
 
@@ -118,8 +105,8 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
 
       // ── Radial Word Node Layout ──
       const nodes: WordNode[] = [];
-      const innerRadius = Math.max(105, minDimension * 0.27);
-      const outerRadius = Math.max(175, minDimension * 0.44);
+      const innerRadius = Math.max(110, minDimension * 0.27);
+      const outerRadius = Math.max(180, minDimension * 0.45);
 
       for (let i = 0; i < count; i++) {
         const angleSpread = count <= 4 ? Math.PI * 1.4 : Math.PI * 1.85;
@@ -149,20 +136,45 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
           const isCurrentSpoke = i === activeWordIndex;
           const spokeProgress = isCurrentSpoke ? Math.max(0.1, Math.min(1, wordProgress)) : 1;
 
-          // Radiating silk-strand glow on arrival
-          if (isCurrentSpoke && silkGlowPulseRef.current > 0.05) {
-            ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 * silkGlowPulseRef.current})`;
-            ctx.lineWidth = 4.0;
-            ctx.beginPath();
-            ctx.moveTo(centerX, centerY);
-            ctx.lineTo(node.x, node.y);
-            ctx.stroke();
-          }
+          // Glowing silk gradient when Spider-Man easter egg active
+          if (isCurrentSpoke) {
+            if (easterEggActive) {
+              const grad = ctx.createLinearGradient(centerX, centerY, node.x, node.y);
+              grad.addColorStop(0, '#E11D48'); // Crimson red
+              grad.addColorStop(1, '#2563EB'); // Electric blue
 
-          ctx.strokeStyle = isCurrentSpoke
-            ? 'rgba(255, 255, 255, 0.85)'
-            : 'rgba(255, 255, 255, 0.22)';
-          ctx.lineWidth = isCurrentSpoke ? 1.8 : 1.0;
+              if (silkGlowPulseRef.current > 0.05) {
+                ctx.strokeStyle = `rgba(225, 29, 72, ${0.45 * silkGlowPulseRef.current})`;
+                ctx.lineWidth = 4.5;
+                ctx.beginPath();
+                ctx.moveTo(centerX, centerY);
+                ctx.lineTo(node.x, node.y);
+                ctx.stroke();
+              }
+
+              ctx.strokeStyle = grad;
+              ctx.lineWidth = 2.2;
+              ctx.shadowColor = 'rgba(225, 29, 72, 0.7)';
+              ctx.shadowBlur = 10;
+            } else {
+              if (silkGlowPulseRef.current > 0.05) {
+                ctx.strokeStyle = `rgba(255, 255, 255, ${0.4 * silkGlowPulseRef.current})`;
+                ctx.lineWidth = 4.0;
+                ctx.beginPath();
+                ctx.moveTo(centerX, centerY);
+                ctx.lineTo(node.x, node.y);
+                ctx.stroke();
+              }
+
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.9)';
+              ctx.lineWidth = 1.8;
+              ctx.shadowBlur = 0;
+            }
+          } else {
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+            ctx.lineWidth = 1.0;
+            ctx.shadowBlur = 0;
+          }
 
           ctx.beginPath();
           ctx.moveTo(centerX, centerY);
@@ -171,6 +183,7 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
             centerY + (node.y - centerY) * spokeProgress
           );
           ctx.stroke();
+          ctx.shadowBlur = 0;
         }
 
         // B. Catenary Silk Web Strands connecting consecutive nodes
@@ -187,10 +200,21 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
           const cpX = centerX + (midX - centerX) * sagFactor;
           const cpY = centerY + (midY - centerY) * sagFactor;
 
-          ctx.strokeStyle = isCurrentSegment
-            ? 'rgba(255, 255, 255, 0.90)'
-            : 'rgba(255, 255, 255, 0.26)';
-          ctx.lineWidth = isCurrentSegment ? 2.0 : 1.1;
+          if (isCurrentSegment && easterEggActive) {
+            const grad = ctx.createLinearGradient(p1.x, p1.y, p2.x, p2.y);
+            grad.addColorStop(0, '#E11D48');
+            grad.addColorStop(1, '#2563EB');
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 2.2;
+            ctx.shadowColor = 'rgba(37, 99, 235, 0.6)';
+            ctx.shadowBlur = 8;
+          } else {
+            ctx.strokeStyle = isCurrentSegment
+              ? 'rgba(255, 255, 255, 0.92)'
+              : 'rgba(255, 255, 255, 0.24)';
+            ctx.lineWidth = isCurrentSegment ? 2.0 : 1.1;
+            ctx.shadowBlur = 0;
+          }
 
           ctx.beginPath();
           ctx.moveTo(p1.x, p1.y);
@@ -206,128 +230,306 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
             ctx.quadraticCurveTo(currentCpX, currentCpY, qx, qy);
           }
           ctx.stroke();
+          ctx.shadowBlur = 0;
         }
       }
 
-      // ── 2. Sculpted Geometric White Spider (Scaled ~1.7x Larger) ──
+      // ── 2. Realistic Sleek Emblem Spider ──
       ctx.save();
       ctx.translate(centerX, centerY);
 
-      // Spider dynamic scale (~1.7x baseline)
-      const spiderScale = Math.max(1.5, Math.min(2.1, minDimension / 360));
+      // Spider scale based on viewport
+      const spiderScale = Math.max(1.4, Math.min(2.0, minDimension / 380));
       ctx.scale(spiderScale, spiderScale);
 
-      // Interpolate between current and target pose (smoothstep easing)
-      const pT = poseTransitionRef.current;
-      const easeT = pT * pT * (3 - 2 * pT);
-      const poseA = SPIDER_POSES[currentPoseIdxRef.current];
-      const poseB = SPIDER_POSES[targetPoseIdxRef.current];
+      // Organic micro-animation: gentle predatory leg flex synced to music & clock
+      const breath = Math.sin(now * 0.0028) * 0.08;
+      const flexA = Math.sin(now * 0.0035) * 1.5;
+      const flexB = Math.cos(now * 0.0031) * 1.5;
 
-      // Base angles for 8 articulated legs
-      const legBaseConfigs = [
-        // Left legs (top to bottom)
-        { baseAngle: Math.PI * 0.78, baseReach: 32 },
-        { baseAngle: Math.PI * 0.94, baseReach: 36 },
-        { baseAngle: Math.PI * 1.10, baseReach: 34 },
-        { baseAngle: Math.PI * 1.25, baseReach: 28 },
-        // Right legs (top to bottom)
-        { baseAngle: Math.PI * 0.22, baseReach: 32 },
-        { baseAngle: Math.PI * 0.06, baseReach: 36 },
-        { baseAngle: -Math.PI * 0.10, baseReach: 34 },
-        { baseAngle: -Math.PI * 0.25, baseReach: 28 },
+      // 8 Articulated Curved Legs definitions (4 pairs: front 2 sweep forward/up, rear 2 sweep back/down)
+      // Segment 1 (joint -> knee), Segment 2 (knee -> razor tip)
+      const leftLegs: Array<{ jointX: number; jointY: number; kneeX: number; kneeY: number; tipX: number; tipY: number }> = [
+        // Leg 1 (Front): sweeps up and forward
+        {
+          jointX: -4.5,
+          jointY: -11,
+          kneeX: -16 + flexA,
+          kneeY: -22 + flexB,
+          tipX: -10 + flexA * 0.5,
+          tipY: -36 + flexB,
+        },
+        // Leg 2 (Upper-mid): sweeps wide up and outward
+        {
+          jointX: -6.0,
+          jointY: -7,
+          kneeX: -26 + flexB,
+          kneeY: -14 + flexA,
+          tipX: -22 + flexB * 0.5,
+          tipY: -26 + flexA,
+        },
+        // Leg 3 (Lower-mid): sweeps outward and downward
+        {
+          jointX: -6.0,
+          jointY: -2,
+          kneeX: -25 - flexA,
+          kneeY: 8 + flexB,
+          tipX: -18 - flexA * 0.5,
+          tipY: 24 + flexB,
+        },
+        // Leg 4 (Rear): sweeps sharp down and backward
+        {
+          jointX: -4.5,
+          jointY: 2,
+          kneeX: -15 - flexB,
+          kneeY: 17 + flexA,
+          tipX: -9 - flexB * 0.5,
+          tipY: 34 + flexA,
+        },
       ];
 
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.6;
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
+      // Mirror for right legs
+      const rightLegs = leftLegs.map((l) => ({
+        jointX: -l.jointX,
+        jointY: l.jointY,
+        kneeX: -l.kneeX,
+        kneeY: l.kneeY,
+        tipX: -l.tipX,
+        tipY: l.tipY,
+      }));
 
-      legBaseConfigs.forEach((leg, lIdx) => {
-        const bend =
-          poseA.bendMod[lIdx] * (1 - easeT) + poseB.bendMod[lIdx] * easeT;
-        const reachMultiplier =
-          poseA.reachMod[lIdx] * (1 - easeT) + poseB.reachMod[lIdx] * easeT;
-        const angleOff =
-          poseA.angleOffset[lIdx] * (1 - easeT) + poseB.angleOffset[lIdx] * easeT;
+      // Helper function to draw tapered 2-segment articulated leg
+      const drawArticulatedLeg = (
+        jointX: number,
+        jointY: number,
+        kneeX: number,
+        kneeY: number,
+        tipX: number,
+        tipY: number,
+        strokeColor: string,
+        glowColor?: string
+      ) => {
+        ctx.save();
+        if (glowColor) {
+          ctx.shadowColor = glowColor;
+          ctx.shadowBlur = 10;
+        }
 
-        const effectiveBase = leg.baseAngle + angleOff;
-        const totalReach = leg.baseReach * reachMultiplier;
-
-        // Articulated 2-segment leg with sharp angled knee and needle tip
-        const jointDist = 8.5;
-        const jointX = Math.cos(effectiveBase) * jointDist;
-        const jointY = Math.sin(effectiveBase) * jointDist;
-
-        const kneeAngle = effectiveBase + (lIdx < 4 ? -0.45 : 0.45) + bend;
-        const kneeLength = totalReach * 0.58;
-        const kneeX = jointX + Math.cos(kneeAngle) * kneeLength;
-        const kneeY = jointY + Math.sin(kneeAngle) * kneeLength;
-
-        const tipAngle = effectiveBase + (lIdx < 4 ? 0.35 : -0.35) - bend * 0.7;
-        const tipLength = totalReach * 0.65;
-        const tipX = kneeX + Math.cos(tipAngle) * tipLength;
-        const tipY = kneeY + Math.sin(tipAngle) * tipLength;
-
+        // Segment 1: Thicker coxa/femur
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 2.4;
+        ctx.lineCap = 'round';
         ctx.beginPath();
         ctx.moveTo(jointX, jointY);
-        ctx.lineTo(kneeX, kneeY);
-        ctx.lineTo(tipX, tipY);
+        ctx.quadraticCurveTo(
+          (jointX + kneeX) * 0.5 - 1.5,
+          (jointY + kneeY) * 0.5,
+          kneeX,
+          kneeY
+        );
+        ctx.stroke();
+
+        // Knee joint accent dot
+        ctx.fillStyle = strokeColor;
+        ctx.beginPath();
+        ctx.arc(kneeX, kneeY, 1.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Segment 2: Razor-tapered tibia/tarsus down to needle tip
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(kneeX, kneeY);
+        ctx.quadraticCurveTo(
+          (kneeX + tipX) * 0.5,
+          (kneeY + tipY) * 0.5 + 1.0,
+          tipX,
+          tipY
+        );
         ctx.stroke();
 
         // Needle tip highlight
-        ctx.fillStyle = '#FFFFFF';
         ctx.beginPath();
-        ctx.arc(tipX, tipY, 0.9, 0, Math.PI * 2);
+        ctx.arc(tipX, tipY, 0.75, 0, Math.PI * 2);
         ctx.fill();
-      });
 
-      // Spider Body: Cephalothorax, Chelicerae Fangs, and Tapered Abdomen
-      ctx.fillStyle = '#FFFFFF';
+        ctx.restore();
+      };
 
-      // 1. Sculpted Tapered Abdomen (rear shield tapering to fine spinneret)
-      ctx.beginPath();
-      ctx.moveTo(0, 4);
-      ctx.bezierCurveTo(-9.5, 6, -11, 16, 0, 24); // Left curve to point
-      ctx.bezierCurveTo(11, 16, 9.5, 6, 0, 4);   // Right curve to point
-      ctx.closePath();
-      ctx.fill();
+      // Helper function to draw half of the sculpted spider body
+      const drawBodyHalf = (isLeft: boolean, fillColor: string, strokeColor: string, glowColor?: string) => {
+        ctx.save();
+        if (glowColor) {
+          ctx.shadowColor = glowColor;
+          ctx.shadowBlur = 12;
+        }
 
-      // Negative-Space Center Slit on Abdomen
-      ctx.strokeStyle = '#090A0E';
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      ctx.moveTo(0, 8);
-      ctx.lineTo(0, 19);
-      ctx.stroke();
+        const sign = isLeft ? -1 : 1;
 
-      // 2. Round Muscular Cephalothorax (Head)
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(0, -6, 6.8, 0, Math.PI * 2);
-      ctx.fill();
+        // 1. Angular sculpted cephalothorax (head/thorax)
+        ctx.fillStyle = fillColor;
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 1.0;
 
-      // 3. Sharp Chelicerae / Glowing Fangs
-      ctx.beginPath();
-      ctx.moveTo(-3, -12);
-      ctx.lineTo(-1.2, -16.5);
-      ctx.lineTo(0, -12);
-      ctx.lineTo(1.2, -16.5);
-      ctx.lineTo(3, -12);
-      ctx.closePath();
-      ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(0, -18); // Top crest
+        ctx.lineTo(sign * 2.5, -23); // Sharp pedipalp / fang
+        ctx.lineTo(sign * 4.0, -17);
+        ctx.lineTo(sign * 7.5, -10); // Shoulder
+        ctx.lineTo(sign * 6.5, -3);  // Mid-thorax
+        ctx.lineTo(sign * 3.0, 0);   // Waist (pedicel)
+        ctx.lineTo(0, 0);            // Centerline
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
 
-      // 4. Glowing Red/White Eyes
-      ctx.fillStyle = '#090A0E';
-      ctx.beginPath();
-      ctx.arc(-2.4, -7.5, 1.2, 0, Math.PI * 2);
-      ctx.arc(2.4, -7.5, 1.2, 0, Math.PI * 2);
-      ctx.fill();
+        // 2. Pointed teardrop abdomen
+        ctx.beginPath();
+        ctx.moveTo(0, 1);
+        ctx.lineTo(sign * 4.0, 2);
+        ctx.bezierCurveTo(
+          sign * 9.5, 6 + breath * 4,
+          sign * 8.5, 18,
+          0, 26 // Razor-sharp spinneret tip
+        );
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
 
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.arc(-2.4, -7.5, 0.5, 0, Math.PI * 2);
-      ctx.arc(2.4, -7.5, 0.5, 0, Math.PI * 2);
-      ctx.fill();
+        // 3. Specular inner emblem highlight ridge
+        ctx.strokeStyle = strokeColor;
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(sign * 2.0, -12);
+        ctx.lineTo(sign * 4.0, -8);
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.moveTo(sign * 2.5, 5);
+        ctx.lineTo(sign * 4.5, 12);
+        ctx.lineTo(sign * 1.5, 20);
+        ctx.stroke();
+
+        ctx.restore();
+      };
+
+      if (easterEggActive) {
+        // ── SPIDER-MAN 50/50 CENTERLINE SPLIT ──
+        // Left Half: Crimson Red (#E11D48) with red outer glow
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(-100, -100, 100, 200);
+        ctx.clip();
+
+        // Left legs
+        leftLegs.forEach((l) => {
+          drawArticulatedLeg(
+            l.jointX,
+            l.jointY,
+            l.kneeX,
+            l.kneeY,
+            l.tipX,
+            l.tipY,
+            '#E11D48',
+            'rgba(225, 29, 72, 0.55)'
+          );
+        });
+
+        // Left body
+        drawBodyHalf(
+          true,
+          '#E11D48',
+          '#FDA4AF',
+          'rgba(225, 29, 72, 0.65)'
+        );
+        ctx.restore();
+
+        // Right Half: Electric Blue (#2563EB) with blue outer glow
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, -100, 100, 200);
+        ctx.clip();
+
+        // Right legs
+        rightLegs.forEach((l) => {
+          drawArticulatedLeg(
+            l.jointX,
+            l.jointY,
+            l.kneeX,
+            l.kneeY,
+            l.tipX,
+            l.tipY,
+            '#2563EB',
+            'rgba(37, 99, 235, 0.55)'
+          );
+        });
+
+        // Right body
+        drawBodyHalf(
+          false,
+          '#2563EB',
+          '#93C5FD',
+          'rgba(37, 99, 235, 0.65)'
+        );
+        ctx.restore();
+
+        // Centerline fine seam
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.4)';
+        ctx.lineWidth = 0.8;
+        ctx.beginPath();
+        ctx.moveTo(0, -18);
+        ctx.lineTo(0, 26);
+        ctx.stroke();
+      } else {
+        // ── DEFAULT OBSIDIAN-GUNMETAL REALISTIC SPIDER ──
+        // Legs (Sleek silver-white with fine specular highlights)
+        leftLegs.forEach((l) => {
+          drawArticulatedLeg(
+            l.jointX,
+            l.jointY,
+            l.kneeX,
+            l.kneeY,
+            l.tipX,
+            l.tipY,
+            'rgba(255, 255, 255, 0.92)',
+            'rgba(255, 255, 255, 0.25)'
+          );
+        });
+
+        rightLegs.forEach((l) => {
+          drawArticulatedLeg(
+            l.jointX,
+            l.jointY,
+            l.kneeX,
+            l.kneeY,
+            l.tipX,
+            l.tipY,
+            'rgba(255, 255, 255, 0.92)',
+            'rgba(255, 255, 255, 0.25)'
+          );
+        });
+
+        // Body: Left & Right halves with metallic dark gradient & silver rim
+        drawBodyHalf(
+          true,
+          '#1C202A',
+          'rgba(255, 255, 255, 0.85)',
+          'rgba(255, 255, 255, 0.2)'
+        );
+        drawBodyHalf(
+          false,
+          '#1C202A',
+          'rgba(255, 255, 255, 0.85)',
+          'rgba(255, 255, 255, 0.2)'
+        );
+
+        // Centerline metallic highlight
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.6)';
+        ctx.lineWidth = 0.9;
+        ctx.beginPath();
+        ctx.moveTo(0, -16);
+        ctx.lineTo(0, 24);
+        ctx.stroke();
+      }
 
       ctx.restore();
 
@@ -342,9 +544,16 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
         // Node anchor sparkle
         if (isCurrent) {
           const glowGrad = ctx.createRadialGradient(node.x, node.y, 0, node.x, node.y, 26);
-          glowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
-          glowGrad.addColorStop(0.35, 'rgba(254, 215, 170, 0.55)');
-          glowGrad.addColorStop(1, 'rgba(254, 215, 170, 0)');
+          if (easterEggActive) {
+            glowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+            glowGrad.addColorStop(0.35, 'rgba(225, 29, 72, 0.6)');
+            glowGrad.addColorStop(0.7, 'rgba(37, 99, 235, 0.35)');
+            glowGrad.addColorStop(1, 'rgba(37, 99, 235, 0)');
+          } else {
+            glowGrad.addColorStop(0, 'rgba(255, 255, 255, 0.98)');
+            glowGrad.addColorStop(0.35, 'rgba(254, 215, 170, 0.55)');
+            glowGrad.addColorStop(1, 'rgba(254, 215, 170, 0)');
+          }
 
           ctx.fillStyle = glowGrad;
           ctx.beginPath();
@@ -367,35 +576,59 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
           ctx.fill();
         }
 
-        // Word Text with Active Growth (1.0 -> 1.35x)
+        // Word Text with Active Growth
         ctx.save();
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
 
         const labelDist = isCurrent ? 24 : 18;
-        const lx = node.x + Math.cos(node.angle) * labelDist;
+        const rawLx = node.x + Math.cos(node.angle) * labelDist;
         const ly = node.y + Math.sin(node.angle) * labelDist;
+
+        const clampLabelX = (fontStr: string, safeInset: number) => {
+          ctx.font = fontStr;
+          const halfW = ctx.measureText(node.text).width * 0.5;
+          const minSafeX = halfW + safeInset;
+          const maxSafeX = Math.max(minSafeX, width - halfW - safeInset);
+          return Math.max(minSafeX, Math.min(maxSafeX, rawLx));
+        };
 
         if (isCurrent) {
           const popScale = 1.0 + Math.sin(Math.min(1, wordProgress) * Math.PI) * 0.35;
           const fontSize = Math.round(22 * popScale);
-          ctx.font = `bold ${fontSize}px system-ui, -apple-system, sans-serif`;
+          const lx = clampLabelX(`bold ${fontSize}px system-ui, -apple-system, sans-serif`, 22);
 
-          ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
-          ctx.shadowBlur = 16;
-          ctx.fillStyle = '#FFFFFF';
-          ctx.fillText(node.text, lx, ly);
+          if (easterEggActive) {
+            // Dual-tone Crimson & Cobalt glow
+            ctx.shadowColor = 'rgba(225, 29, 72, 0.85)';
+            ctx.shadowBlur = 18;
 
-          ctx.shadowBlur = 0;
-          ctx.fillText(node.text, lx, ly);
+            const textGrad = ctx.createLinearGradient(lx - 25, ly - 10, lx + 25, ly + 10);
+            textGrad.addColorStop(0, '#FF4D6D');
+            textGrad.addColorStop(1, '#60A5FA');
+            ctx.fillStyle = textGrad;
+            ctx.fillText(node.text, lx, ly);
+
+            ctx.shadowColor = 'rgba(37, 99, 235, 0.85)';
+            ctx.shadowBlur = 10;
+            ctx.fillText(node.text, lx, ly);
+          } else {
+            ctx.shadowColor = 'rgba(255, 255, 255, 0.85)';
+            ctx.shadowBlur = 16;
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillText(node.text, lx, ly);
+
+            ctx.shadowBlur = 0;
+            ctx.fillText(node.text, lx, ly);
+          }
         } else if (isPast) {
           const fontSize = Math.round(16 * 0.78);
-          ctx.font = `500 ${fontSize}px system-ui, -apple-system, sans-serif`;
+          const lx = clampLabelX(`500 ${fontSize}px system-ui, -apple-system, sans-serif`, 14);
           ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
           ctx.fillText(node.text, lx, ly);
         } else if (isFuture) {
           const fontSize = 12;
-          ctx.font = `400 ${fontSize}px system-ui, -apple-system, sans-serif`;
+          const lx = clampLabelX(`400 ${fontSize}px system-ui, -apple-system, sans-serif`, 14);
           ctx.fillStyle = 'rgba(255, 255, 255, 0.2)';
           ctx.fillText(node.text, lx, ly);
         }
@@ -409,7 +642,7 @@ export const WebStyle: React.FC<LyricStyleProps> = ({
 
     animId = requestAnimationFrame(render);
     return () => cancelAnimationFrame(animId);
-  }, [activeSnapshot]);
+  }, [activeSnapshot, isSpiderMan]);
 
   return (
     <div className={`relative w-full h-full flex items-center justify-center overflow-hidden ${className || ''}`}>

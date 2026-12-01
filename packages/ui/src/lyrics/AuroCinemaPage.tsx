@@ -7,8 +7,6 @@ import {
   SkipForward,
   Heart,
   Sparkles,
-  Minus,
-  Plus,
   Palette,
   X,
   Sidebar,
@@ -16,9 +14,15 @@ import {
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { usePlayerStore } from '../store/usePlayerStore';
-import { useAudioPlayer, getCurrentAudioTime, getAudioDuration } from '../hooks/useAudioPlayer';
+import { useAudioPlayer, getCurrentAudioTime } from '../hooks/useAudioPlayer';
 import { useFavorites, useAddFavorite, useRemoveFavorite } from '../hooks/queries';
 import { useAuroStore } from '../store/useAuroStore';
+import { useListenTogetherStore } from '../store/useListenTogetherStore';
+import { listenTogetherRelay } from '../lib/listenTogetherRelay';
+import { FloatingReactionOverlay } from '../components/sync/FloatingReactionOverlay';
+import { FluidWavyProgressBar } from '../components/ui/FluidWavyProgressBar';
+import { isSpiderManTrack } from './styles/spiderManEasterEgg';
+import { resolveActiveAuroColors } from '../hooks/useAuroAudioTap';
 import { useLyricsStyleStore } from './useLyricsStyleStore';
 import { LyricStylePicker } from './LyricStylePicker';
 import { getLyricStyle } from './styles';
@@ -51,12 +55,17 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const {
+    isInRoom: isJamInRoom,
+    roomCode: jamRoomCode,
+    members: jamMembers,
+    openModal: openJamModal,
+  } = useListenTogetherStore();
+
+  const {
     cinemaFullscreen,
     setCinemaFullscreen,
     resolveStyleForTrack,
     timingOffsets,
-    nudgeTimingOffset,
-    resetTimingOffset,
   } = useLyricsStyleStore();
 
   const {
@@ -167,7 +176,16 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
   const trackId = currentTrack?.id || 'default';
   const timingOffset = timingOffsets[trackId] || 0;
-  const currentStyleId = resolveStyleForTrack(currentTrack?.id);
+  const currentStyleId = resolveStyleForTrack(currentTrack?.id, {
+    title: currentTrack?.title,
+    artist: currentTrack?.artist,
+    album: (currentTrack as any)?.album,
+  });
+  const isSpiderMan = isSpiderManTrack(
+    currentTrack?.title,
+    currentTrack?.artist,
+    (currentTrack as any)?.album
+  );
   const styleDef = getLyricStyle(currentStyleId);
   const StyleComponent = styleDef.component;
 
@@ -201,15 +219,14 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     return () => cancelAnimationFrame(animId);
   }, [timeline, timingOffset]);
 
-  const activeColor1 = colorMode === 'custom' ? customColor1 : albumColor1;
-  const activeColor2 = colorMode === 'custom' ? customColor2 : albumColor2;
+  const [activeColor1, activeColor2] = resolveActiveAuroColors(
+    { colorMode, albumColor1, albumColor2, customColor1, customColor2 },
+    currentTrack
+  );
 
   if (!cinemaFullscreen || !mounted || typeof document === 'undefined') {
     return null;
   }
-
-  const duration = getAudioDuration() || currentTrack?.duration || 0;
-  const progressPercent = duration > 0 ? Math.min(100, (currentTimeRef.current / duration) * 100) : 0;
 
   const content = (
     <div
@@ -235,12 +252,34 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         <AuroEdgeCanvas className="w-full h-full block" />
       </div>
 
-      {/* 3. Subtle Floating Pill Bar at Top-Right */}
+      {/* 3. Subtle Floating Pill Bar at Top-Right (+ Live Jam HUD Pill when in a room) */}
       <div
-        className={`absolute top-6 right-8 z-[115] flex items-center gap-2 p-1 rounded-full bg-zinc-900/80 backdrop-blur-xl border border-white/10 shadow-2xl transition-opacity duration-300 ${
+        className={`absolute top-6 right-8 z-[115] flex items-center gap-2 transition-opacity duration-300 ${
           controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
+        {isJamInRoom && (
+          <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-zinc-900/80 backdrop-blur-xl border border-white/15 shadow-2xl">
+            <button
+              onClick={openJamModal}
+              className="flex items-center gap-1.5 text-xs font-semibold text-white/90 hover:text-white cursor-pointer"
+              title="Open Listen Together (Jam) Room"
+            >
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
+              <span className="font-mono tracking-wider">{jamRoomCode}</span>
+              <span className="text-white/50 text-[11px]">· {jamMembers.length || 1}</span>
+            </button>
+            <button
+              onClick={() => listenTogetherRelay.sendReaction('🔥')}
+              className="ml-1 px-1.5 py-0.5 rounded-full hover:bg-white/10 text-xs transition-transform active:scale-125 cursor-pointer"
+              title="Send Quick Reaction (🔥)"
+            >
+              🔥
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2 p-1 rounded-full bg-zinc-900/80 backdrop-blur-xl border border-white/10 shadow-2xl">
         {/* Style Selector Pill */}
         <button
           onClick={() => setIsPickerOpen(true)}
@@ -250,31 +289,6 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
           <Sparkles className="w-3.5 h-3.5 text-white/80" />
           <span>{styleDef.name}</span>
         </button>
-
-        {/* Timing Nudge */}
-        <div className="flex items-center rounded-full bg-white/5 border border-white/10 p-0.5 text-xs text-white">
-          <button
-            onClick={() => nudgeTimingOffset(trackId, -0.1)}
-            className="px-1.5 py-0.5 hover:bg-white/15 rounded-full text-white/70 hover:text-white transition-colors cursor-pointer"
-            title="Earlier (-0.1s)"
-          >
-            <Minus className="w-3 h-3" />
-          </button>
-          <button
-            onClick={() => resetTimingOffset(trackId)}
-            className="px-1.5 py-0.5 font-mono text-[11px] text-white/90 hover:text-white cursor-pointer"
-            title="Reset timing offset"
-          >
-            {timingOffset > 0 ? `+${timingOffset.toFixed(1)}s` : `${timingOffset.toFixed(1)}s`}
-          </button>
-          <button
-            onClick={() => nudgeTimingOffset(trackId, 0.1)}
-            className="px-1.5 py-0.5 hover:bg-white/15 rounded-full text-white/70 hover:text-white transition-colors cursor-pointer"
-            title="Later (+0.1s)"
-          >
-            <Plus className="w-3 h-3" />
-          </button>
-        </div>
 
         {/* OLED Pure Black / Album Glow Toggle */}
         <button
@@ -302,6 +316,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         >
           <X className="w-4 h-4" />
         </button>
+        </div>
       </div>
 
       {/* 4. Main 2-Zone Widescreen Stage */}
@@ -344,29 +359,15 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
               </p>
             </div>
 
-            {/* Scrubber Progress Bar */}
-            <div className="w-full mt-6 space-y-1.5">
-              <div
-                className="relative w-full h-1.5 bg-white/15 rounded-full cursor-pointer group"
-                onClick={(e) => {
-                  if (duration <= 0) return;
-                  const rect = e.currentTarget.getBoundingClientRect();
-                  const clickX = e.clientX - rect.left;
-                  const ratio = Math.max(0, Math.min(1, clickX / rect.width));
-                  seek(ratio * duration);
-                }}
-              >
-                <div
-                  className="h-full rounded-full bg-white transition-all duration-75 relative"
-                  style={{ width: `${progressPercent}%` }}
-                >
-                  <div className="absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 rounded-full bg-white shadow-md opacity-0 group-hover:opacity-100 transition-opacity" />
-                </div>
-              </div>
-              <div className="flex justify-between text-[11px] font-mono text-white/50">
-                <span>{formatDuration(currentTimeRef.current)}</span>
-                <span>{formatDuration(duration)}</span>
-              </div>
+            {/* Sine-Wave Progress Bar */}
+            <div className="w-full mt-6">
+              <FluidWavyProgressBar
+                onSeek={seek}
+                isPlaying={isPlaying}
+                height={24}
+                compact={true}
+                adaptiveColors={isSpiderMan ? ['#E11D48', '#2563EB'] : [activeColor1, activeColor2]}
+              />
             </div>
 
             {/* Row of Essential Playback Controls */}
@@ -396,7 +397,11 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
               {/* Play / Pause (Prominent White Circle) */}
               <button
                 onClick={togglePlay}
-                className="w-13 h-13 rounded-full bg-white text-zinc-950 flex items-center justify-center hover:scale-105 active:scale-95 shadow-xl transition-all cursor-pointer"
+                className={`w-13 h-13 rounded-full bg-white text-zinc-950 flex items-center justify-center hover:scale-105 active:scale-95 shadow-xl transition-all duration-300 cursor-pointer ${
+                  isSpiderMan
+                    ? 'ring-2 ring-[#E11D48]/80 shadow-[0_0_18px_rgba(225,29,72,0.55),0_0_18px_rgba(37,99,235,0.55)]'
+                    : ''
+                }`}
                 title={isPlaying ? 'Pause' : 'Play'}
               >
                 {isPlaying ? (
@@ -456,11 +461,21 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
             activeSnapshot={snapshot}
             onSeek={seek}
             showIcons={styleDef.showIcons}
+            trackTitle={currentTrack?.title}
+            trackArtist={currentTrack?.artist}
+            trackAlbum={currentTrack?.album}
           />
         </div>
       </div>
 
-      {/* 5. Full-Window Portal LyricStylePicker */}
+      {/* 5. Floating Jam Reactions over Cinema Lyrics */}
+      {isJamInRoom && (
+        <div className="fixed inset-0 z-[118] pointer-events-none">
+          <FloatingReactionOverlay />
+        </div>
+      )}
+
+      {/* 6. Full-Window Portal LyricStylePicker */}
       <LyricStylePicker
         isOpen={isPickerOpen}
         onClose={() => setIsPickerOpen(false)}

@@ -11,12 +11,17 @@ export interface JamMember {
 
 export interface JamTrack {
   id: string;
+  providerTrackId?: string;
   title: string;
   artist: string;
+  album?: string;
+  albumId?: string;
   albumArt?: string;
+  coverUrl?: string;
   duration?: number;
   provider?: string;
   audioUrl?: string;
+  streamUrl?: string;
 }
 
 export interface JamReaction {

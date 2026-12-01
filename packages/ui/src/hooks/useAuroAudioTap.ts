@@ -1,7 +1,22 @@
 import { useEffect, useRef } from 'react';
 import { getAudioAnalyser } from './useAudioPlayer';
-import { useAuroStore } from '../store/useAuroStore';
+import { useAuroStore, syncTauriOverlay } from '../store/useAuroStore';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { isSpiderManTrack } from '../lyrics/styles/spiderManEasterEgg';
+
+export const SPIDERMAN_AURO_COLORS: [string, string] = ['#E11D48', '#2563EB'];
+
+export function resolveActiveAuroColors(
+  auroState: { colorMode: string; albumColor1: string; albumColor2: string; customColor1: string; customColor2: string },
+  track?: { title?: string; artist?: string; album?: string } | null
+): [string, string] {
+  if (track && isSpiderManTrack(track.title, track.artist, track.album)) {
+    return SPIDERMAN_AURO_COLORS;
+  }
+  return auroState.colorMode === 'album'
+    ? [auroState.albumColor1, auroState.albumColor2]
+    : [auroState.customColor1, auroState.customColor2];
+}
 
 export interface AuroTelemetry {
   bass: number;
@@ -186,6 +201,33 @@ export function useAuroAudioTap() {
     }
   }, [currentTrack]);
 
+  // Auto-start & re-sync AURØ overlay on mount, play transition, or track change while enabled
+  useEffect(() => {
+    if (!enabled) return;
+
+    latestTelemetry = {
+      ...latestTelemetry,
+      isPlaying: !!isPlaying,
+    };
+
+    if (scope === 'screen') {
+      syncTauriOverlay(true, 'screen');
+    }
+    pushAuroFrameToOverlay();
+
+    // Retry once after 450ms in case the Tauri overlay WebView is still warming up on cold launch
+    const retryTimer = setTimeout(() => {
+      if (useAuroStore.getState().enabled) {
+        if (useAuroStore.getState().scope === 'screen') {
+          syncTauriOverlay(true, 'screen');
+        }
+        pushAuroFrameToOverlay();
+      }
+    }, 450);
+
+    return () => clearTimeout(retryTimer);
+  }, [enabled, scope, isPlaying, currentTrack?.id, currentTrack?.providerTrackId]);
+
   // Audio sampling and Tauri IPC forwarding loop
   useEffect(() => {
     if (!enabled) {
@@ -291,8 +333,8 @@ export function pushAuroFrameToOverlay() {
   if (!isDesktop) return;
 
   const store = useAuroStore.getState();
-  const activeColor1 = store.colorMode === 'album' ? store.albumColor1 : store.customColor1;
-  const activeColor2 = store.colorMode === 'album' ? store.albumColor2 : store.customColor2;
+  const currentTrack = usePlayerStore.getState().currentTrack;
+  const [activeColor1, activeColor2] = resolveActiveAuroColors(store, currentTrack);
 
   import('@tauri-apps/api/core')
     .then(({ invoke }) => {

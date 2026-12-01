@@ -8,7 +8,8 @@ import {
   Tv,
 } from 'lucide-react';
 import { useAuroStore, AuroStyle, AuroScope, AuroColorMode } from '../../store/useAuroStore';
-import { pushAuroFrameToOverlay } from '../../hooks/useAuroAudioTap';
+import { usePlayerStore } from '../../store/usePlayerStore';
+import { pushAuroFrameToOverlay, resolveActiveAuroColors } from '../../hooks/useAuroAudioTap';
 
 const COLOR_PRESETS = [
   { name: 'Sunset', c1: '#ff5e62', c2: '#ff9966' },
@@ -41,13 +42,16 @@ function hexToHsv(hex: string): { h: number; s: number; v: number } {
 }
 
 function hsvToHex(h: number, s: number, v: number): string {
+  const safeH = Number.isFinite(h) ? ((h % 360) + 360) % 360 : 0;
+  const safeS = Number.isFinite(s) ? Math.max(0, Math.min(1, s)) : 0;
+  const safeV = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0;
   const f = (n: number) => {
-    const k = (n + h / 60) % 6;
-    return v - v * s * Math.max(Math.min(k, 4 - k, 1), 0);
+    const k = (n + safeH / 60) % 6;
+    return safeV - safeV * safeS * Math.max(Math.min(k, 4 - k, 1), 0);
   };
-  const r = Math.round(f(5) * 255);
-  const g = Math.round(f(3) * 255);
-  const b = Math.round(f(1) * 255);
+  const r = Math.max(0, Math.min(255, Math.round(f(5) * 255)));
+  const g = Math.max(0, Math.min(255, Math.round(f(3) * 255)));
+  const b = Math.max(0, Math.min(255, Math.round(f(1) * 255)));
   return `#${((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1).toUpperCase()}`;
 }
 
@@ -79,13 +83,51 @@ export const AuroControlPopover: React.FC = () => {
     setBrightness,
   } = useAuroStore();
 
-  const activeColor1 = colorMode === 'album' ? albumColor1 : customColor1;
-  const activeColor2 = colorMode === 'album' ? albumColor2 : customColor2;
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const [activeColor1, activeColor2] = resolveActiveAuroColors(
+    { colorMode, albumColor1, albumColor2, customColor1, customColor2 },
+    currentTrack
+  );
 
   const currentColor = activeSwatch === 1 ? customColor1 : customColor2;
   const setCurrentColor = activeSwatch === 1 ? setCustomColor1 : setCustomColor2;
 
-  const hsv = hexToHsv(currentColor);
+  // Preserve hue per swatch so dragging to pure black (bottom-right, v=0) or white/gray (left edge, s=0)
+  // never loses the selected hue or snaps to h=0 (red).
+  const preservedHueRef = useRef<{ 1: number; 2: number }>({
+    1: hexToHsv(customColor1).h,
+    2: hexToHsv(customColor2).h,
+  });
+
+  const parsedHsv = hexToHsv(currentColor);
+  if (parsedHsv.s > 0.005 && parsedHsv.v > 0.005) {
+    preservedHueRef.current[activeSwatch] = parsedHsv.h;
+  }
+  const hsv = {
+    h: preservedHueRef.current[activeSwatch],
+    s: parsedHsv.s,
+    v: parsedHsv.v,
+  };
+  const latestHsvRef = useRef(hsv);
+  latestHsvRef.current = hsv;
+
+  // Throttle Tauri IPC frame pushes to animation frame cadence during continuous drag
+  const pushRafRef = useRef<number | null>(null);
+  const scheduleOverlayPush = useCallback(() => {
+    if (pushRafRef.current !== null) return;
+    pushRafRef.current = requestAnimationFrame(() => {
+      pushRafRef.current = null;
+      pushAuroFrameToOverlay();
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pushRafRef.current !== null) {
+        cancelAnimationFrame(pushRafRef.current);
+      }
+    };
+  }, []);
 
   // Close popover when clicking outside
   useEffect(() => {
@@ -106,34 +148,44 @@ export const AuroControlPopover: React.FC = () => {
   const padRef = useRef<HTMLDivElement | null>(null);
   const isDraggingPad = useRef(false);
 
-  const updatePadFromPointer = useCallback(
-    (e: React.PointerEvent<HTMLDivElement> | PointerEvent) => {
+  const updatePadFromClient = useCallback(
+    (clientX: number, clientY: number) => {
       const pad = padRef.current;
-      if (!pad) return;
+      if (!pad || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
       const rect = pad.getBoundingClientRect();
-      const x = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const y = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      const newHex = hsvToHex(hsv.h, x, 1 - y);
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const w = Math.max(1, rect.width - 1);
+      const h = Math.max(1, rect.height - 1);
+      const x = Math.max(0, Math.min(1, (clientX - rect.left) / w));
+      const y = Math.max(0, Math.min(1, (clientY - rect.top) / h));
+      const activeHue = preservedHueRef.current[activeSwatch];
+      const newHex = hsvToHex(activeHue, x, 1 - y);
       setCurrentColor(newHex);
-      pushAuroFrameToOverlay();
+      scheduleOverlayPush();
     },
-    [hsv.h, setCurrentColor]
+    [activeSwatch, setCurrentColor, scheduleOverlayPush]
   );
 
   const handlePadPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
     isDraggingPad.current = true;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    updatePadFromPointer(e);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    updatePadFromClient(e.clientX, e.clientY);
   };
 
   const handlePadPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isDraggingPad.current) {
-      updatePadFromPointer(e);
+      updatePadFromClient(e.clientX, e.clientY);
     }
   };
 
   const handlePadPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    isDraggingPad.current = false;
+    if (isDraggingPad.current) {
+      isDraggingPad.current = false;
+      scheduleOverlayPush();
+    }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
@@ -143,38 +195,73 @@ export const AuroControlPopover: React.FC = () => {
   const hueRef = useRef<HTMLDivElement | null>(null);
   const isDraggingHue = useRef(false);
 
-  const updateHueFromPointer = useCallback(
-    (e: React.PointerEvent<HTMLDivElement> | PointerEvent) => {
+  const updateHueFromClient = useCallback(
+    (clientX: number) => {
       const hueBar = hueRef.current;
-      if (!hueBar) return;
+      if (!hueBar || !Number.isFinite(clientX)) return;
       const rect = hueBar.getBoundingClientRect();
-      const t = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const newHue = Math.round(t * 360) % 360;
-      const newHex = hsvToHex(newHue, hsv.s, hsv.v);
+      if (rect.width <= 0) return;
+      const w = Math.max(1, rect.width - 1);
+      const t = Math.max(0, Math.min(1, (clientX - rect.left) / w));
+      const newHue = Math.min(359, Math.max(0, Math.round(t * 359)));
+      preservedHueRef.current[activeSwatch] = newHue;
+      const newHex = hsvToHex(newHue, latestHsvRef.current.s, latestHsvRef.current.v);
       setCurrentColor(newHex);
-      pushAuroFrameToOverlay();
+      scheduleOverlayPush();
     },
-    [hsv.s, hsv.v, setCurrentColor]
+    [activeSwatch, setCurrentColor, scheduleOverlayPush]
   );
 
   const handleHuePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
     isDraggingHue.current = true;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    updateHueFromPointer(e);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    updateHueFromClient(e.clientX);
   };
 
   const handleHuePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (isDraggingHue.current) {
-      updateHueFromPointer(e);
+      updateHueFromClient(e.clientX);
     }
   };
 
   const handleHuePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    isDraggingHue.current = false;
+    if (isDraggingHue.current) {
+      isDraggingHue.current = false;
+      scheduleOverlayPush();
+    }
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
   };
+
+  // Global pointerup/pointermove safety net so dragging outside the popover/window never freezes
+  useEffect(() => {
+    const onGlobalMove = (e: PointerEvent) => {
+      if (isDraggingPad.current) {
+        updatePadFromClient(e.clientX, e.clientY);
+      } else if (isDraggingHue.current) {
+        updateHueFromClient(e.clientX);
+      }
+    };
+    const onGlobalUp = () => {
+      if (isDraggingPad.current || isDraggingHue.current) {
+        isDraggingPad.current = false;
+        isDraggingHue.current = false;
+        scheduleOverlayPush();
+      }
+    };
+    window.addEventListener('pointermove', onGlobalMove);
+    window.addEventListener('pointerup', onGlobalUp);
+    window.addEventListener('pointercancel', onGlobalUp);
+    return () => {
+      window.removeEventListener('pointermove', onGlobalMove);
+      window.removeEventListener('pointerup', onGlobalUp);
+      window.removeEventListener('pointercancel', onGlobalUp);
+    };
+  }, [updatePadFromClient, updateHueFromClient, scheduleOverlayPush]);
 
   return (
     <div className="relative" ref={popoverRef}>
@@ -414,6 +501,7 @@ export const AuroControlPopover: React.FC = () => {
                     onPointerDown={handlePadPointerDown}
                     onPointerMove={handlePadPointerMove}
                     onPointerUp={handlePadPointerUp}
+                    onPointerCancel={handlePadPointerUp}
                     className="relative w-full h-28 rounded-xl cursor-crosshair overflow-hidden touch-none select-none shadow-inner border border-white/15"
                     style={{
                       backgroundColor: `hsl(${hsv.h}, 100%, 50%)`,
@@ -450,6 +538,7 @@ export const AuroControlPopover: React.FC = () => {
                     onPointerDown={handleHuePointerDown}
                     onPointerMove={handleHuePointerMove}
                     onPointerUp={handleHuePointerUp}
+                    onPointerCancel={handleHuePointerUp}
                     className="relative w-full h-3 rounded-full cursor-pointer touch-none select-none shadow-inner border border-white/15"
                     style={{
                       background:

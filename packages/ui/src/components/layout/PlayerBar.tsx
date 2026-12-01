@@ -51,9 +51,15 @@ import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
 import { AudioVisualizerModal } from '../../components/visualizer/AudioVisualizerModal';
 import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
+import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
 import { toast } from 'sonner';
 
-export function PlayerBar() {
+export interface PlayerBarProps {
+  forceShow?: boolean;
+  cinemaMode?: boolean;
+}
+
+export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarProps = {}) {
   const router = useRouter();
   const pathname = usePathname();
   const isLyricsPage = pathname === '/lyrics';
@@ -78,7 +84,7 @@ export function PlayerBar() {
     setIsNowPlayingClosing,
   } = useUIStore();
 
-  const shouldShowPlayerBar = !isNowPlaying || isNowPlayingClosing;
+  const shouldShowPlayerBar = forceShow || !isNowPlaying || isNowPlayingClosing;
 
 
   const {
@@ -167,6 +173,15 @@ export function PlayerBar() {
 
   // Extract and sync dominant colors globally
   const dominantColors = useCoverColors(currentTrack?.albumArt);
+  const isSpiderMan = useMemo(
+    () =>
+      isSpiderManTrack(
+        currentTrack?.title,
+        currentTrack?.artist,
+        (currentTrack as any)?.album
+      ),
+    [currentTrack?.title, currentTrack?.artist, (currentTrack as any)?.album]
+  );
   useEffect(() => {
     setDominantColors(dominantColors);
   }, [dominantColors, setDominantColors]);
@@ -365,12 +380,28 @@ export function PlayerBar() {
 
       {/* Refined Dock with Liquid Glass Optics (Height reduced by 20% to 76px) */}
       <div
-        className="relative z-10 h-[76px] liquid-glass-dock rounded-2xl flex items-center justify-between px-3 sm:px-5 transition-all duration-300 transform-gpu will-change-transform"
+        className={`relative z-10 h-[76px] liquid-glass-dock rounded-2xl flex items-center justify-between px-3 sm:px-5 transition-all duration-300 transform-gpu will-change-transform ${
+          cinemaMode ? 'bg-black/60 border border-white/10' : ''
+        } ${
+          isSpiderMan
+            ? 'shadow-[0_0_24px_-6px_rgba(225,29,72,0.35),0_0_24px_-6px_rgba(37,99,235,0.35)]'
+            : ''
+        }`}
         style={{
           WebkitBackdropFilter: 'blur(20px) saturate(140%)',
           backdropFilter: 'blur(20px) saturate(140%)',
         }}
       >
+        {/* Spider-Man Top Accent Border Glow */}
+        <div
+          className={`pointer-events-none absolute top-0 inset-x-4 h-[2px] rounded-full transition-opacity duration-300 ${
+            isSpiderMan ? 'opacity-100' : 'opacity-0'
+          }`}
+          style={{
+            background: 'linear-gradient(90deg, #E11D48 0%, #2563EB 100%)',
+            boxShadow: '0 0 12px rgba(225, 29, 72, 0.7), 0 0 12px rgba(37, 99, 235, 0.7)',
+          }}
+        />
         {/* ── Left Section: Track Info, Favorite & 3-Dots Menu ──────────── */}
         <div className="w-[25%] max-w-[240px] flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
           {/* Clickable Album Thumbnail (Opens Now Playing) */}
@@ -628,14 +659,18 @@ export function PlayerBar() {
               <SkipBack className="w-4 h-4 fill-current" />
             </motion.button>
 
-            {/* Minimalist White Play/Pause Button */}
+            {/* Minimalist White Play/Pause Button (with Spider-Man crimson/cobalt ring when active) */}
             <motion.button
               whileHover={{ scale: 1.07 }}
               whileTap={{ scale: 0.9 }}
               transition={{ type: 'spring', stiffness: 500, damping: 25 }}
               onClick={togglePlay}
               disabled={!currentTrack || isLoading}
-              className="w-9 h-9 flex items-center justify-center rounded-full bg-white text-black shadow-md hover:bg-zinc-100 transition-colors disabled:opacity-50 cursor-pointer"
+              className={`w-9 h-9 flex items-center justify-center rounded-full bg-white text-black shadow-md hover:bg-zinc-100 transition-all duration-300 disabled:opacity-50 cursor-pointer ${
+                isSpiderMan
+                  ? 'ring-2 ring-[#E11D48]/80 shadow-[0_0_14px_rgba(225,29,72,0.55),0_0_14px_rgba(37,99,235,0.55)]'
+                  : ''
+              }`}
               title={isPlaying ? 'Pause' : 'Play'}
             >
               {isLoading ? (
@@ -661,9 +696,11 @@ export function PlayerBar() {
             {/* Repeat Mode (off -> all -> one -> off) */}
             <button
               onClick={handleToggleRepeat}
-              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 relative ${
+              className={`p-1.5 rounded-lg transition-all duration-300 hover:scale-110 active:scale-95 relative ${
                 repeatMode !== 'off'
-                  ? 'text-primary bg-primary/15 border border-primary/25 shadow-sm'
+                  ? isSpiderMan
+                    ? 'text-[#60A5FA] bg-[#2563EB]/20 border border-[#E11D48]/45 shadow-sm'
+                    : 'text-primary bg-primary/15 border border-primary/25 shadow-sm'
                   : 'text-zinc-400 hover:text-white'
               }`}
               title={
@@ -692,7 +729,7 @@ export function PlayerBar() {
               isPlaying={isPlaying}
               height={26}
               compact={true}
-              adaptiveColors={dominantColors}
+              adaptiveColors={isSpiderMan ? ['#E11D48', '#2563EB'] : dominantColors}
             />
           </div>
         </div>

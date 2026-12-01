@@ -29,6 +29,8 @@ next-env.d.ts
 target/
 **/target/
 apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/target*/
+CACHEDIR.TAG
 apps/desktop/src-tauri/binaries/
 apps/desktop/src-tauri/backend/
 apps/desktop/assigned
@@ -98,6 +100,9 @@ LastWave-Native-main/
 _references/
 adapters/
 scratch/
+constellations.jpg
+*.md
+!/README.md
 MELO_FULL_SYSTEM_SNAPSHOT.md
 MELO_PART_*.md
 web_scrapper.md

@@ -6,6 +6,7 @@ import { usePlayerStore } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { THEME_PALETTES } from '../../lib/themePalettes';
+import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
 
 interface FluidWavyProgressBarProps {
   onSeek?: (time: number) => void;
@@ -76,8 +77,17 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
   const activePaletteId = useUIStore((s) => s.themePalette);
   const fallbackPalette = THEME_PALETTES[activePaletteId] || THEME_PALETTES.amber;
 
-  // Resolve active primary and secondary colors (Track Art Adaptive prioritized, Theme Palette fallback)
+  // Resolve active primary and secondary colors (Spider-Man Easter Egg > Track Art Adaptive > Theme Palette)
+  const isSpiderMan = isSpiderManTrack(
+    currentTrack?.title,
+    currentTrack?.artist,
+    (currentTrack as any)?.album
+  );
+
   const [effectivePrimary, effectiveSecondary, effectiveGlow] = useMemo(() => {
+    if (isSpiderMan) {
+      return ['#E11D48', '#2563EB', 'rgba(225, 29, 72, 0.6)'];
+    }
     const artColors = adaptiveColors || autoExtractedColors;
     if (artColors && artColors[0]) {
       const prim = artColors[0];
@@ -89,7 +99,7 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
     const sec = fallbackPalette.accent || '#38bdf8';
     const glow = fallbackPalette.glow || 'rgba(245, 158, 11, 0.55)';
     return [prim, sec, glow];
-  }, [adaptiveColors, autoExtractedColors, fallbackPalette]);
+  }, [isSpiderMan, adaptiveColors, autoExtractedColors, fallbackPalette]);
 
   // Smooth animation states (preserved across frames without triggering React re-renders)
   const animRef = useRef({

@@ -30,28 +30,57 @@ export interface AuroState {
   setBrightness: (val: number) => void;
 }
 
+let overlaySyncInFlight = false;
+let pendingOverlaySync: { enabled: boolean; scope: AuroScope } | null = null;
+let framePushRaf: number | null = null;
+
+function scheduleAuroFramePush() {
+  if (typeof window === 'undefined') return;
+  if (framePushRaf !== null) return;
+  framePushRaf = requestAnimationFrame(() => {
+    framePushRaf = null;
+    import('../hooks/useAuroAudioTap')
+      .then(({ pushAuroFrameToOverlay }) => {
+        pushAuroFrameToOverlay();
+      })
+      .catch(() => {});
+  });
+}
+
 // Sync Tauri overlay window visibility whenever enabled or scope changes
-function syncTauriOverlay(enabled: boolean, scope: AuroScope) {
+export function syncTauriOverlay(enabled: boolean, scope: AuroScope) {
   if (typeof window === 'undefined') return;
   const isDesktop = !!(window as any).__TAURI_INTERNALS__;
   if (!isDesktop) return;
 
+  if (overlaySyncInFlight) {
+    pendingOverlaySync = { enabled, scope };
+    return;
+  }
+
+  overlaySyncInFlight = true;
   import('@tauri-apps/api/core')
     .then(({ invoke }) => {
       const showOverlay = enabled && scope === 'screen';
-      invoke('set_auro_overlay_visible', { visible: showOverlay })
-        .then(() => {
-          if (showOverlay) {
-            import('../hooks/useAuroAudioTap').then(({ pushAuroFrameToOverlay }) => {
-              pushAuroFrameToOverlay();
-            });
-          }
-        })
-        .catch((e) => {
-          console.warn('[AURØ] Could not sync desktop overlay:', e);
-        });
+      return invoke('set_auro_overlay_visible', { visible: showOverlay }).then(() => {
+        if (showOverlay) {
+          scheduleAuroFramePush();
+        }
+      });
     })
-    .catch(() => {});
+    .catch((e) => {
+      console.warn('[AURØ] Could not sync desktop overlay:', e);
+    })
+    .finally(() => {
+      overlaySyncInFlight = false;
+      if (pendingOverlaySync) {
+        const next = pendingOverlaySync;
+        pendingOverlaySync = null;
+        if (next.enabled !== enabled || next.scope !== scope) {
+          syncTauriOverlay(next.enabled, next.scope);
+        }
+      }
+    });
 }
 
 export const useAuroStore = create<AuroState>()(
@@ -84,33 +113,57 @@ export const useAuroStore = create<AuroState>()(
         syncTauriOverlay(get().enabled, scope);
       },
 
-      setStyle: (style: AuroStyle) => set({ style }),
-      setColorMode: (colorMode: AuroColorMode) => set({ colorMode }),
-      setCustomColor1: (customColor1: string) => set({ customColor1 }),
-      setCustomColor2: (customColor2: string) => set({ customColor2 }),
+      setStyle: (style: AuroStyle) => {
+        set({ style });
+        scheduleAuroFramePush();
+      },
+
+      setColorMode: (colorMode: AuroColorMode) => {
+        set({ colorMode });
+        scheduleAuroFramePush();
+      },
+
+      setCustomColor1: (customColor1: string) => {
+        set({ customColor1 });
+        scheduleAuroFramePush();
+      },
+
+      setCustomColor2: (customColor2: string) => {
+        set({ customColor2 });
+        scheduleAuroFramePush();
+      },
 
       swapCustomColors: () => {
         const { customColor1, customColor2 } = get();
         set({ customColor1: customColor2, customColor2: customColor1 });
+        scheduleAuroFramePush();
       },
 
       setAlbumColors: (albumColor1: string, albumColor2: string) => {
         if (!albumColor1 || !albumColor2) return;
         set({ albumColor1, albumColor2 });
+        scheduleAuroFramePush();
       },
 
       setThickness: (val: number) => {
         const clamped = Math.max(0.2, Math.min(1.0, val));
         set({ thickness: clamped });
+        scheduleAuroFramePush();
       },
 
       setBrightness: (val: number) => {
         const clamped = Math.max(0.2, Math.min(1.0, val));
         set({ brightness: clamped });
+        scheduleAuroFramePush();
       },
     }),
     {
       name: 'melo-auro-settings',
+      onRehydrateStorage: () => (state) => {
+        if (state && state.enabled) {
+          syncTauriOverlay(state.enabled, state.scope);
+        }
+      },
     }
   )
 );

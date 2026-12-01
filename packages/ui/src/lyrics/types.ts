@@ -67,4 +67,7 @@ export interface LyricStyleProps {
   onSeek?: (seconds: number) => void;
   showIcons?: boolean;
   className?: string;
+  trackTitle?: string;
+  trackArtist?: string;
+  trackAlbum?: string;
 }
