@@ -164,8 +164,13 @@ async function getSmartFetch(): Promise<typeof fetch> {
 
 async function resolveBestYoutubeVideoIdForCatalogTrack(track: Track): Promise<string> {
   const fullId = String(track.providerTrackId || track.id || '');
+  const rawId = String(track.id || '');
   const strippedYtId = fullId.startsWith('yt-') ? fullId.slice(3) : fullId;
   const hasValidYoutubeId =
+    track.provider !== 'itunes' &&
+    track.provider !== 'deezer' &&
+    track.provider !== 'jiosaavn' &&
+    !rawId.startsWith('itunes-') &&
     !fullId.startsWith('itunes-') &&
     !fullId.startsWith('dz-') &&
     !fullId.startsWith('jio-') &&
@@ -175,6 +180,7 @@ async function resolveBestYoutubeVideoIdForCatalogTrack(track: Track): Promise<s
     !fullId.startsWith('deezer-') &&
     !fullId.startsWith('tidal:') &&
     !fullId.startsWith('tidal-') &&
+    !/^\d+$/.test(strippedYtId) &&
     /^[a-zA-Z0-9_-]{11}$/.test(strippedYtId);
 
   if (hasValidYoutubeId) return strippedYtId;
@@ -408,8 +414,13 @@ export class YoutubeStreamProvider {
     };
 
     const fullId = String(trackId);
+    const rawId = String(track.id || '');
     const strippedYtId = fullId.startsWith('yt-') ? fullId.slice(3) : fullId;
     const hasValidYoutubeId =
+      track.provider !== 'itunes' &&
+      track.provider !== 'deezer' &&
+      track.provider !== 'jiosaavn' &&
+      !rawId.startsWith('itunes-') &&
       !fullId.startsWith('itunes-') &&
       !fullId.startsWith('dz-') &&
       !fullId.startsWith('jio-') &&
@@ -419,6 +430,7 @@ export class YoutubeStreamProvider {
       !fullId.startsWith('deezer-') &&
       !fullId.startsWith('tidal:') &&
       !fullId.startsWith('tidal-') &&
+      !/^\d+$/.test(strippedYtId) &&
       /^[a-zA-Z0-9_-]{11}$/.test(strippedYtId);
 
     const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);

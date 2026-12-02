@@ -3,8 +3,8 @@ import { useNavigationStore } from '../store/useNavigationStore';
 export function useRouter() {
   const navigate = useNavigationStore((s) => s.navigate);
   return {
-    push: (path: string) => navigate(path),
-    replace: (path: string) => navigate(path),
+    push: (path: string, state?: Record<string, any> | null) => navigate(path, state),
+    replace: (path: string, state?: Record<string, any> | null) => navigate(path, state),
     prefetch: () => {},
     back: () => {
       if (typeof window !== 'undefined') {
@@ -17,6 +17,10 @@ export function useRouter() {
       }
     },
   };
+}
+
+export function useRouteState<T = Record<string, any>>(): T | null {
+  return useNavigationStore((s) => (s.routeState as T) || null);
 }
 
 export function usePathname() {

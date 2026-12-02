@@ -15,7 +15,7 @@ import {
 import { LyricsPayload } from '../types/lyrics';
 import { LyricTimeline, PlaybackSnapshot } from './types';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
-import { getLyricStyle } from './styles';
+import { getLyricStyle, getSpiderManEra } from './styles';
 import { LyricsMeshBackdrop } from './LyricsMeshBackdrop';
 import { LyricStylePicker } from './LyricStylePicker';
 import { AuroCinemaPage } from './AuroCinemaPage';
@@ -115,6 +115,10 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
   });
   const styleDef = useMemo(() => getLyricStyle(currentStyleId), [currentStyleId]);
   const StyleComponent = styleDef.component;
+  const spiderManEra = useMemo(
+    () => getSpiderManEra(currentTrack?.title, currentTrack?.artist, (currentTrack as any)?.album),
+    [currentTrack?.title, currentTrack?.artist, (currentTrack as any)?.album]
+  );
 
   // High-frequency playback snapshot tracking
   const [snapshot, setSnapshot] = useState<PlaybackSnapshot>(() =>
@@ -361,6 +365,7 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
                 trackTitle={currentTrack?.title}
                 trackArtist={currentTrack?.artist}
                 trackAlbum={(currentTrack as any)?.album}
+                spiderManEra={spiderManEra}
               />
             </div>
           </LyricsErrorBoundary>

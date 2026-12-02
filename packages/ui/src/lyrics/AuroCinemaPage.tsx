@@ -21,7 +21,7 @@ import { useListenTogetherStore } from '../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
 import { FloatingReactionOverlay } from '../components/sync/FloatingReactionOverlay';
 import { FluidWavyProgressBar } from '../components/ui/FluidWavyProgressBar';
-import { isSpiderManTrack } from './styles/spiderManEasterEgg';
+import { isSpiderManTrack, getSpiderManEra } from './styles/spiderManEasterEgg';
 import { resolveActiveAuroColors } from '../hooks/useAuroAudioTap';
 import { useLyricsStyleStore } from './useLyricsStyleStore';
 import { LyricStylePicker } from './LyricStylePicker';
@@ -464,6 +464,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
             trackTitle={currentTrack?.title}
             trackArtist={currentTrack?.artist}
             trackAlbum={currentTrack?.album}
+            spiderManEra={getSpiderManEra(currentTrack?.title, currentTrack?.artist, currentTrack?.album)}
           />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import React from 'react';
+import type { SpiderManEra } from './styles/spiderManEasterEgg';
 
 export type LyricStyleId =
   | 'ship'
@@ -70,4 +71,5 @@ export interface LyricStyleProps {
   trackTitle?: string;
   trackArtist?: string;
   trackAlbum?: string;
+  spiderManEra?: SpiderManEra | null;
 }

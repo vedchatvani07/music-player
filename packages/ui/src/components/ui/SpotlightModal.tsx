@@ -28,6 +28,7 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { useUIStore } from '../../store/useUIStore';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
 import { useEqualizerStore } from '../../store/useEqualizerStore';
+import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { useSleepTimerStore } from '../../store/useSleepTimerStore';
 import { useRouter } from '../../shims/navigation';
 import { useCategorizedSearch } from '../../hooks/queries';
@@ -322,7 +323,16 @@ export function SpotlightModal() {
           subtitle: `Album • ${album.artist || ''}`,
           thumbnail: album.thumbnail || '',
           onSelect: () => {
-            router.push(`/album/${encodeURIComponent(album.id)}`);
+            const meta = {
+              id: String(album.id),
+              title: album.title,
+              artist: album.artist,
+              coverUrl: album.thumbnail,
+              thumbnail: album.thumbnail,
+              year: album.year,
+            };
+            rememberAlbumMetadata(meta);
+            router.push(`/album/${encodeURIComponent(album.id)}`, { album: meta });
             closeSpotlight();
           },
         });

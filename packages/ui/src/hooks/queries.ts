@@ -797,16 +797,12 @@ export const useAlbum = (albumId: string) => {
         const { data } = await api.get(
           `/music/album/${encodeURIComponent(albumId)}`,
         );
-        if (data?.data) return data.data as AlbumData;
+        if (data?.data?.tracks?.length) return data.data as AlbumData;
       } catch {}
-      
-      try {
-        const ytAlbum = await YtMusicProvider.getAlbum(albumId);
-        if (ytAlbum) return ytAlbum;
-      } catch (err) {
-        console.warn('[Album] YTM failed, falling back to JioSaavn:', err);
-      }
-      return await DirectMusicProvider.getAlbum(albumId);
+
+      const { getRememberedAlbumMetadata } = await import('../lib/albumNavigationCache');
+      const remembered = getRememberedAlbumMetadata(albumId);
+      return await DirectMusicProvider.getAlbum(albumId, remembered);
     },
     enabled: !!albumId,
     staleTime: 24 * 60 * 60 * 1000, // 24 hours

@@ -12,6 +12,7 @@ export interface Track {
   album?: string;
   albumId?: string;
   duration?: number;
+  trackNumber?: number;
   releaseDate?: Date;
   genre?: string;
   explicit?: boolean;

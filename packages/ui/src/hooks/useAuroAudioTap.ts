@@ -3,6 +3,9 @@ import { getAudioAnalyser } from './useAudioPlayer';
 import { useAuroStore, syncTauriOverlay } from '../store/useAuroStore';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { isSpiderManTrack } from '../lyrics/styles/spiderManEasterEgg';
+import { extractAlbumColors } from '../lib/colorExtractor';
+
+export { extractAlbumColors };
 
 export const SPIDERMAN_AURO_COLORS: [string, string] = ['#E11D48', '#2563EB'];
 
@@ -21,8 +24,10 @@ export function resolveActiveAuroColors(
 export interface AuroTelemetry {
   bass: number;
   mid: number;
+  high: number;
   energy: number;
   beat: number;
+  highBeat: number;
   isPlaying: boolean;
 }
 
@@ -30,8 +35,10 @@ export interface AuroTelemetry {
 let latestTelemetry: AuroTelemetry = {
   bass: 0,
   mid: 0,
+  high: 0,
   energy: 0,
   beat: 0,
+  highBeat: 0,
   isPlaying: false,
 };
 
@@ -43,144 +50,17 @@ export function getLatestAuroTelemetry(): AuroTelemetry {
 const FFT_SIZE = 256;
 const freqData = new Uint8Array(FFT_SIZE / 2);
 let smoothedBass = 0;
+let smoothedMid = 0;
+let smoothedHigh = 0;
+let smoothedEnergy = 0;
 let beatPulse = 0;
+let highBeatPulse = 0;
 let lastEmitTime = 0;
-
-/**
- * Extracts 2 richest vibrant complementary colors from album cover art
- * using an offscreen 32x32 canvas, skipping muddy/monochrome tones.
- */
-export async function extractAlbumColors(imageUrl?: string): Promise<[string, string]> {
-  const fallback: [string, string] = ['#ff4d94', '#4d88ff'];
-  if (!imageUrl) return fallback;
-
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-
-    const timer = setTimeout(() => {
-      resolve(fallback);
-    }, 2000);
-
-    img.onload = () => {
-      clearTimeout(timer);
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 32;
-        canvas.height = 32;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
-        if (!ctx) return resolve(fallback);
-
-        ctx.drawImage(img, 0, 0, 32, 32);
-        const imgData = ctx.getImageData(0, 0, 32, 32).data;
-
-        // Group pixels into 12 hue bins (30 deg each) with high saturation
-        interface ColorBin {
-          count: number;
-          totalR: number;
-          totalG: number;
-          totalB: number;
-          maxSat: number;
-        }
-
-        const bins: ColorBin[] = Array.from({ length: 12 }, () => ({
-          count: 0,
-          totalR: 0,
-          totalG: 0,
-          totalB: 0,
-          maxSat: 0,
-        }));
-
-        for (let i = 0; i < imgData.length; i += 4) {
-          const r = imgData[i];
-          const g = imgData[i + 1];
-          const b = imgData[i + 2];
-          const a = imgData[i + 3];
-          if (a < 128) continue;
-
-          // RGB to HSL
-          const rN = r / 255;
-          const gN = g / 255;
-          const bN = b / 255;
-          const max = Math.max(rN, gN, bN);
-          const min = Math.min(rN, gN, bN);
-          const l = (max + min) / 2;
-
-          if (max === min) continue; // Pure grey
-
-          const d = max - min;
-          const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
-
-          // Discard muddy/gray tones (low saturation or extreme darkness/brightness)
-          if (s < 0.28 || l < 0.16 || l > 0.88) continue;
-
-          let h = 0;
-          if (max === rN) {
-            h = ((gN - bN) / d + (gN < bN ? 6 : 0)) / 6;
-          } else if (max === gN) {
-            h = ((bN - rN) / d + 2) / 6;
-          } else {
-            h = ((rN - gN) / d + 4) / 6;
-          }
-
-          const binIdx = Math.min(11, Math.floor(h * 12));
-          const bin = bins[binIdx];
-          bin.count++;
-          bin.totalR += r;
-          bin.totalG += g;
-          bin.totalB += b;
-          if (s > bin.maxSat) bin.maxSat = s;
-        }
-
-        // Sort bins by score (count weighted by saturation)
-        const scoredBins = bins
-          .map((b, idx) => ({ ...b, idx, score: b.count * (1 + b.maxSat * 2) }))
-          .filter((b) => b.count > 4)
-          .sort((a, b) => b.score - a.score);
-
-        if (scoredBins.length === 0) return resolve(fallback);
-
-        const toHex = (r: number, g: number, b: number) => {
-          const clampByte = (v: number) => Math.max(0, Math.min(255, Math.round(v)));
-          return `#${clampByte(r).toString(16).padStart(2, '0')}${clampByte(g).toString(16).padStart(2, '0')}${clampByte(b).toString(16).padStart(2, '0')}`;
-        };
-
-        const primary = scoredBins[0];
-        const color1 = toHex(primary.totalR / primary.count, primary.totalG / primary.count, primary.totalB / primary.count);
-
-        // Find a second distinct color at least 2 bins (60 degrees) away
-        let secondary = scoredBins.find((b) => {
-          const diff = Math.abs(b.idx - primary.idx);
-          const circularDiff = Math.min(diff, 12 - diff);
-          return circularDiff >= 2;
-        });
-
-        if (!secondary && scoredBins.length > 1) {
-          secondary = scoredBins[1];
-        }
-
-        const color2 = secondary
-          ? toHex(secondary.totalR / secondary.count, secondary.totalG / secondary.count, secondary.totalB / secondary.count)
-          : color1;
-
-        resolve([color1, color2]);
-      } catch {
-        resolve(fallback);
-      }
-    };
-
-    img.onerror = () => {
-      clearTimeout(timer);
-      resolve(fallback);
-    };
-
-    img.src = imageUrl;
-  });
-}
+let lastIpcPushTime = 0;
 
 /**
  * Hook that taps the master audio node in parallel (zero-lag, no duplicate media sources)
- * and samples telemetry at ~30Hz only while AURØ is enabled.
+ * and samples telemetry cleanly while AURØ is enabled.
  */
 export function useAuroAudioTap() {
   const enabled = useAuroStore((s) => s.enabled);
@@ -231,7 +111,7 @@ export function useAuroAudioTap() {
   // Audio sampling and Tauri IPC forwarding loop
   useEffect(() => {
     if (!enabled) {
-      latestTelemetry = { bass: 0, mid: 0, energy: 0, beat: 0, isPlaying: false };
+      latestTelemetry = { bass: 0, mid: 0, high: 0, energy: 0, beat: 0, highBeat: 0, isPlaying: false };
       return;
     }
 
@@ -241,64 +121,110 @@ export function useAuroAudioTap() {
     const sampleLoop = (now: number) => {
       rafId = requestAnimationFrame(sampleLoop);
 
-      // Target ~30Hz sampling to keep CPU/IPC overhead near zero
-      if (now - lastEmitTime < 32) return;
+      // ~60Hz telemetry sampling for crisp beat transients without sluggish averaging
+      if (now - lastEmitTime < 16) return;
       lastEmitTime = now;
 
       const analyser = getAudioAnalyser();
       let bass = 0;
       let mid = 0;
+      let high = 0;
       let energy = 0;
       let beat = 0;
+      let highBeat = 0;
 
       if (analyser && isPlaying) {
         analyser.getByteFrequencyData(freqData);
 
-        // Bass: bins 1..7 (~20..160Hz)
+        // Bass / Kick: bins 1..6 (~170Hz..1000Hz punch)
         let bassSum = 0;
-        for (let i = 1; i <= 7; i++) {
+        for (let i = 1; i <= 6; i++) {
           bassSum += freqData[i];
         }
-        bass = bassSum / (7 * 255);
+        const rawBass = bassSum / (6 * 255);
 
-        // Mid: bins 8..32 (~180..2000Hz)
+        // Mid / Vocals: bins 7..28
         let midSum = 0;
-        for (let i = 8; i <= 32; i++) {
+        for (let i = 7; i <= 28; i++) {
           midSum += freqData[i];
         }
-        mid = midSum / (25 * 255);
+        const rawMid = midSum / (22 * 255);
 
-        // Energy: overall mean
+        // Highs / Snares / Hats / Shimmer: bins 29..84
+        let highSum = 0;
+        for (let i = 29; i <= 84; i++) {
+          highSum += freqData[i];
+        }
+        const rawHigh = highSum / (56 * 255);
+
+        // Energy: overall mean across active music spectrum
         let totalSum = 0;
-        for (let i = 1; i < 64; i++) {
+        for (let i = 1; i < 72; i++) {
           totalSum += freqData[i];
         }
-        energy = totalSum / (63 * 255);
+        const rawEnergy = totalSum / (71 * 255);
 
-        // Beat onset detection
-        const bassDiff = bass - smoothedBass;
-        if (bassDiff > 0.12 && bass > 0.25) {
-          beatPulse = Math.min(1.0, beatPulse + bassDiff * 1.8);
+        // True silence gate so silent gaps/intros cleanly drop to 0
+        const isSilentFrame = rawEnergy < 0.008 && rawBass < 0.012 && rawHigh < 0.008;
+        if (isSilentFrame) {
+          smoothedBass *= 0.65;
+          smoothedMid *= 0.65;
+          smoothedHigh *= 0.65;
+          smoothedEnergy *= 0.65;
+          beatPulse *= 0.65;
+          highBeatPulse *= 0.65;
         } else {
-          beatPulse *= 0.85; // fast decay
+          // Fast-attack / smooth-decay envelope (never crushes kick or snare transients)
+          const prevBassFloor = smoothedBass;
+          const prevHighFloor = smoothedHigh;
+          smoothedBass += (rawBass - smoothedBass) * (rawBass > smoothedBass ? 0.62 : 0.16);
+          smoothedMid += (rawMid - smoothedMid) * (rawMid > smoothedMid ? 0.52 : 0.15);
+          smoothedHigh += (rawHigh - smoothedHigh) * (rawHigh > smoothedHigh ? 0.64 : 0.18);
+          smoothedEnergy += (rawEnergy - smoothedEnergy) * (rawEnergy > smoothedEnergy ? 0.48 : 0.14);
+
+          const bassDiff = rawBass - prevBassFloor;
+          if (bassDiff > 0.065 && rawBass > 0.14) {
+            beatPulse = Math.min(1.0, Math.max(beatPulse, bassDiff * 2.7 + rawBass * 0.35));
+          } else {
+            beatPulse *= 0.84;
+          }
+
+          const highDiff = rawHigh - prevHighFloor;
+          if (highDiff > 0.038 && rawHigh > 0.075) {
+            highBeatPulse = Math.min(1.0, Math.max(highBeatPulse, highDiff * 3.4 + rawHigh * 0.4));
+          } else {
+            highBeatPulse *= 0.82;
+          }
         }
-        beat = beatPulse;
-        smoothedBass = smoothedBass * 0.8 + bass * 0.2;
+
+        bass = smoothedBass < 0.005 ? 0 : smoothedBass;
+        mid = smoothedMid < 0.005 ? 0 : smoothedMid;
+        high = smoothedHigh < 0.004 ? 0 : smoothedHigh;
+        energy = smoothedEnergy < 0.005 ? 0 : smoothedEnergy;
+        beat = beatPulse < 0.008 ? 0 : beatPulse;
+        highBeat = highBeatPulse < 0.008 ? 0 : highBeatPulse;
       } else {
-        beatPulse *= 0.8;
-        smoothedBass *= 0.8;
+        beatPulse *= 0.72;
+        highBeatPulse *= 0.72;
+        smoothedBass *= 0.72;
+        smoothedMid *= 0.72;
+        smoothedHigh *= 0.72;
+        smoothedEnergy *= 0.72;
       }
 
       latestTelemetry = {
         bass,
         mid,
+        high,
         energy,
         beat,
+        highBeat,
         isPlaying: !!isPlaying,
       };
 
-      // If Whole Screen desktop overlay is active, forward frame to Rust Tauri
-      if (isDesktop && scope === 'screen') {
+      // Forward frames to Whole Screen desktop overlay at ~45Hz while playing or settling to zero
+      if (isDesktop && scope === 'screen' && now - lastIpcPushTime >= 22) {
+        lastIpcPushTime = now;
         pushAuroFrameToOverlay();
       }
     };
@@ -342,14 +268,17 @@ export function pushAuroFrameToOverlay() {
         payload: {
           bass: latestTelemetry.bass,
           mid: latestTelemetry.mid,
+          high: latestTelemetry.high,
           energy: latestTelemetry.energy,
           beat: latestTelemetry.beat,
+          high_beat: latestTelemetry.highBeat,
           is_playing: latestTelemetry.isPlaying,
           color1: activeColor1,
           color2: activeColor2,
           style: store.style,
           thickness: store.thickness,
           brightness: store.brightness,
+          reactivity: Math.max(0, Math.min(1, store.reactivity / 100)),
         },
       }).catch(() => {});
     })

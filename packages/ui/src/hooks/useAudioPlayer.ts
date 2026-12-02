@@ -384,7 +384,29 @@ export async function tryResolveYoutube(cleanTrack: Track, timeoutMs = 3500): Pr
   if (isTauri) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
-      const q = cleanTrack.providerTrackId || (cleanTrack.id && cleanTrack.id.startsWith('yt-') ? cleanTrack.id.slice(3) : cleanTrack.id) || (cleanTrack.title ? `ytsearch1:${cleanTrack.title} ${cleanTrack.artist || ''}`.trim() : null);
+      const rawPid = String(cleanTrack.providerTrackId || '');
+      const rawId = String(cleanTrack.id || '');
+      const candidateYt = (rawPid.startsWith('yt-') ? rawPid.slice(3) : rawPid) || (rawId.startsWith('yt-') ? rawId.slice(3) : rawId);
+      const isNonYoutubeProvider =
+        cleanTrack.provider === 'itunes' ||
+        cleanTrack.provider === 'jiosaavn' ||
+        cleanTrack.provider === 'deezer' ||
+        rawId.startsWith('itunes-') ||
+        rawPid.startsWith('itunes-') ||
+        rawId.startsWith('jio-') ||
+        rawId.startsWith('deezer-') ||
+        rawId.startsWith('dz-');
+      const hasValidYtVideoId =
+        !isNonYoutubeProvider &&
+        !/^\d+$/.test(candidateYt) &&
+        /^[a-zA-Z0-9_-]{11}$/.test(candidateYt);
+      const cleanTitle = (cleanTrack.title || '').replace(/\s*\(From\s+[^)]+\)/i, '').replace(/\s*\[[^\]]*\]/g, '').trim();
+      const primaryArtist = (cleanTrack.artist || '').split(/[,&/]/)[0].trim();
+      const q = hasValidYtVideoId
+        ? candidateYt
+        : cleanTitle
+          ? `ytsearch1:${cleanTitle} ${primaryArtist} official audio`.trim()
+          : null;
       if (q) {
         const ytdlpResPromise = invoke<any>('resolve_ytdlp_stream', { idOrUrl: q });
         const ytdlpRes = await Promise.race([

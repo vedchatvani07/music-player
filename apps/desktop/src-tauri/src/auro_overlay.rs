@@ -3,18 +3,28 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut};
 
+fn default_reactivity() -> f32 {
+    0.70
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuroFramePayload {
     pub bass: f32,
     pub mid: f32,
+    #[serde(default)]
+    pub high: f32,
     pub energy: f32,
     pub beat: f32,
+    #[serde(default)]
+    pub high_beat: f32,
     pub is_playing: bool,
     pub color1: String,
     pub color2: String,
     pub style: String,
     pub thickness: f32,
     pub brightness: f32,
+    #[serde(default = "default_reactivity")]
+    pub reactivity: f32,
 }
 
 static LAST_FRAME: Mutex<Option<AuroFramePayload>> = Mutex::new(None);

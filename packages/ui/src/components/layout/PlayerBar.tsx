@@ -51,6 +51,7 @@ import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
 import { AudioVisualizerModal } from '../../components/visualizer/AudioVisualizerModal';
 import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
+import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
 import { toast } from 'sonner';
 
@@ -561,7 +562,16 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                     {currentTrack.albumId ? (
                       <Link
                         href={`/album/${encodeURIComponent(currentTrack.albumId)}`}
-                        onClick={() => setIsMenuOpen(false)}
+                        onClick={() => {
+                          rememberAlbumMetadata({
+                            id: currentTrack.albumId!,
+                            title: currentTrack.album || '',
+                            artist: currentTrack.artist,
+                            coverUrl: currentTrack.albumArt,
+                            provider: currentTrack.provider,
+                          });
+                          setIsMenuOpen(false);
+                        }}
                         className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 rounded-xl transition-colors"
                       >
                         <Disc className="w-4 h-4 text-zinc-400" />

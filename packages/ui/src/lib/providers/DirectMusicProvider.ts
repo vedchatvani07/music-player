@@ -2,6 +2,7 @@ import { Track } from '../../store/usePlayerStore';
 import { CategorizedSearchResults, ArtistData, AlbumData, MusicSuggestion, RecommendationShelf } from '../../hooks/queries';
 import { normalizeTrackTitle, deduplicateTracks, isPreviewAudioUrl, isSameTrack } from '../trackDeduplication';
 import { unifiedCatalogClient, NormalizedCatalogTrack } from './CatalogIngestionClient';
+import { getRememberedAlbumMetadata, rememberAlbumMetadata, KnownAlbumMetadata } from '../albumNavigationCache';
 
 export function mapCatalogTrackToMeloTrack(item: NormalizedCatalogTrack): Track {
   return {
@@ -1300,19 +1301,42 @@ export class DirectMusicProvider {
       if (cat?.albums && cat.albums.length > 0) {
         for (const alb of cat.albums) {
           if (alb.title && !albumMap.has(alb.title.toLowerCase())) {
-            albumMap.set(alb.title.toLowerCase(), alb);
+            const enrichedAlb = {
+              ...alb,
+              artist: alb.artist || resolvedArtistName,
+            };
+            rememberAlbumMetadata({
+              id: enrichedAlb.id,
+              title: enrichedAlb.title,
+              artist: enrichedAlb.artist,
+              coverUrl: enrichedAlb.thumbnail,
+              thumbnail: enrichedAlb.thumbnail,
+              year: enrichedAlb.year,
+            });
+            albumMap.set(alb.title.toLowerCase(), enrichedAlb);
           }
         }
       }
       for (const s of topSongs) {
         if (s.album && !albumMap.has(s.album.toLowerCase())) {
-          albumMap.set(s.album.toLowerCase(), {
-            id: s.id,
+          const albId = s.albumId || `query-${encodeURIComponent(`${s.album} ${resolvedArtistName}`)}`;
+          const albEntry = {
+            id: albId,
             title: s.album,
+            artist: resolvedArtistName,
             year: '2024',
             thumbnail: s.albumArt,
             type: 'album',
+          };
+          rememberAlbumMetadata({
+            id: albEntry.id,
+            title: albEntry.title,
+            artist: albEntry.artist,
+            coverUrl: albEntry.thumbnail,
+            thumbnail: albEntry.thumbnail,
+            year: albEntry.year,
           });
+          albumMap.set(s.album.toLowerCase(), albEntry);
         }
       }
 
@@ -1339,16 +1363,182 @@ export class DirectMusicProvider {
   }
 
   /**
-   * Fetch Album Details & Tracks directly
+   * Fetch Album Details & Tracks via ID-Prefix Routing + 3-Step Multi-Source Waterfall:
+   * 1. Native ID Lookup (iTunes itunes- / itunes-album-, YTM MPREb_/OLAK5uy_, Deezer, JioSaavn)
+   * 2. Apple Music / iTunes Metadata Search Fallback (by title + artist)
+   * 3. YouTube Music / JioSaavn Track Search Fallback (for indie / fan / YT-only releases)
    */
-  public static async getAlbum(albumId: string): Promise<AlbumData | null> {
+  public static async getAlbum(albumId: string, hints?: Partial<KnownAlbumMetadata>): Promise<AlbumData | null> {
     if (!albumId) return null;
     const smartFetch = await getSmartFetch();
+    const cleanId = albumId.trim();
+    const cachedMeta = getRememberedAlbumMetadata(cleanId);
+    const meta: Partial<KnownAlbumMetadata> = {
+      ...cachedMeta,
+      ...hints,
+      id: cleanId,
+      title: hints?.title || cachedMeta?.title || '',
+      artist: hints?.artist || cachedMeta?.artist || '',
+      coverUrl: hints?.coverUrl || hints?.thumbnail || cachedMeta?.coverUrl || cachedMeta?.thumbnail || '',
+      year: hints?.year || cachedMeta?.year || '',
+    };
 
-    // 1. If albumId is numeric or jio-numeric, try direct JioSaavn album details
-    const numMatch = albumId.trim().match(/^(?:jio-)?(\d+)$/);
-    if (numMatch) {
-      const pureId = numMatch[1];
+    const normalizeStr = (s?: string) =>
+      (s || '')
+        .toLowerCase()
+        .replace(/\(deluxe[^)]*\)|\(remaster[^)]*\)|\(explicit\)|\[[^\]]*\]/gi, ' ')
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    const isOpaqueId = (raw: string) =>
+      /^(itunes-|jio-|deezer-|dz-|yt-|MPREb_|OLAK5uy_|VL|PL|RD|\d+$)/i.test(raw) ||
+      (/^[a-zA-Z0-9_-]{11,}$/.test(raw) && !raw.includes(' '));
+
+    const mapItunesLookupResults = (results: any[], fallbackId: string): { album: AlbumData | null; title?: string; artist?: string; cover?: string } => {
+      if (!Array.isArray(results) || results.length === 0) return { album: null };
+      const collection = results.find((r) => r.wrapperType === 'collection' || r.collectionType) || results[0];
+      const songItems = results.filter((r) => r.wrapperType === 'track' || r.kind === 'song');
+      const albumTitle = collection?.collectionName || meta.title || 'Album';
+      const albumArtist = collection?.artistName || meta.artist || 'Various Artists';
+      const rawArt = collection?.artworkUrl100 || meta.coverUrl || '';
+      const hiResArt = rawArt ? rawArt.replace('100x100bb', '1200x1200bb') : meta.coverUrl || '';
+      const releaseYear = collection?.releaseDate ? String(collection.releaseDate).substring(0, 4) : meta.year || '2024';
+
+      const tracks: Track[] = songItems
+        .filter((s: any) => s.trackName)
+        .map((s: any) => ({
+          id: `itunes-${s.trackId}`,
+          providerTrackId: String(s.trackId),
+          provider: 'itunes',
+          title: s.trackName,
+          artist: s.artistName || albumArtist,
+          album: s.collectionName || albumTitle,
+          albumId: fallbackId,
+          albumArt: s.artworkUrl100 ? s.artworkUrl100.replace('100x100bb', '1200x1200bb') : hiResArt,
+          duration: Math.round((s.trackTimeMillis || 180000) / 1000),
+          trackNumber: typeof s.trackNumber === 'number' ? s.trackNumber : undefined,
+          audioUrl: undefined,
+          previewUrl: undefined,
+        }));
+
+      if (tracks.length === 0) {
+        return { album: null, title: albumTitle, artist: albumArtist, cover: hiResArt };
+      }
+
+      return {
+        album: {
+          id: fallbackId,
+          title: albumTitle,
+          artist: albumArtist,
+          year: releaseYear,
+          trackCount: tracks.length,
+          thumbnail: hiResArt,
+          description: `${albumTitle} by ${albumArtist}. Official album release.`,
+          tracks,
+        },
+        title: albumTitle,
+        artist: albumArtist,
+        cover: hiResArt,
+      };
+    };
+
+    let knownTitle = meta.title || '';
+    let knownArtist = meta.artist || '';
+    let knownCover = meta.coverUrl || '';
+    let knownYear = meta.year || '';
+
+    // ── STEP 1: Provider-Matched Native ID Lookup ────────────────────────
+    // 1A. iTunes Album IDs: itunes-12345 or itunes-album-12345 (from native Rust search)
+    const itunesMatch = cleanId.match(/^itunes-(?:album-)?(\d+)$/i) || (meta.provider === 'itunes' && /^\d+$/.test(cleanId) ? [cleanId, cleanId] : null);
+    if (itunesMatch) {
+      const itunesCollectionId = itunesMatch[1];
+      for (const countryParam of ['', '&country=US']) {
+        try {
+          const itunesUrl = `https://itunes.apple.com/lookup?id=${itunesCollectionId}&entity=song&limit=100${countryParam}`;
+          const res = await smartFetch(itunesUrl, { signal: AbortSignal.timeout(4000) });
+          if (res.ok) {
+            const itunesData = await res.json();
+            const mapped = mapItunesLookupResults(itunesData?.results || [], cleanId);
+            if (mapped.title && !knownTitle) knownTitle = mapped.title;
+            if (mapped.artist && !knownArtist) knownArtist = mapped.artist;
+            if (mapped.cover && !knownCover) knownCover = mapped.cover;
+            if (mapped.album) return mapped.album;
+          }
+        } catch {}
+      }
+    }
+
+    // 1B. YouTube Music Album/Playlist IDs (MPREb_..., OLAK5uy_..., VL..., PL...)
+    if (/^(MPREb_|OLAK5uy_|VL|PL|yt-)/i.test(cleanId)) {
+      try {
+        const { YtMusicProvider } = await import('./YtMusicProvider');
+        const targetYtmId = cleanId.startsWith('yt-') ? cleanId.slice(3) : cleanId;
+        const ytAlbum = await YtMusicProvider.getAlbum(targetYtmId);
+        if (ytAlbum) {
+          if (ytAlbum.title && !knownTitle) knownTitle = ytAlbum.title;
+          if (ytAlbum.artist && !knownArtist) knownArtist = ytAlbum.artist;
+          if (ytAlbum.thumbnail && !knownCover) knownCover = ytAlbum.thumbnail;
+          if (ytAlbum.tracks && ytAlbum.tracks.length > 0) {
+            return ytAlbum;
+          }
+        }
+      } catch (e: any) {
+        console.warn('[AlbumWaterfall] Step 1 YTM lookup error:', e?.message || e);
+      }
+    }
+
+    // 1C. Deezer Album IDs (deezer-12345)
+    const deezerMatch = cleanId.match(/^deezer-(\d+)$/i);
+    if (deezerMatch) {
+      try {
+        const dzUrl = `https://api.deezer.com/album/${deezerMatch[1]}`;
+        const res = await smartFetch(dzUrl, { signal: AbortSignal.timeout(4000) });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && !data.error) {
+            const dzTitle = data.title || knownTitle || 'Album';
+            const dzArtist = data.artist?.name || knownArtist || 'Various Artists';
+            const dzCover = data.cover_xl || data.cover_big || data.cover_medium || knownCover || '';
+            const dzYear = data.release_date ? String(data.release_date).slice(0, 4) : knownYear || '2024';
+            knownTitle = knownTitle || dzTitle;
+            knownArtist = knownArtist || dzArtist;
+            knownCover = knownCover || dzCover;
+
+            const rawTracks = data.tracks?.data || [];
+            const tracks: Track[] = rawTracks.map((s: any, idx: number) => ({
+              id: `deezer-${s.id}`,
+              providerTrackId: String(s.id),
+              provider: 'deezer',
+              title: s.title || '',
+              artist: s.artist?.name || dzArtist,
+              album: dzTitle,
+              albumId: cleanId,
+              albumArt: dzCover,
+              duration: Number(s.duration) || 180,
+              trackNumber: typeof s.track_position === 'number' ? s.track_position : idx + 1,
+            }));
+            if (tracks.length > 0) {
+              return {
+                id: cleanId,
+                title: dzTitle,
+                artist: dzArtist,
+                year: dzYear,
+                trackCount: tracks.length,
+                thumbnail: dzCover,
+                description: `${dzTitle} by ${dzArtist}.`,
+                tracks,
+              };
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 1D. JioSaavn Album IDs (jio-12345 or numeric IDs not from iTunes)
+    const jioNumMatch = meta.provider !== 'itunes' ? cleanId.match(/^(?:jio-)?(\d+)$/) : null;
+    if (jioNumMatch) {
+      const pureId = jioNumMatch[1];
       try {
         const url = `https://www.jiosaavn.com/api.php?__call=content.getAlbumDetails&_format=json&cc=in&albumid=${encodeURIComponent(pureId)}`;
         const res = await smartFetch(url, {
@@ -1361,8 +1551,15 @@ export class DirectMusicProvider {
         if (res.ok) {
           const data = await res.json();
           if (data && (data.title || data.name)) {
+            const jioTitle = decodeHtml(data.title || data.name || 'Album');
+            const jioArtist = decodeHtml(data.primary_artists || 'Various Artists');
+            const jioCover = upgradeImageUrl(data.image);
+            knownTitle = knownTitle || jioTitle;
+            knownArtist = knownArtist || jioArtist;
+            knownCover = knownCover || jioCover;
+
             const rawSongs = data?.songs || data?.list || [];
-            const tracks: Track[] = rawSongs.map((s: any) => {
+            const tracks: Track[] = rawSongs.map((s: any, idx: number) => {
               const trackId = `jio-${s.id}`;
               if (s.encrypted_media_url) {
                 encryptedMediaUrlMap.set(trackId, s.encrypted_media_url);
@@ -1374,100 +1571,182 @@ export class DirectMusicProvider {
                 provider: 'jiosaavn',
                 title: decodeHtml(s.song || s.title || ''),
                 artist: decodeHtml(s.primary_artists || data.primary_artists || ''),
-                album: decodeHtml(data.title || data.name || ''),
+                album: jioTitle,
+                albumId: cleanId,
                 albumArt: upgradeImageUrl(s.image || data.image),
                 duration: parseInt(s.duration, 10) || 180,
+                trackNumber: idx + 1,
                 audioUrl: '',
               };
             });
 
-            return {
-              id: albumId,
-              title: decodeHtml(data.title || data.name || 'Album'),
-              artist: decodeHtml(data.primary_artists || 'Various Artists'),
-              year: data.year || '2024',
-              trackCount: tracks.length,
-              thumbnail: upgradeImageUrl(data.image),
-              description: decodeHtml(data.description || `${data.title} released in ${data.year || '2024'}`),
-              tracks,
-            };
+            if (tracks.length > 0) {
+              return {
+                id: cleanId,
+                title: jioTitle,
+                artist: jioArtist,
+                year: data.year || knownYear || '2024',
+                trackCount: tracks.length,
+                thumbnail: jioCover,
+                description: decodeHtml(data.description || `${jioTitle} released in ${data.year || '2024'}`),
+                tracks,
+              };
+            }
           }
         }
       } catch (e: any) {
-        console.warn('[DirectMusicProvider] Numeric getAlbum error:', e?.message || e);
+        console.warn('[AlbumWaterfall] Step 1 JioSaavn error:', e?.message || e);
       }
     }
 
-    // 2. iTunes Album ID Lookup if prefixed with itunes-
-    const itunesMatch = albumId.trim().match(/^itunes-(\d+)$/);
-    if (itunesMatch) {
-      try {
-        const itunesUrl = `https://itunes.apple.com/lookup?id=${itunesMatch[1]}&entity=song`;
-        const res = await smartFetch(itunesUrl, { signal: AbortSignal.timeout(3500) });
-        if (res.ok) {
-          const itunesData = await res.json();
-          if (itunesData.results && itunesData.results.length > 0) {
-            const albumItem = itunesData.results[0];
-            const songItems = itunesData.results.slice(1);
-            const tracks: Track[] = songItems.map((s: any) => ({
-              id: `itunes-${s.trackId}`,
-              providerTrackId: String(s.trackId),
-              provider: 'itunes',
-              title: s.trackName,
-              artist: s.artistName,
-              album: albumItem.collectionName,
-              albumArt: albumItem.artworkUrl100 ? albumItem.artworkUrl100.replace('100x100bb', '1200x1200bb') : '',
-              duration: Math.round((s.trackTimeMillis || 180000) / 1000),
-              audioUrl: undefined,
-              previewUrl: undefined,
-            }));
+    // Derive human-readable query if Step 1 had no metadata and ID was slug/query-style
+    if (!knownTitle) {
+      if (cleanId.startsWith('query-')) {
+        try {
+          knownTitle = decodeURIComponent(cleanId.slice(6)).trim();
+        } catch {
+          knownTitle = cleanId.slice(6).replace(/[-_]+/g, ' ').trim();
+        }
+      } else if (!isOpaqueId(cleanId)) {
+        knownTitle = cleanId.replace(/[-_]+/g, ' ').trim();
+      }
+    }
 
-            return {
-              id: albumId,
-              title: albumItem.collectionName || 'Album',
-              artist: albumItem.artistName || 'Various Artists',
-              year: albumItem.releaseDate ? albumItem.releaseDate.substring(0, 4) : '2024',
-              trackCount: tracks.length,
-              thumbnail: albumItem.artworkUrl100 ? albumItem.artworkUrl100.replace('100x100bb', '1200x1200bb') : '',
-              description: `${albumItem.collectionName} by ${albumItem.artistName}. Official album release.`,
-              tracks,
-            };
+    // ── STEP 2: Apple Music / iTunes Metadata Fallback (Official Releases) ─
+    if (knownTitle) {
+      try {
+        const searchTerm = `${knownTitle} ${knownArtist}`.trim();
+        const searchUrl = `https://itunes.apple.com/search?term=${encodeURIComponent(searchTerm)}&media=music&entity=album&limit=5`;
+        const searchRes = await smartFetch(searchUrl, { signal: AbortSignal.timeout(4000) });
+        if (searchRes.ok) {
+          const searchData = await searchRes.json();
+          const candidates: any[] = searchData?.results || [];
+          const targetTitleNorm = normalizeStr(knownTitle);
+          const targetArtistNorm = normalizeStr(knownArtist);
+
+          let bestCandidate: any = null;
+          let bestScore = -1;
+
+          for (const cand of candidates) {
+            if (!cand.collectionId || !cand.collectionName) continue;
+            const cTitle = normalizeStr(cand.collectionName);
+            const cArtist = normalizeStr(cand.artistName);
+            let score = 0;
+
+            if (cTitle === targetTitleNorm) score += 60;
+            else if (cTitle.includes(targetTitleNorm) || targetTitleNorm.includes(cTitle)) score += 35;
+            else {
+              const words = targetTitleNorm.split(' ').filter((w) => w.length >= 2);
+              const matched = words.filter((w) => cTitle.includes(w)).length;
+              if (words.length > 0) score += (matched / words.length) * 30;
+            }
+
+            if (targetArtistNorm) {
+              if (cArtist === targetArtistNorm) score += 40;
+              else if (cArtist.includes(targetArtistNorm) || targetArtistNorm.includes(cArtist)) score += 25;
+              else {
+                const aWords = targetArtistNorm.split(' ').filter((w) => w.length >= 2);
+                const aMatched = aWords.filter((w) => cArtist.includes(w)).length;
+                if (aWords.length > 0 && aMatched === 0) score -= 20;
+                else if (aWords.length > 0) score += (aMatched / aWords.length) * 20;
+              }
+            }
+
+            if (score > bestScore) {
+              bestScore = score;
+              bestCandidate = cand;
+            }
+          }
+
+          if (bestCandidate && bestScore >= 25) {
+            const lookupUrl = `https://itunes.apple.com/lookup?id=${bestCandidate.collectionId}&entity=song&limit=100`;
+            const lookupRes = await smartFetch(lookupUrl, { signal: AbortSignal.timeout(4000) });
+            if (lookupRes.ok) {
+              const lookupData = await lookupRes.json();
+              const mapped = mapItunesLookupResults(lookupData?.results || [], cleanId);
+              if (mapped.album) {
+                return {
+                  ...mapped.album,
+                  thumbnail: mapped.album.thumbnail || knownCover || '',
+                  title: mapped.album.title || knownTitle,
+                  artist: mapped.album.artist || knownArtist || 'Various Artists',
+                };
+              }
+            }
           }
         }
-      } catch {}
+      } catch (e: any) {
+        console.warn('[AlbumWaterfall] Step 2 iTunes search fallback error:', e?.message || e);
+      }
     }
 
-    // 3. Fallback: Autocomplete lookup by title to get official album id
-    const cleanAlbumTitle = albumId.replace(/^itunes-|^jio-/, '').replace(/[-_]/g, ' ').trim();
-    try {
-      const autoUrl = `https://www.jiosaavn.com/api.php?__call=autocomplete.get&_format=json&query=${encodeURIComponent(cleanAlbumTitle)}`;
-      const autoRes = await smartFetch(autoUrl, { signal: AbortSignal.timeout(3000) });
-      if (autoRes.ok) {
-        const autoData = await autoRes.json();
-        const foundAlb = (autoData?.albums?.data || [])[0];
-        if (foundAlb && foundAlb.id && /^\d+$/.test(foundAlb.id)) {
-          const resolved = await this.getAlbum(foundAlb.id);
-          if (resolved) return resolved;
-        }
-      }
-    } catch {}
+    // ── STEP 3: YouTube Music / JioSaavn Track Search Fallback (Indie / YT-Only) ─
+    const fallbackQuery = `${knownTitle} ${knownArtist}`.trim();
+    if (fallbackQuery) {
+      try {
+        const ytmPromise: Promise<Track[]> = (async () => {
+          try {
+            const { YtMusicProvider } = await import('./YtMusicProvider');
+            return await YtMusicProvider.searchSongs(fallbackQuery, 15);
+          } catch {
+            return [];
+          }
+        })();
 
-    // 4. Fallback: Search songs for album query
-    try {
-      const songs = await this.searchSongs(cleanAlbumTitle, 15);
-      if (songs.length > 0) {
-        return {
-          id: albumId,
-          title: cleanAlbumTitle,
-          artist: songs[0].artist || 'Various Artists',
-          year: '2024',
-          trackCount: songs.length,
-          thumbnail: songs[0].albumArt || '',
-          description: `Studio album collection featuring ${cleanAlbumTitle}.`,
-          tracks: songs,
-        };
+        const tauriYtmPromise: Promise<Track[]> = (async () => {
+          if (typeof window === 'undefined' || !(window as any).__TAURI_INTERNALS__) return [];
+          try {
+            const { invoke } = await import('@tauri-apps/api/core');
+            const items = await invoke<any[]>('search_ytmusic_native', { query: fallbackQuery });
+            if (!Array.isArray(items)) return [];
+            return items
+              .filter((c) => c?.videoId && c?.title)
+              .slice(0, 15)
+              .map((c) => ({
+                id: `yt-${c.videoId}`,
+                providerTrackId: c.videoId,
+                provider: 'youtubei' as any,
+                title: c.title,
+                artist: c.artist || knownArtist || 'Artist',
+                album: c.album || knownTitle,
+                albumId: cleanId,
+                albumArt: c.thumbnail || knownCover || '',
+                duration: Number(c.duration) || 180,
+              }));
+          } catch {
+            return [];
+          }
+        })();
+
+        const jioPromise = this.searchSongs(fallbackQuery, 15).catch(() => [] as Track[]);
+
+        const [ytmSongs, tauriSongs, jioSongs] = await Promise.all([ytmPromise, tauriYtmPromise, jioPromise]);
+        const merged = deduplicateTracks<Track>([...tauriSongs, ...ytmSongs, ...jioSongs], 20);
+
+        if (merged.length > 0) {
+          const enrichedTracks = merged.map((t, idx) => ({
+            ...t,
+            album: t.album || knownTitle || 'Album',
+            albumId: t.albumId || cleanId,
+            albumArt: t.albumArt || knownCover || '',
+            trackNumber: t.trackNumber || idx + 1,
+          }));
+
+          return {
+            id: cleanId,
+            title: knownTitle || enrichedTracks[0].album || 'Album',
+            artist: knownArtist || enrichedTracks[0].artist || 'Various Artists',
+            year: knownYear || '2024',
+            trackCount: enrichedTracks.length,
+            thumbnail: knownCover || enrichedTracks[0].albumArt || '',
+            description: `Collection matching ${knownTitle || fallbackQuery}.`,
+            tracks: enrichedTracks,
+          };
+        }
+      } catch (e: any) {
+        console.warn('[AlbumWaterfall] Step 3 search fallback error:', e?.message || e);
       }
-    } catch {}
+    }
 
     return null;
   }

@@ -5,14 +5,17 @@ export const AuroOverlayApp: React.FC = () => {
   const [frameData, setFrameData] = useState<AuroFrameData>({
     bass: 0,
     mid: 0,
+    high: 0,
     energy: 0,
     beat: 0,
-    isPlaying: true, // Default to true on overlay so edge glow illuminates immediately
-    color1: '#ff4d94',
-    color2: '#4d88ff',
+    highBeat: 0,
+    isPlaying: false, // Wait for real audio/play state so Music Sync stays dark on silence
+    color1: '#FFFFFF',
+    color2: '#CBD5E1',
     style: 'music_sync',
     thickness: 0.55,
     brightness: 0.75,
+    reactivity: 0.7,
   });
 
   useEffect(() => {

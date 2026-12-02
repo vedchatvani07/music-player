@@ -8,6 +8,7 @@ import { usePlayerStore } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
 import { EqualizerBars } from './EqualizerBars';
 import api from '../../lib/api';
+import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 
 interface AlbumCardProps {
   album: {
@@ -33,7 +34,24 @@ export const AlbumCard: React.FC<AlbumCardProps> = ({ album, className = '' }) =
   const toggleSaveAlbum = useUIStore((s) => s.toggleSaveAlbum);
   const [isLoading, setIsLoading] = useState(false);
 
+  const getKnownMeta = () => ({
+    id: album.id,
+    title: album.title,
+    artist: album.artist,
+    coverUrl: album.thumbnail,
+    thumbnail: album.thumbnail,
+    year: album.year,
+    provider: album.id?.startsWith('itunes')
+      ? 'itunes'
+      : album.id?.startsWith('deezer')
+        ? 'deezer'
+        : album.id?.startsWith('jio')
+          ? 'jiosaavn'
+          : undefined,
+  });
+
   const handleMouseEnter = () => {
+    rememberAlbumMetadata(getKnownMeta());
     api.get(`/music/album/${encodeURIComponent(album.id)}`).catch(() => {});
   };
 
@@ -58,6 +76,9 @@ export const AlbumCard: React.FC<AlbumCardProps> = ({ album, className = '' }) =
       return;
     }
 
+    const knownMeta = getKnownMeta();
+    rememberAlbumMetadata(knownMeta);
+
     try {
       setIsLoading(true);
       let albumData: any = null;
@@ -68,7 +89,7 @@ export const AlbumCard: React.FC<AlbumCardProps> = ({ album, className = '' }) =
 
       if (!albumData || !albumData.tracks?.length) {
         const { DirectMusicProvider } = await import('../../lib/providers/DirectMusicProvider');
-        albumData = await DirectMusicProvider.getAlbum(album.id);
+        albumData = await DirectMusicProvider.getAlbum(album.id, knownMeta);
       }
 
       if (albumData?.tracks?.length > 0) {
@@ -86,7 +107,9 @@ export const AlbumCard: React.FC<AlbumCardProps> = ({ album, className = '' }) =
   };
 
   const handleCardClick = () => {
-    router.push(`/album/${encodeURIComponent(album.id)}`);
+    const knownMeta = getKnownMeta();
+    rememberAlbumMetadata(knownMeta);
+    router.push(`/album/${encodeURIComponent(album.id)}`, { album: knownMeta });
   };
 
   return (

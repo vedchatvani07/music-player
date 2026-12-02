@@ -23,6 +23,7 @@ import { useSleepTimerStore } from '../../store/useSleepTimerStore';
 import { useNavigationStore } from '../../store/useNavigationStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { isSameTrack } from '../../lib/trackDeduplication';
+import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { toast } from 'sonner';
 
 interface TrackMenuProps {
@@ -215,7 +216,16 @@ function TrackMenuPortal({
             e.stopPropagation();
             onClose();
             const albumId = track.albumId || (track.album as any)?.id;
-            if (albumId) navigate(`/album/${encodeURIComponent(albumId)}`);
+            if (albumId) {
+              rememberAlbumMetadata({
+                id: albumId,
+                title: typeof track.album === 'string' ? track.album : (track.album as any)?.name || '',
+                artist: track.artist,
+                coverUrl: track.albumArt,
+                provider: track.provider,
+              });
+              navigate(`/album/${encodeURIComponent(albumId)}`);
+            }
           }}
           className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
         >

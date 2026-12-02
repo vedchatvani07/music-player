@@ -61,9 +61,9 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
         glow = colorToRgba(coverColors[0], 0.5);
         glowSubtle = coverColors[1] ? colorToRgba(coverColors[1], 0.3) : colorToRgba(coverColors[0], 0.2);
       } else {
-        accent = '#38bdf8';
-        glow = 'rgba(56, 189, 248, 0.5)';
-        glowSubtle = 'rgba(56, 189, 248, 0.2)';
+        accent = '#FFFFFF';
+        glow = 'rgba(255, 255, 255, 0.45)';
+        glowSubtle = 'rgba(203, 213, 225, 0.2)';
       }
     } else if (THEME_PALETTES[themePalette]) {
       // All other themes: strictly according to the color in that specific theme!

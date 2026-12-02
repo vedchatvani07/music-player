@@ -54,7 +54,7 @@ export function TurntableVisualizer({
       if (spindleGlowRef.current) {
         const spread = Math.round(10 + bassEnergy * 26);
         const opacity = (0.28 + bassEnergy * 0.65).toFixed(2);
-        spindleGlowRef.current.style.boxShadow = `0 0 ${spread}px ${Math.round(spread * 0.45)}px var(--color-primary, rgba(245, 158, 11, ${opacity}))`;
+        spindleGlowRef.current.style.boxShadow = `0 0 ${spread}px ${Math.round(spread * 0.45)}px var(--color-primary, rgba(255, 255, 255, ${opacity}))`;
       }
       rafId = requestAnimationFrame(pulse);
     };
@@ -181,7 +181,7 @@ export function TurntableVisualizer({
         {/* Brushed Metal Platter Ring */}
         <div className="absolute w-[88%] h-[88%] rounded-full bg-gradient-to-br from-zinc-700 via-zinc-900 to-black border-4 border-zinc-800 shadow-2xl flex items-center justify-center">
           <div className="w-[94%] h-[94%] rounded-full bg-zinc-950/90 flex items-center justify-center">
-            <div className="w-3 h-3 rounded-full bg-amber-400/80 border border-white/40" />
+            <div className="w-3 h-3 rounded-full bg-zinc-300/80 border border-white/50" />
           </div>
         </div>
 
@@ -267,7 +267,7 @@ export function TurntableVisualizer({
           </div>
           <div className="absolute top-[10%] right-[30%] w-1.5 sm:w-2 h-[80%] bg-gradient-to-r from-zinc-200 via-zinc-400 to-zinc-500 rounded-full shadow-md transform rotate-[-2deg]" />
           <div className="absolute bottom-[-5%] right-[10%] w-5 h-8 sm:w-6 sm:h-10 bg-gradient-to-b from-zinc-700 to-zinc-900 rounded-t-sm rounded-b-md border-t-2 border-zinc-400 border-x border-b border-zinc-800 shadow-lg transform rotate-[25deg] flex justify-center">
-            <div className="absolute bottom-0 w-1 h-2 bg-gradient-to-b from-amber-400 to-transparent translate-y-1 rounded-full" />
+            <div className="absolute bottom-0 w-1 h-2 bg-gradient-to-b from-white/80 to-transparent translate-y-1 rounded-full" />
           </div>
         </motion.div>
       </div>

@@ -71,6 +71,7 @@ export const AuroControlPopover: React.FC = () => {
     albumColor2,
     thickness,
     brightness,
+    reactivity,
     setEnabled,
     toggleEnabled,
     setScope,
@@ -81,6 +82,7 @@ export const AuroControlPopover: React.FC = () => {
     swapCustomColors,
     setThickness,
     setBrightness,
+    setReactivity,
   } = useAuroStore();
 
   const currentTrack = usePlayerStore((s) => s.currentTrack);
@@ -92,24 +94,40 @@ export const AuroControlPopover: React.FC = () => {
   const currentColor = activeSwatch === 1 ? customColor1 : customColor2;
   const setCurrentColor = activeSwatch === 1 ? setCustomColor1 : setCustomColor2;
 
-  // Preserve hue per swatch so dragging to pure black (bottom-right, v=0) or white/gray (left edge, s=0)
-  // never loses the selected hue or snaps to h=0 (red).
-  const preservedHueRef = useRef<{ 1: number; 2: number }>({
-    1: hexToHsv(customColor1).h,
-    2: hexToHsv(customColor2).h,
+  // Keep HSV in local state per active interaction so dragging to achromatic corners
+  // (white s=0,v=1 or black v=0) never round-trips through R===G===B and resets hue to 0 (red).
+  const [hsv, setHsv] = useState<{ h: number; s: number; v: number }>(() => hexToHsv(currentColor));
+  const lastEmittedHexRef = useRef<{ 1: string; 2: string }>({
+    1: customColor1.toUpperCase(),
+    2: customColor2.toUpperCase(),
   });
-
-  const parsedHsv = hexToHsv(currentColor);
-  if (parsedHsv.s > 0.005 && parsedHsv.v > 0.005) {
-    preservedHueRef.current[activeSwatch] = parsedHsv.h;
-  }
-  const hsv = {
-    h: preservedHueRef.current[activeSwatch],
-    s: parsedHsv.s,
-    v: parsedHsv.v,
-  };
+  const lastSyncedSwatchRef = useRef<1 | 2>(activeSwatch);
   const latestHsvRef = useRef(hsv);
   latestHsvRef.current = hsv;
+
+  // Sync external prop changes (swatch toggle, swap, presets, typed hex) without self-feedback loops
+  useEffect(() => {
+    const normalized = (currentColor || '').trim().toUpperCase();
+    const swatchChanged = lastSyncedSwatchRef.current !== activeSwatch;
+    lastSyncedSwatchRef.current = activeSwatch;
+
+    if (!swatchChanged && normalized === lastEmittedHexRef.current[activeSwatch]) {
+      return;
+    }
+
+    if (!/^#[0-9A-F]{3}(?:[0-9A-F]{3})?$/.test(normalized)) {
+      return;
+    }
+
+    const parsed = hexToHsv(normalized);
+    setHsv((prev) => ({
+      // Preserve current hue when incoming hex is achromatic (max === min or max === 0)
+      h: parsed.s <= 0.005 || parsed.v <= 0.005 ? prev.h : parsed.h,
+      s: parsed.s,
+      v: parsed.v,
+    }));
+    lastEmittedHexRef.current[activeSwatch] = normalized;
+  }, [currentColor, activeSwatch]);
 
   // Throttle Tauri IPC frame pushes to animation frame cadence during continuous drag
   const pushRafRef = useRef<number | null>(null);
@@ -154,12 +172,16 @@ export const AuroControlPopover: React.FC = () => {
       if (!pad || !Number.isFinite(clientX) || !Number.isFinite(clientY)) return;
       const rect = pad.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const w = Math.max(1, rect.width - 1);
-      const h = Math.max(1, rect.height - 1);
-      const x = Math.max(0, Math.min(1, (clientX - rect.left) / w));
-      const y = Math.max(0, Math.min(1, (clientY - rect.top) / h));
-      const activeHue = preservedHueRef.current[activeSwatch];
-      const newHex = hsvToHex(activeHue, x, 1 - y);
+      const s = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const y = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      const v = Math.max(0, Math.min(1, 1 - y));
+      const activeHue = latestHsvRef.current.h;
+      const nextHsv = { h: activeHue, s, v };
+      latestHsvRef.current = nextHsv;
+      setHsv(nextHsv);
+
+      const newHex = hsvToHex(activeHue, s, v).toUpperCase();
+      lastEmittedHexRef.current[activeSwatch] = newHex;
       setCurrentColor(newHex);
       scheduleOverlayPush();
     },
@@ -201,11 +223,14 @@ export const AuroControlPopover: React.FC = () => {
       if (!hueBar || !Number.isFinite(clientX)) return;
       const rect = hueBar.getBoundingClientRect();
       if (rect.width <= 0) return;
-      const w = Math.max(1, rect.width - 1);
-      const t = Math.max(0, Math.min(1, (clientX - rect.left) / w));
+      const t = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
       const newHue = Math.min(359, Math.max(0, Math.round(t * 359)));
-      preservedHueRef.current[activeSwatch] = newHue;
-      const newHex = hsvToHex(newHue, latestHsvRef.current.s, latestHsvRef.current.v);
+      const nextHsv = { h: newHue, s: latestHsvRef.current.s, v: latestHsvRef.current.v };
+      latestHsvRef.current = nextHsv;
+      setHsv(nextHsv);
+
+      const newHex = hsvToHex(newHue, nextHsv.s, nextHsv.v).toUpperCase();
+      lastEmittedHexRef.current[activeSwatch] = newHex;
       setCurrentColor(newHex);
       scheduleOverlayPush();
     },
@@ -650,6 +675,25 @@ export const AuroControlPopover: React.FC = () => {
                   value={brightness}
                   onChange={(e) => {
                     setBrightness(parseFloat(e.target.value));
+                    pushAuroFrameToOverlay();
+                  }}
+                  className="w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-white"
+                />
+              </div>
+
+              <div>
+                <div className="flex justify-between text-xs mb-1">
+                  <span className="text-white/60">Reactivity</span>
+                  <span className="font-mono text-white/80">{Math.round(reactivity)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="100"
+                  step="5"
+                  value={reactivity}
+                  onChange={(e) => {
+                    setReactivity(parseFloat(e.target.value));
                     pushAuroFrameToOverlay();
                   }}
                   className="w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-white"

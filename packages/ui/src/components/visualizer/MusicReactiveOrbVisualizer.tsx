@@ -5,6 +5,7 @@ import { Renderer, Program, Mesh, Triangle, Vec3 } from 'ogl';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { getAudioAnalyser } from '../../hooks/useAudioPlayer';
+import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
 import { Music2 } from 'lucide-react';
 
 interface MusicReactiveOrbVisualizerProps {
@@ -48,13 +49,15 @@ export const MusicReactiveOrbVisualizer: FC<MusicReactiveOrbVisualizerProps> = (
   const dominantColors = usePlayerStore((s) => s.dominantColors);
   const coverUrl = track?.albumArt || (track as any)?.thumbnail || '';
   const extractedColors = useCoverColors(coverUrl);
+  const isSpiderMan = isSpiderManTrack(track?.title, track?.artist, (track as any)?.album);
 
-  const colors = dominantColors || extractedColors;
+  const colors = isSpiderMan ? ['#E11D48', '#2563EB'] : dominantColors || extractedColors;
 
   const [c1, c2, c3] = useMemo(() => {
-    const primary = hexOrRgbToRgb01(colors?.[0], [0.96, 0.62, 0.04]); // warm gold / vibrant
-    const secondary = hexOrRgbToRgb01(colors?.[1], [0.22, 0.72, 0.88]); // vibrant accent
-    const tertiary = hexOrRgbToRgb01((colors as any)?.[2], [0.12, 0.08, 0.28]); // deep backing
+    const primary = hexOrRgbToRgb01(colors?.[0], [1.0, 1.0, 1.0]);
+    const secondary = hexOrRgbToRgb01(colors?.[1], [0.80, 0.84, 0.88]);
+    const derivedTertiary: [number, number, number] = [primary[0] * 0.24, primary[1] * 0.24, primary[2] * 0.24];
+    const tertiary = hexOrRgbToRgb01((colors as any)?.[2], derivedTertiary);
     return [primary, secondary, tertiary];
   }, [colors]);
 

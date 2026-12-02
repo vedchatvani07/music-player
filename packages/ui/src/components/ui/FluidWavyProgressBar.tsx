@@ -95,9 +95,12 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
       const glow = toRgba(prim, 0.55);
       return [prim, sec, glow];
     }
-    const prim = fallbackPalette.accent || '#f59e0b';
-    const sec = fallbackPalette.accent || '#38bdf8';
-    const glow = fallbackPalette.glow || 'rgba(245, 158, 11, 0.55)';
+    if (fallbackPalette.isChameleon) {
+      return ['#FFFFFF', '#CBD5E1', 'rgba(255, 255, 255, 0.45)'];
+    }
+    const prim = fallbackPalette.accent || '#FFFFFF';
+    const sec = fallbackPalette.accent || '#CBD5E1';
+    const glow = fallbackPalette.glow || 'rgba(255, 255, 255, 0.45)';
     return [prim, sec, glow];
   }, [isSpiderMan, adaptiveColors, autoExtractedColors, fallbackPalette]);
 

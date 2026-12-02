@@ -52,6 +52,7 @@ export * from './hooks/useAudioPlayer';
 export * from './hooks/useCoverColors';
 export * from './hooks/useOfflineSync';
 export * from './lib/itunes';
+export * from './lib/albumNavigationCache';
 export * from './lib/sqliteBridge';
 export * from './lib/gdriveSync';
 export * from './lib/providers';

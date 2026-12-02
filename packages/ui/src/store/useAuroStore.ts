@@ -16,6 +16,7 @@ export interface AuroState {
   albumColor2: string;
   thickness: number; // 0.2 to 1.0, default 0.55
   brightness: number; // 0.2 to 1.0, default 0.75
+  reactivity: number; // 0 to 100, default 70
 
   setEnabled: (enabled: boolean) => void;
   toggleEnabled: () => void;
@@ -28,6 +29,7 @@ export interface AuroState {
   setAlbumColors: (color1: string, color2: string) => void;
   setThickness: (val: number) => void;
   setBrightness: (val: number) => void;
+  setReactivity: (val: number) => void;
 }
 
 let overlaySyncInFlight = false;
@@ -92,10 +94,11 @@ export const useAuroStore = create<AuroState>()(
       colorMode: 'album',
       customColor1: '#ff4d94',
       customColor2: '#4d88ff',
-      albumColor1: '#ff4d94',
-      albumColor2: '#4d88ff',
+      albumColor1: '#FFFFFF',
+      albumColor2: '#CBD5E1',
       thickness: 0.55,
       brightness: 0.75,
+      reactivity: 70,
 
       setEnabled: (enabled: boolean) => {
         set({ enabled });
@@ -154,6 +157,12 @@ export const useAuroStore = create<AuroState>()(
       setBrightness: (val: number) => {
         const clamped = Math.max(0.2, Math.min(1.0, val));
         set({ brightness: clamped });
+        scheduleAuroFramePush();
+      },
+
+      setReactivity: (val: number) => {
+        const clamped = Math.max(0, Math.min(100, Math.round(val)));
+        set({ reactivity: clamped });
         scheduleAuroFramePush();
       },
     }),

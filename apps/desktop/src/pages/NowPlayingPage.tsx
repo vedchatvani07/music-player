@@ -25,6 +25,7 @@ import {
   isSameTrack,
   AudioSourceSwitcher,
   isSpiderManTrack,
+  rememberAlbumMetadata,
 } from '@melo/ui';
 import {
   Play,
@@ -378,7 +379,7 @@ export function NowPlayingPage() {
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
-              className="absolute inset-0 bg-gradient-to-br from-amber-950/40 via-zinc-950/90 to-black"
+              className="absolute inset-0 bg-gradient-to-br from-zinc-900/60 via-zinc-950/90 to-black"
             />
           )}
         </AnimatePresence>
@@ -397,7 +398,7 @@ export function NowPlayingPage() {
           transition={{ type: 'spring', stiffness: 350, damping: 25 }}
           className="flex items-center justify-between w-full max-w-[500px] mx-auto px-2"
         >
-          <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold uppercase tracking-wider text-amber-200 backdrop-blur-md shadow-sm">
+          <div className="flex items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-[11px] font-bold uppercase tracking-wider text-white/90 backdrop-blur-md shadow-sm">
             <EqualizerBars isPlaying={isPlaying} size="xs" />
             <span>Now Playing</span>
           </div>
@@ -497,6 +498,15 @@ export function NowPlayingPage() {
                 {currentTrack.albumId ? (
                   <Link
                     href={`/album/${encodeURIComponent(currentTrack.albumId)}`}
+                    onClick={() =>
+                      rememberAlbumMetadata({
+                        id: currentTrack.albumId!,
+                        title: currentTrack.album || '',
+                        artist: currentTrack.artist,
+                        coverUrl: currentTrack.albumArt,
+                        provider: currentTrack.provider,
+                      })
+                    }
                     className="hover:text-white transition-colors"
                   >
                     {currentTrack.album}
@@ -804,7 +814,7 @@ export function NowPlayingPage() {
             onClick={toggleAutoplay}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
               isAutoplayEnabled
-                ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 shadow-[0_0_12px_rgba(6,182,212,0.25)]'
+                ? 'bg-primary/15 text-primary border border-primary/30 shadow-[0_0_12px_var(--primary-glow-subtle)]'
                 : 'liquid-glass-pill text-zinc-400 hover:text-white'
             }`}
             title={isAutoplayEnabled ? 'Infinite Autoplay is active' : 'Autoplay is paused'}
@@ -999,9 +1009,9 @@ export function NowPlayingPage() {
             {/* 3. Autoplay Section (Infinite Recommendations) */}
             {autoplayItems.length > 0 && (
               <div>
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-cyan-400 mb-2.5">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-primary mb-2.5">
                   <div className="flex items-center gap-1.5">
-                    <Radio className="w-3.5 h-3.5 text-cyan-400 animate-pulse" />
+                    <Radio className="w-3.5 h-3.5 text-primary animate-pulse" />
                     <span>Infinite DJ • Autoplay ({autoplayItems.length})</span>
                   </div>
                   <span className="text-[10px] text-zinc-500 lowercase font-normal">
@@ -1013,7 +1023,7 @@ export function NowPlayingPage() {
                   {autoplayItems.map(({ track, actualIndex }) => (
                     <div
                       key={`${getTrackId(track)}-${actualIndex}`}
-                      className="group flex items-center justify-between p-2 rounded-xl hover:bg-white/[0.06] transition-colors border border-transparent hover:border-cyan-500/10 cursor-pointer"
+                      className="group flex items-center justify-between p-2 rounded-xl hover:bg-white/[0.06] transition-colors border border-transparent hover:border-primary/20 cursor-pointer"
                       onClick={() => jumpToIndex(actualIndex)}
                     >
                       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -1034,7 +1044,7 @@ export function NowPlayingPage() {
                         )}
 
                         <div className="min-w-0 flex-1">
-                          <h5 className="text-xs font-semibold text-white truncate group-hover:text-cyan-300 transition-colors">
+                          <h5 className="text-xs font-semibold text-white truncate group-hover:text-primary transition-colors">
                             {track.title}
                           </h5>
                           <p className="text-[11px] text-zinc-400 truncate">{track.artist}</p>
@@ -1123,6 +1133,15 @@ export function NowPlayingPage() {
                 {currentTrack.albumId ? (
                   <Link
                     href={`/album/${encodeURIComponent(currentTrack.albumId)}`}
+                    onClick={() =>
+                      rememberAlbumMetadata({
+                        id: currentTrack.albumId!,
+                        title: currentTrack.album || '',
+                        artist: currentTrack.artist,
+                        coverUrl: currentTrack.albumArt,
+                        provider: currentTrack.provider,
+                      })
+                    }
                     className="px-4 py-2 rounded-full bg-white/10 text-white border border-white/10 hover:bg-white hover:text-black transition-all text-xs font-semibold shrink-0 ml-3"
                   >
                     View Album

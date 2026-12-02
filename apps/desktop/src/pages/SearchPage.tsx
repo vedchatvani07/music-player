@@ -10,7 +10,8 @@ import {
   usePlayerStore,
   Track,
   useNavigationStore,
-  warmupStandbyTrack
+  warmupStandbyTrack,
+  rememberAlbumMetadata
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
 import { useRouter, useSearchParams } from '../../../../packages/ui/src/shims/navigation';
@@ -201,7 +202,15 @@ export function SearchPage() {
     } else if (topResult.type === 'album') {
       const albumKey = topResult.id || (topResult as any).browseId;
       if (albumKey) {
-        router.push(`/album/${encodeURIComponent(albumKey)}`);
+        const meta = {
+          id: albumKey,
+          title: topResult.title || topResult.name || '',
+          artist: topResult.artist,
+          coverUrl: topResult.thumbnail || topResult.albumArt,
+          thumbnail: topResult.thumbnail || topResult.albumArt,
+        };
+        rememberAlbumMetadata(meta);
+        router.push(`/album/${encodeURIComponent(albumKey)}`, { album: meta });
       }
     } else if (topResult.type === 'playlist') {
       const plKey = topResult.id || (topResult as any).browseId;
