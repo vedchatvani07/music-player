@@ -22,9 +22,11 @@ import {
   Zap,
   Server,
   Key,
-  Globe
+  Globe,
+  FolderOpen,
 } from 'lucide-react';
 import { useUIStore, ThemePalette, BackgroundStyle } from '../../store/useUIStore';
+import { DEFAULT_EXTERNAL_LOSSLESS_URL } from '../../lib/externalLosslessAddon';
 import { useAuthStore } from '../../store/useAuthStore';
 import { usePlayerStore, AudioProfile } from '../../store/usePlayerStore';
 import { useNavigationStore } from '../../store/useNavigationStore';
@@ -100,7 +102,15 @@ export function SettingsModal() {
     backgroundStyle,
     setBackgroundStyle,
     areAnimationsEnabled,
-    setAreAnimationsEnabled
+    setAreAnimationsEnabled,
+    sponsorBlockEnabled,
+    setSponsorBlockEnabled,
+    externalLosslessUrl,
+    setExternalLosslessUrl,
+    externalLosslessQuality,
+    setExternalLosslessQuality,
+    flacDownloadPath,
+    setFlacDownloadPath,
   } = useUIStore();
   const { user, updateUser } = useAuthStore();
   const navigate = useNavigationStore(s => s.navigate);
@@ -114,12 +124,79 @@ export function SettingsModal() {
     strictSourceMode,
     setStrictSourceMode,
   } = usePlayerStore();
-  const [closeToTray, setCloseToTray] = useState(true);
+  const [closeToTray, setCloseToTray] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   // Audio Sources Settings
   const [providersStatus, setProvidersStatus] = useState<any>(null);
   const [isSyncingConfig, setIsSyncingConfig] = useState(false);
+  const [losslessInput, setLosslessInput] = useState(externalLosslessUrl || '');
+  const [isTestingAddon, setIsTestingAddon] = useState(false);
+  const [addonTestResult, setAddonTestResult] = useState<{
+    ok: boolean;
+    name?: string;
+    error?: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setLosslessInput(externalLosslessUrl || '');
+  }, [externalLosslessUrl, isSettingsModalOpen]);
+
+  const handleToggleSponsorBlock = async () => {
+    const next = !sponsorBlockEnabled;
+    setSponsorBlockEnabled(next);
+    try {
+      if (isTauriEnvironment()) {
+        await sqliteSetSetting('melo_sponsorblock_enabled', String(next));
+      }
+    } catch {}
+    toast.success(
+      next ? 'Non-music section skipping enabled' : 'Non-music section skipping disabled'
+    );
+  };
+
+  const handleSaveLosslessUrl = async (nextVal: string) => {
+    const trimmed = nextVal.trim().replace(/\/+$/, '');
+    setLosslessInput(trimmed);
+    setExternalLosslessUrl(trimmed);
+    setAddonTestResult(null);
+    try {
+      if (isTauriEnvironment()) {
+        await sqliteSetSetting('melo_external_lossless_url', trimmed);
+      }
+    } catch {}
+    if (!trimmed) {
+      toast.info('External lossless server cleared');
+    } else {
+      toast.success('External lossless server saved');
+    }
+  };
+
+  const handleTestLosslessConnection = async () => {
+    const trimmed = losslessInput.trim().replace(/\/+$/, '');
+    setLosslessInput(trimmed);
+    if (!trimmed) {
+      await handleSaveLosslessUrl('');
+      return;
+    }
+    setIsTestingAddon(true);
+    try {
+      const { testExternalLosslessAddon } = await import('../../lib/externalLosslessAddon');
+      const res = await testExternalLosslessAddon(trimmed);
+      setAddonTestResult(res);
+      if (res.ok) {
+        setExternalLosslessUrl(trimmed);
+        if (isTauriEnvironment()) {
+          await sqliteSetSetting('melo_external_lossless_url', trimmed).catch(() => {});
+        }
+        toast.success(`Connected to ${res.name || 'Lossless Server'}`);
+      } else {
+        toast.error(res.error || 'Could not reach server');
+      }
+    } finally {
+      setIsTestingAddon(false);
+    }
+  };
 
   useEffect(() => {
     async function loadAudioSourceSettings() {
@@ -200,7 +277,7 @@ export function SettingsModal() {
       }
     } catch {}
     const name = PALETTE_OPTIONS.find((p) => p.id === palette)?.name || palette;
-    toast.success(`Theme palette set to ${name}! ✨`);
+    toast.success(`Theme palette set to ${name}`);
   };
 
   const handleToggleAnimations = async (enabled: boolean) => {
@@ -212,7 +289,7 @@ export function SettingsModal() {
     } catch {}
     toast.success(
       enabled
-        ? '3D Vinyl & Gramophone animations enabled ✨'
+        ? '3D Vinyl & Gramophone animations enabled'
         : 'Animations set to classic standard mode'
     );
   };
@@ -261,7 +338,7 @@ export function SettingsModal() {
       updateUser({ username: clean, name: clean });
       setCurrentUsername(clean);
       setUsernameInput(clean);
-      toast.success(`Username updated to ${clean}! 🎉`);
+      toast.success(`Username updated to ${clean}`);
     } catch (err) {
       console.error('Failed to update username:', err);
       toast.error('Failed to save username');
@@ -275,13 +352,13 @@ export function SettingsModal() {
       sqliteGetSetting('close_to_tray')
         .then((val) => {
           if (val !== null) {
-            setCloseToTray(val !== 'false');
+            setCloseToTray(val === 'true');
           } else {
-            setCloseToTray(true);
+            setCloseToTray(false);
           }
         })
         .catch(() => {
-          setCloseToTray(true);
+          setCloseToTray(false);
         })
         .finally(() => {
           setIsLoading(false);
@@ -350,14 +427,14 @@ export function SettingsModal() {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
           transition={{ duration: 0.2, ease: 'easeOut' }}
-          className="w-full max-w-lg overflow-hidden border rounded-3xl liquid-glass-card border-white/15 shadow-2xl bg-zinc-950/90"
+          className="w-full max-w-lg max-w-[92vw] max-h-[85vh] flex flex-col overflow-hidden border rounded-3xl liquid-glass-card border-white/15 shadow-2xl bg-zinc-950/90"
           style={{
             WebkitBackdropFilter: 'blur(32px) saturate(140%)',
             backdropFilter: 'blur(32px) saturate(140%)',
           }}
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-6 py-5 border-b border-white/10">
+          <div className="shrink-0 flex items-center justify-between px-5 sm:px-6 py-4 sm:py-5 border-b border-white/10">
             <div className="flex items-center gap-2.5">
               <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0">
                 <img src="/logo.png" alt="MELØ" className="w-full h-full object-contain" />
@@ -376,7 +453,7 @@ export function SettingsModal() {
           </div>
 
           {/* Modal Content */}
-          <div className="p-6 space-y-6 max-h-[70vh] overflow-y-auto">
+          <div className="flex-1 min-h-0 p-5 sm:p-6 space-y-6 overflow-y-auto">
             {/* Section 0: Account & Custom Identity */}
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
@@ -714,6 +791,196 @@ export function SettingsModal() {
                   </button>
                 </div>
 
+                {/* Auto-Skip Non-Music Sections (SponsorBlock) */}
+                <div className="flex items-center justify-between p-3.5 rounded-xl bg-white/5 border border-white/5">
+                  <div className="space-y-0.5 pr-3">
+                    <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Zap className="w-4 h-4 text-amber-400" />
+                      Skip Non-Music Sections
+                    </span>
+                    <p className="text-[11px] text-zinc-400">
+                      Automatically jumps past spoken intros, outros, and off-topic skits during playback.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleToggleSponsorBlock}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shrink-0 ${
+                      sponsorBlockEnabled
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+                        : 'bg-white/10 hover:bg-white/20 text-zinc-400'
+                    }`}
+                  >
+                    {sponsorBlockEnabled ? 'On' : 'Off'}
+                  </button>
+                </div>
+
+                {/* External Lossless Server Addon */}
+                <div className="p-3.5 rounded-xl bg-white/5 border border-white/5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+                      <Server className="w-4 h-4 text-cyan-400" />
+                      External Lossless Server
+                    </span>
+                    {addonTestResult?.ok ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-medium">
+                        Connected · {addonTestResult.name || 'Lossless'}
+                      </span>
+                    ) : externalLosslessUrl ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/10 text-zinc-300 font-medium">
+                        Configured
+                      </span>
+                    ) : null}
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    Optional personal server address for lossless audio. Leave blank to use built-in sources automatically.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="url"
+                      value={losslessInput}
+                      onChange={(e) => {
+                        setLosslessInput(e.target.value);
+                        setAddonTestResult(null);
+                      }}
+                      onBlur={() => {
+                        if (losslessInput.trim() !== externalLosslessUrl) {
+                          handleSaveLosslessUrl(losslessInput);
+                        }
+                      }}
+                      placeholder="https://your-music-server.example"
+                      className="flex-1 bg-black/40 border border-white/10 focus:border-cyan-400/50 rounded-xl px-3 py-2 text-xs text-white placeholder-zinc-500 outline-none transition-all"
+                    />
+                    <button
+                      type="button"
+                      disabled={isTestingAddon}
+                      onClick={handleTestLosslessConnection}
+                      className="px-3.5 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 text-xs font-bold transition-all cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      {isTestingAddon ? 'Testing...' : 'Test Connection'}
+                    </button>
+                    {(losslessInput || externalLosslessUrl) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLosslessInput('');
+                          handleSaveLosslessUrl('');
+                        }}
+                        className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white text-xs font-semibold transition-all cursor-pointer shrink-0"
+                      >
+                        Clear
+                      </button>
+                    )}
+                    {DEFAULT_EXTERNAL_LOSSLESS_URL &&
+                      losslessInput.trim().replace(/\/+$/, '') !== DEFAULT_EXTERNAL_LOSSLESS_URL && (
+                        <button
+                          type="button"
+                          onClick={() => handleSaveLosslessUrl(DEFAULT_EXTERNAL_LOSSLESS_URL)}
+                          className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 text-cyan-300 hover:text-cyan-200 text-xs font-semibold transition-all cursor-pointer shrink-0"
+                        >
+                          Reset Default
+                        </button>
+                      )}
+                  </div>
+                  {addonTestResult && !addonTestResult.ok && (
+                    <p className="text-[11px] text-rose-400">{addonTestResult.error}</p>
+                  )}
+
+                  {/* Lossless Server Quality Selector */}
+                  <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-3">
+                    <div>
+                      <span className="text-[11px] font-medium text-white">Audio Quality</span>
+                      <p className="text-[10px] text-zinc-400">
+                        Choose faster streaming or uncompressed audio when using your server
+                      </p>
+                    </div>
+                    <div className="flex items-center p-0.5 rounded-lg bg-black/40 border border-white/10 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setExternalLosslessQuality('HIGH');
+                          const { clearExternalLosslessCache } = await import('../../lib/externalLosslessAddon');
+                          clearExternalLosslessCache();
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                          externalLosslessQuality !== 'LOSSLESS'
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/30'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        High (Fast)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setExternalLosslessQuality('LOSSLESS');
+                          const { clearExternalLosslessCache } = await import('../../lib/externalLosslessAddon');
+                          clearExternalLosslessCache();
+                        }}
+                        className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-all cursor-pointer ${
+                          externalLosslessQuality === 'LOSSLESS'
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/30'
+                            : 'text-zinc-400 hover:text-white'
+                        }`}
+                      >
+                        Lossless (FLAC)
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Custom FLAC Download Folder */}
+                  <div className="pt-2 border-t border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[11px] font-medium text-white flex items-center gap-1.5">
+                        <FolderOpen className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                        Download Folder
+                      </span>
+                      <p className="text-[10px] text-zinc-400 truncate mt-0.5" title={flacDownloadPath || 'Downloads\\MELØ FLAC'}>
+                        {flacDownloadPath || 'Downloads\\MELØ FLAC'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const { pickFlacDownloadFolder } = await import('../../lib/externalLosslessAddon');
+                          const picked = await pickFlacDownloadFolder();
+                          if (picked) {
+                            setFlacDownloadPath(picked);
+                            toast.success('FLAC download folder updated');
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-white transition-colors cursor-pointer"
+                      >
+                        Change Folder
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const { openFlacFolder } = await import('../../lib/externalLosslessAddon');
+                          await openFlacFolder(flacDownloadPath);
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                      >
+                        Open
+                      </button>
+                      {flacDownloadPath && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFlacDownloadPath(null);
+                            toast.info('Reset to default Downloads folder');
+                          }}
+                          title="Reset to default Downloads folder"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-zinc-400 hover:text-white transition-colors cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
                 {/* Automatic Updates */}
                 <div className="pt-3 border-t border-white/5 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -798,13 +1065,13 @@ export function SettingsModal() {
                 </div>
 
                 <div className="flex items-center justify-between py-1 border-b border-white/5">
-                  <span className="text-zinc-300 font-medium">Media Keys & SMTC</span>
-                  <span className="text-[11px] font-bold text-amber-400">Windows 10/11 Active</span>
+                  <span className="text-zinc-300 font-medium">Media Keys</span>
+                  <span className="text-[11px] font-bold text-amber-400">Hardware Controls Active</span>
                 </div>
 
                 <div className="flex items-center justify-between py-1">
-                  <span className="text-zinc-300 font-medium">Local Database</span>
-                  <span className="text-[11px] font-bold text-primary">SQLite (WAL 0ms Reads)</span>
+                  <span className="text-zinc-300 font-medium">Library Storage</span>
+                  <span className="text-[11px] font-bold text-primary">Instant On-Device Library</span>
                 </div>
               </div>
             </div>

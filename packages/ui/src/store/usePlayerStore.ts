@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import { getCachedArtwork, prefetchQueueArtwork } from '../lib/itunes';
+import { filterRecommendedTracks } from '../lib/recommendationFilter';
+import { recordFeedback, normalizeArtistKey } from '../lib/recEngine';
 
 export interface Track {
   provider: string;
@@ -12,6 +14,8 @@ export interface Track {
   album?: string;
   albumId?: string;
   duration?: number;
+  bpm?: number;
+  genres?: string[];
   trackNumber?: number;
   releaseDate?: Date;
   genre?: string;
@@ -69,7 +73,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export type AudioProfile = 'studio_hd' | 'direct_320k';
 
 export interface TrackAvailableSource {
-  id: 'studio_hd' | 'direct_320k' | 'soundcloud' | 'bandcamp' | 'archive' | 'radio' | 'offline' | 'local';
+  id: 'studio_hd' | 'direct_320k' | 'lossless_addon' | 'soundcloud' | 'bandcamp' | 'archive' | 'radio' | 'offline' | 'local' | 'local_flac';
   label: string;
   qualityTag: string;
   name?: string;
@@ -383,6 +387,16 @@ export const usePlayerStore = create<PlayerState>()(
     // 2. If called with a track: Insert immediately after currentTrack as "Play Next"
     const { queue, originalQueue, currentIndex, currentTrack } = get();
     const cleanTrack = { ...track, isAutoplay: false };
+    const queuedTrackId = getTrackId(cleanTrack);
+    if (queuedTrackId) {
+      recordFeedback({
+        trackId: queuedTrackId,
+        artistKey: normalizeArtistKey(cleanTrack.artist),
+        title: cleanTrack.title || '',
+        tags: cleanTrack.album ? [cleanTrack.album] : [],
+        type: 'queue_add',
+      });
+    }
 
     if (queue.length === 0 || !currentTrack) {
       set({
@@ -412,6 +426,16 @@ export const usePlayerStore = create<PlayerState>()(
   addToQueue: (track: Track) => {
     const { queue, originalQueue, currentIndex, currentTrack } = get();
     const cleanTrack = { ...track, isAutoplay: false };
+    const queuedTrackId = getTrackId(cleanTrack);
+    if (queuedTrackId) {
+      recordFeedback({
+        trackId: queuedTrackId,
+        artistKey: normalizeArtistKey(cleanTrack.artist),
+        title: cleanTrack.title || '',
+        tags: cleanTrack.album ? [cleanTrack.album] : [],
+        type: 'queue_add',
+      });
+    }
 
     if (queue.length === 0 || !currentTrack) {
       set({
@@ -514,8 +538,9 @@ export const usePlayerStore = create<PlayerState>()(
       const seedArtist = currentTrack.artist || currentTrack.title || 'Trending Music';
       
       const applyTracks = (newTracks: Track[]) => {
-        if (!newTracks || newTracks.length === 0) return;
-        appendAutoplayTracks(newTracks);
+        const clean = filterRecommendedTracks(newTracks, { maxPerArtist: 4, maxPerArtwork: 1 });
+        if (!clean || clean.length === 0) return;
+        appendAutoplayTracks(clean);
         const updatedQueue = get().queue;
         const nextIdx = currentIndex + 1;
         if (updatedQueue[nextIdx]) {
@@ -834,7 +859,10 @@ usePlayerStore.subscribe((state) => {
       
       import('../lib/providers/YtMusicProvider').then(async ({ YtMusicProvider }) => {
         try {
-          const related = await YtMusicProvider.getUpNext(lastTrack, 25);
+          const related = filterRecommendedTracks(await YtMusicProvider.getUpNext(lastTrack, 25), {
+            maxPerArtist: 4,
+            maxPerArtwork: 1,
+          });
           if (related && related.length > 0) {
             usePlayerStore.getState().appendAutoplayTracks(related);
             isFetchingAutoplay = false;
@@ -845,8 +873,12 @@ usePlayerStore.subscribe((state) => {
         import('../lib/api').then(({ default: api }) => {
           api.get(`/recommendations/related?trackId=${encodeURIComponent(trackId)}`)
             .then((res) => {
-              if (res.data && Array.isArray(res.data) && res.data.length > 0) {
-                usePlayerStore.getState().appendAutoplayTracks(res.data);
+              const filtered =
+                res.data && Array.isArray(res.data)
+                  ? filterRecommendedTracks(res.data, { maxPerArtist: 4, maxPerArtwork: 1 })
+                  : [];
+              if (filtered.length > 0) {
+                usePlayerStore.getState().appendAutoplayTracks(filtered);
               } else {
                 throw new Error('Empty related tracks');
               }
@@ -856,7 +888,10 @@ usePlayerStore.subscribe((state) => {
               const query = lastTrack.artist || lastTrack.title || 'Trending Music';
               try {
                 const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
-                const tracks = await DirectMusicProvider.searchSongs(query, 15);
+                const tracks = filterRecommendedTracks(
+                  await DirectMusicProvider.searchSongs(query, 15),
+                  { maxPerArtist: 4, maxPerArtwork: 1 }
+                );
                 if (tracks.length > 0) {
                   usePlayerStore.getState().appendAutoplayTracks(tracks);
                 }

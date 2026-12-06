@@ -5,6 +5,7 @@ export interface JamMember {
   id: string;
   name: string;
   isHost: boolean;
+  platform?: string;
   avatar?: string;
   joinedAt: number;
 }
@@ -18,10 +19,20 @@ export interface JamTrack {
   albumId?: string;
   albumArt?: string;
   coverUrl?: string;
+  thumbnail?: string;
   duration?: number;
   provider?: string;
+  source?: string;
   audioUrl?: string;
   streamUrl?: string;
+}
+
+export interface JamQueueItem {
+  queueItemId: string;
+  track: JamTrack;
+  addedByUserId: string;
+  addedByName: string;
+  addedAtMs: number;
 }
 
 export interface JamReaction {
@@ -30,6 +41,8 @@ export interface JamReaction {
   sender: string;
   timestamp: number;
 }
+
+export type JamControlMode = 'shared' | 'host-only';
 
 interface ListenTogetherState {
   isOpen: boolean;
@@ -40,13 +53,18 @@ interface ListenTogetherState {
   userId: string;
   hostName: string;
   hostId: string;
+  controlMode: JamControlMode;
   allowGuestControl: boolean;
   members: JamMember[];
+  jamQueue: JamQueueItem[];
   currentTrack: JamTrack | null;
   isPlaying: boolean;
   currentTime: number;
+  seqId: number;
+  clockOffsetMs: number;
   syncLatencyMs: number;
   isConnected: boolean;
+  isConnecting: boolean;
   reactions: JamReaction[];
 
   // Actions
@@ -59,24 +77,31 @@ interface ListenTogetherState {
     isHost: boolean;
     hostName: string;
     hostId: string;
+    controlMode?: JamControlMode;
     allowGuestControl?: boolean;
     members?: JamMember[];
+    jamQueue?: JamQueueItem[];
     currentTrack?: JamTrack | null;
     isPlaying?: boolean;
     currentTime?: number;
+    seqId?: number;
   }) => void;
   setAllowGuestControl: (allow: boolean) => void;
+  setControlMode: (mode: JamControlMode) => void;
   setMembers: (members: JamMember[]) => void;
+  setJamQueue: (queue: JamQueueItem[]) => void;
   addMember: (member: JamMember) => void;
   removeMember: (memberId: string) => void;
   setPlaybackState: (isPlaying: boolean, currentTime?: number, track?: JamTrack | null) => void;
+  setSeqId: (seqId: number) => void;
+  setClockOffsetMs: (offsetMs: number) => void;
   setConnected: (connected: boolean) => void;
+  setConnecting: (connecting: boolean) => void;
   setLatency: (ms: number) => void;
   addReaction: (reaction: JamReaction) => void;
   leaveRoom: () => void;
 }
 
-// Generate persistent unique user ID if not existing
 const getOrCreateUserId = () => {
   if (typeof window === 'undefined') return 'user_' + Math.random().toString(36).slice(2, 9);
   let id = localStorage.getItem('melo_listen_together_user_id');
@@ -89,7 +114,7 @@ const getOrCreateUserId = () => {
 
 export const useListenTogetherStore = create<ListenTogetherState>()(
   persist(
-    (set, get) => ({
+    (set) => ({
       isOpen: false,
       isInRoom: false,
       roomCode: null,
@@ -98,13 +123,18 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
       userId: getOrCreateUserId(),
       hostName: '',
       hostId: '',
+      controlMode: 'shared',
       allowGuestControl: true,
       members: [],
+      jamQueue: [],
       currentTrack: null,
       isPlaying: false,
       currentTime: 0,
+      seqId: 0,
+      clockOffsetMs: 0,
       syncLatencyMs: 0,
       isConnected: false,
+      isConnecting: false,
       reactions: [],
 
       openModal: () => set({ isOpen: true }),
@@ -114,28 +144,48 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
       setUserName: (name) => set({ userName: name }),
 
       setRoomData: (data) =>
-        set((state) => ({
-          isInRoom: true,
-          roomCode: data.roomCode,
-          isHost: data.isHost,
-          hostName: data.hostName,
-          hostId: data.hostId,
-          allowGuestControl:
-            data.allowGuestControl !== undefined
+        set((state) => {
+          const resolvedControlMode: JamControlMode =
+            data.controlMode !== undefined
+              ? data.controlMode
+              : data.allowGuestControl !== undefined
               ? data.allowGuestControl
-              : state.allowGuestControl,
-          members: data.members || state.members,
-          currentTrack:
-            data.currentTrack !== undefined ? data.currentTrack : state.currentTrack,
-          isPlaying: data.isPlaying !== undefined ? data.isPlaying : state.isPlaying,
-          currentTime:
-            data.currentTime !== undefined ? data.currentTime : state.currentTime,
-          isConnected: true,
-        })),
+                ? 'shared'
+                : 'host-only'
+              : state.controlMode;
+          const resolvedAllowGuest = resolvedControlMode === 'shared';
+          return {
+            isInRoom: true,
+            roomCode: data.roomCode,
+            isHost: data.isHost,
+            hostName: data.hostName,
+            hostId: data.hostId,
+            controlMode: resolvedControlMode,
+            allowGuestControl: resolvedAllowGuest,
+            members: data.members || state.members,
+            jamQueue: data.jamQueue !== undefined ? data.jamQueue : state.jamQueue,
+            currentTrack:
+              data.currentTrack !== undefined ? data.currentTrack : state.currentTrack,
+            isPlaying: data.isPlaying !== undefined ? data.isPlaying : state.isPlaying,
+            currentTime:
+              data.currentTime !== undefined ? data.currentTime : state.currentTime,
+            seqId: data.seqId !== undefined ? data.seqId : state.seqId,
+            isConnected: true,
+          };
+        }),
 
-      setAllowGuestControl: (allow) => set({ allowGuestControl: allow }),
-
+      setAllowGuestControl: (allow) =>
+        set({
+          allowGuestControl: allow,
+          controlMode: allow ? 'shared' : 'host-only',
+        }),
+      setControlMode: (controlMode) =>
+        set({
+          controlMode,
+          allowGuestControl: controlMode === 'shared',
+        }),
       setMembers: (members) => set({ members }),
+      setJamQueue: (jamQueue) => set({ jamQueue }),
 
       addMember: (member) =>
         set((state) => {
@@ -159,8 +209,10 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
           currentTrack: track !== undefined ? track : state.currentTrack,
         })),
 
+      setSeqId: (seqId) => set({ seqId }),
+      setClockOffsetMs: (clockOffsetMs) => set({ clockOffsetMs }),
       setConnected: (connected) => set({ isConnected: connected }),
-
+      setConnecting: (connecting) => set({ isConnecting: connecting }),
       setLatency: (ms) => set({ syncLatencyMs: ms }),
 
       addReaction: (reaction) =>
@@ -175,12 +227,19 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
           isHost: false,
           hostName: '',
           hostId: '',
+          controlMode: 'shared',
+          allowGuestControl: true,
           members: [],
+          jamQueue: [],
           reactions: [],
           currentTrack: null,
           isPlaying: false,
           currentTime: 0,
+          seqId: 0,
+          clockOffsetMs: 0,
+          syncLatencyMs: 0,
           isConnected: false,
+          isConnecting: false,
         }),
     }),
     {
@@ -189,6 +248,6 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
         userName: state.userName,
         userId: state.userId,
       }),
-    },
-  ),
+    }
+  )
 );

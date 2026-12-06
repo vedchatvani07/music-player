@@ -1,11 +1,31 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import api from "../lib/api";
-import { Track } from "../store/usePlayerStore";
+import { Track, getTrackId } from "../store/usePlayerStore";
 import { useUIStore } from "../store/useUIStore";
+import {
+  getSeedArtistsForColdStart,
+  loadTasteProfile,
+  normalizeArtistKey,
+  rankRecommendations,
+  recordFeedback,
+} from "../lib/recEngine";
 import { DirectMusicProvider, artistMetadataCache } from "../lib/providers/DirectMusicProvider";
 import { YtMusicProvider } from "../lib/providers/YtMusicProvider";
-import { isTauriEnvironment, sqliteRenamePlaylist } from "../lib/sqliteBridge";
+import {
+  isTauriEnvironment,
+  sqliteGetSearchSuggestions,
+  sqliteRenamePlaylist,
+} from "../lib/sqliteBridge";
 import { deduplicateTracks } from "../lib/trackDeduplication";
+import {
+  buildLibraryFirstSeeds,
+  filterRecommendedTracks,
+} from "../lib/recommendationFilter";
+import {
+  parseFollowerCount as parseSearchFollowerCount,
+  sortArtistsByRank,
+  selectTopResult,
+} from "../lib/searchRanking";
 
 // Search
 export const useSearchMusic = (query: string) => {
@@ -60,7 +80,41 @@ export type MusicSuggestion =
   | { type: "query"; text: string }
   | { type: "song"; id: string; title: string; artist: string };
 
-// Live suggestions while typing (YouTube Music native autocomplete with JioSaavn fallback)
+export async function fetchYouTubeAutocompleteTerms(query: string): Promise<string[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+
+  if (isTauriEnvironment()) {
+    const nativeTerms = await sqliteGetSearchSuggestions(q);
+    if (nativeTerms.length > 0) return nativeTerms.slice(0, 6);
+  }
+
+  // Browser fallback (e.g. non-Tauri web preview)
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 3000);
+    const resp = await fetch(
+      `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(q)}`,
+      { signal: controller.signal }
+    );
+    clearTimeout(timer);
+    if (resp.ok) {
+      const json = await resp.json();
+      if (Array.isArray(json?.[1])) {
+        const terms = (json[1] as unknown[])
+          .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
+          .slice(0, 6);
+        if (terms.length > 0) return terms;
+      }
+    }
+  } catch {
+    // Ignore browser CORS / network error and fall through to YTM/Direct providers
+  }
+
+  return [];
+}
+
+// Live suggestions while typing (Native YouTube Autocomplete -> YTM Innertube -> JioSaavn fallback)
 export const useSuggestMusic = (query: string) => {
   return useQuery({
     queryKey: ["suggest", query],
@@ -68,19 +122,29 @@ export const useSuggestMusic = (query: string) => {
       if (!query || query.trim().length < 2) return [] as MusicSuggestion[];
       const q = query.trim();
 
-      // 1. Primary: Official YouTube Music Autocomplete via Innertube
+      // 1. Primary: Native Rust YouTube autocomplete (fastest, zero CORS issues, 3s timeout)
+      try {
+        const terms = await fetchYouTubeAutocompleteTerms(q);
+        if (terms.length > 0) {
+          return terms.slice(0, 6).map((text) => ({ type: "query", text }) as MusicSuggestion);
+        }
+      } catch (err) {
+        console.debug('[Suggest] Native autocomplete error, falling back:', err);
+      }
+
+      // 2. Secondary: Official YouTube Music Autocomplete via Innertube
       try {
         const ytSuggestions = await YtMusicProvider.getSearchSuggestions(q);
         if (ytSuggestions && ytSuggestions.length > 0) {
-          return ytSuggestions;
+          return ytSuggestions.slice(0, 6);
         }
       } catch (err) {
         console.debug('[Suggest] YTM autocomplete error, falling back to direct:', err);
       }
 
-      // 2. Direct catalog fallback (JioSaavn)
+      // 3. Direct catalog fallback (JioSaavn)
       if (isTauriEnvironment()) {
-        return await DirectMusicProvider.suggest(q);
+        return (await DirectMusicProvider.suggest(q)).slice(0, 6);
       }
       try {
         const { data } = await api.get(
@@ -88,10 +152,10 @@ export const useSuggestMusic = (query: string) => {
           { timeout: 1500 }
         );
         if (data?.data && Array.isArray(data.data) && data.data.length > 0) {
-          return data.data as MusicSuggestion[];
+          return (data.data as MusicSuggestion[]).slice(0, 6);
         }
       } catch {}
-      return await DirectMusicProvider.suggest(q);
+      return (await DirectMusicProvider.suggest(q)).slice(0, 6);
     },
     enabled: !!query && query.trim().length >= 2,
     staleTime: 30 * 1000, // cache suggestions for 30s
@@ -112,6 +176,7 @@ import {
   sqliteGetHistory,
   sqliteGetMostPlayedMonth,
   sqliteGetForgottenFavorites,
+  sqliteFetchCleanRecCandidates,
 } from "../lib/sqliteBridge";
 import { LrclibLyricsProvider } from "../lib/providers/LrclibLyricsProvider";
 
@@ -290,14 +355,31 @@ export const useAddFavorite = () => {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: async (track: Track) => {
+      let added = false;
       if (isTauriEnvironment()) {
         try {
-          await sqliteToggleFavorite(track);
+          added = Boolean(await sqliteToggleFavorite(track));
         } catch {}
       }
       try {
         await api.post("/favorites", track);
+        if (!isTauriEnvironment()) {
+          added = true;
+        }
       } catch {}
+
+      if (added) {
+        const trackId = getTrackId(track);
+        if (trackId) {
+          recordFeedback({
+            trackId,
+            artistKey: normalizeArtistKey(track.artist),
+            title: track.title || '',
+            tags: track.album ? [track.album] : [],
+            type: 'favorite',
+          });
+        }
+      }
     },
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["favorites"] }),
   });
@@ -653,39 +735,118 @@ export interface ArtistResult {
 
 // Algorithmic Home Shelves
 export const useHomeShelves = (enabled = true) => {
+  const moodDial = useUIStore((s) => s.moodDial);
+
   return useQuery({
-    queryKey: ["homeShelves"],
+    queryKey: ["homeShelves", moodDial],
     queryFn: async () => {
+      const profile = loadTasteProfile();
+
       try {
         const { data } = await api.get("/recommendations/home");
-        if (data && Array.isArray(data) && data.length > 0) return data as RecommendationShelf[];
+        if (data && Array.isArray(data) && data.length > 0) {
+          return (data as RecommendationShelf[]).map((shelf) => ({
+            ...shelf,
+            items: rankRecommendations(shelf.items, {
+              profile,
+              mood: moodDial,
+              limit: 15,
+            }),
+          }));
+        }
       } catch {}
 
-      // Fallback: Decentralized trending shelves directly from DirectMusicProvider
-      const trendingSongs = await DirectMusicProvider.searchSongs('Top Trending Hits', 10);
-      const hindiHits = await DirectMusicProvider.searchSongs('Arijit Singh Pritam Hits', 10);
-      const punjabiBangers = await DirectMusicProvider.searchSongs('Sidhu Moose Wala Diljit Dosanjh', 10);
+      let primaryArtist = '';
+      let secondaryArtist = '';
+      let seedArtists: string[] = [];
+      let hist: Track[] = [];
+      let favs: Track[] = [];
+      if (isTauriEnvironment()) {
+        try {
+          const [loadedHist, loadedFavs, pls] = await Promise.all([
+            sqliteGetHistory(60).catch(() => []),
+            sqliteGetFavorites().catch(() => []),
+            sqliteGetPlaylists().catch(() => []),
+          ]);
+          hist = loadedHist;
+          favs = loadedFavs;
+          const seeds = buildLibraryFirstSeeds({
+            history: hist,
+            favorites: favs,
+            playlists: pls,
+            fallbackArtists: [],
+          });
+          seedArtists = getSeedArtistsForColdStart(profile, seeds.topArtists, 3);
+          primaryArtist = seeds.topArtists[0] || seedArtists[0] || '';
+          secondaryArtist = seeds.topArtists[1] || seedArtists[1] || '';
+        } catch {}
+      }
+
+      if (seedArtists.length === 0) {
+        seedArtists = getSeedArtistsForColdStart(profile, [], 3);
+        if (!primaryArtist) primaryArtist = seedArtists[0] || '';
+        if (!secondaryArtist) secondaryArtist = seedArtists[1] || '';
+      }
+
+      const anchorTrack = hist[0] || favs[0] || null;
+      const shelf1Query = primaryArtist ? `${primaryArtist} top songs` : 'Top Trending Hits';
+      const shelf2Query = secondaryArtist ? `${secondaryArtist} hits` : 'Arijit Singh Pritam Hits';
+
+      const [cleanDeezerCandidates, trendingSongs, hindiHits, punjabiBangers] = await Promise.all([
+        isTauriEnvironment() && seedArtists.length > 0
+          ? sqliteFetchCleanRecCandidates(seedArtists, 36).catch((): Track[] => [])
+          : Promise.resolve([] as Track[]),
+        DirectMusicProvider.searchSongs(shelf1Query, 15).catch((): Track[] => []),
+        DirectMusicProvider.searchSongs(shelf2Query, 15).catch((): Track[] => []),
+        DirectMusicProvider.searchSongs('Sidhu Moose Wala Diljit Dosanjh', 15).catch((): Track[] => []),
+      ]);
+
+      const mergedShelf1 = deduplicateTracks([...cleanDeezerCandidates, ...trendingSongs], 36);
+      const mergedShelf2 = deduplicateTracks([...hindiHits, ...cleanDeezerCandidates], 36);
+
       return [
         {
           id: 'shelf-trending',
-          title: '🔥 Global Trending Hits',
-          description: 'Top chartbusters streamed worldwide',
+          title: primaryArtist ? `More from ${primaryArtist}` : 'Global Trending Hits',
+          description: primaryArtist
+            ? 'Picked from your listening history and favorites'
+            : 'Top chartbusters streamed worldwide',
           type: 'track-list',
-          items: trendingSongs,
+          items: rankRecommendations(mergedShelf1, {
+            profile,
+            anchorTrack,
+            sessionHistory: profile.sessionHistory,
+            mood: moodDial,
+            limit: 15,
+          }),
         },
         {
           id: 'shelf-hindi',
-          title: '🌟 Bollywood & Hindi Hits',
-          description: 'Melodic chart-toppers & trending anthems',
+          title: secondaryArtist ? `${secondaryArtist} Mix` : 'Bollywood & Hindi Hits',
+          description: secondaryArtist
+            ? 'Tracks matching your library taste'
+            : 'Melodic chart-toppers & trending anthems',
           type: 'track-list',
-          items: hindiHits,
+          items: rankRecommendations(mergedShelf2, {
+            profile,
+            anchorTrack,
+            sessionHistory: profile.sessionHistory,
+            mood: moodDial,
+            limit: 15,
+          }),
         },
         {
           id: 'shelf-punjabi',
-          title: '⚡ Punjabi Hits & Bangers',
+          title: 'Punjabi Hits & Bangers',
           description: 'High octane beats & pure energy',
           type: 'track-list',
-          items: punjabiBangers,
+          items: rankRecommendations(punjabiBangers, {
+            profile,
+            anchorTrack,
+            sessionHistory: profile.sessionHistory,
+            mood: moodDial,
+            limit: 15,
+          }),
         },
       ] as RecommendationShelf[];
     },
@@ -922,21 +1083,8 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
           })
         : [];
 
-      // Helper to extract numeric follower count from any artist object
-      const parseFollowerCount = (art: any): number => {
-        if (typeof art?.followerCount === 'number' && art.followerCount > 0) {
-          return art.followerCount;
-        }
-        const subStr = String(art?.subscribers || '');
-        const digitsOnly = subStr.replace(/[^0-9.]/g, '');
-        if (!digitsOnly) return 0;
-        let val = parseFloat(digitsOnly) || 0;
-        if (/m(illion)?\b/i.test(subStr)) val *= 1_000_000;
-        else if (/k\b/i.test(subStr)) val *= 1_000;
-        else if (/lakh/i.test(subStr)) val *= 100_000;
-        else if (/cr(ore)?/i.test(subStr)) val *= 10_000_000;
-        return Math.round(val);
-      };
+      // Helper to extract numeric follower count from any artist object (strips commas including Indian grouping)
+      const parseFollowerCount = (art: any): number => parseSearchFollowerCount(art);
 
       const isPlaceholderThumb = (url: string = ''): boolean => {
         if (!url) return true;
@@ -1027,33 +1175,11 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
         }
 
         const qCore = stripLeadingThe(q);
-        mergedArtists = Array.from(artistMap.values())
-          .filter((a) => {
-            // Filter out broken placeholder-only entries if we already have real artists with photos
-            return Boolean(a.thumbnail) || stripLeadingThe(a.name) === qCore;
-          })
-          .sort((a, b) => {
-            const aCore = stripLeadingThe(a.name);
-            const bCore = stripLeadingThe(b.name);
-
-            // 1. Exact core name match (e.g. query "weeknd" matches "The Weeknd" & "Weeknd")
-            const aExact = aCore === qCore ? 1 : 0;
-            const bExact = bCore === qCore ? 1 : 0;
-            if (aExact !== bExact) return bExact - aExact;
-
-            // 2. Prefix match
-            const aPrefix = aCore.startsWith(qCore) ? 1 : 0;
-            const bPrefix = bCore.startsWith(qCore) ? 1 : 0;
-            if (aPrefix !== bPrefix) return bPrefix - aPrefix;
-
-            // 3. Has real photo
-            const aPhoto = a.thumbnail ? 1 : 0;
-            const bPhoto = b.thumbnail ? 1 : 0;
-            if (aPhoto !== bPhoto) return bPhoto - aPhoto;
-
-            // 4. Follower count descending (so "The Weeknd" with millions beats "Weeknd" with 2,100)
-            return (b.followerCount || 0) - (a.followerCount || 0);
-          });
+        const filteredArtists = Array.from(artistMap.values()).filter((a) => {
+          // Filter out broken placeholder-only entries if we already have real artists with photos
+          return Boolean(a.thumbnail) || stripLeadingThe(a.name) === qCore;
+        });
+        mergedArtists = sortArtistsByRank(filteredArtists, q);
 
         for (const a of mergedArtists) {
           if (a.name) {
@@ -1145,11 +1271,26 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
         };
       }
 
+      const rankedTopResult = selectTopResult({
+        query: q,
+        songs: mergedSongs,
+        artists: mergedArtists,
+        albums: mergedAlbums,
+        playlists: mergedPlaylists,
+      });
+
       return {
         songs: mergedSongs,
         artists: mergedArtists,
         albums: mergedAlbums,
         playlists: mergedPlaylists,
+        topResult: rankedTopResult
+          ? {
+              ...rankedTopResult.data,
+              type: rankedTopResult.type,
+              id: rankedTopResult.data?.id || rankedTopResult.data?.name || rankedTopResult.data?.title || '',
+            }
+          : undefined,
       };
     },
     enabled: Boolean(query && query.trim().length >= 2),

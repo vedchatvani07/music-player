@@ -38,7 +38,7 @@ export function LocalFolderImportModal({ isOpen, onClose }: LocalFolderImportMod
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
           transition={{ duration: 0.2 }}
-          className="relative w-full max-w-lg p-6 overflow-hidden rounded-3xl bg-zinc-900/95 border border-white/10 shadow-2xl select-none"
+          className="relative w-full max-w-lg max-w-[92vw] max-h-[85vh] overflow-y-auto p-5 sm:p-6 rounded-3xl bg-zinc-900/95 border border-white/10 shadow-2xl select-none"
         >
           {/* Header */}
           <div className="flex items-start justify-between mb-5">
@@ -117,7 +117,10 @@ export function LocalFolderImportModal({ isOpen, onClose }: LocalFolderImportMod
                 <div className="max-h-28 overflow-y-auto space-y-1 pr-1 custom-scrollbar">
                   {tracks.slice(0, 5).map((t, idx) => (
                     <div key={idx} className="flex items-center justify-between text-[11px] text-zinc-400 py-0.5">
-                      <span className="truncate max-w-[260px] text-zinc-200">🎵 {t.title}</span>
+                      <span className="truncate max-w-[260px] text-zinc-200 inline-flex items-center gap-1.5">
+                        <Music className="w-3 h-3 text-emerald-400 shrink-0" />
+                        <span className="truncate">{t.title}</span>
+                      </span>
                       <span className="text-zinc-400 shrink-0">{t.artist}</span>
                     </div>
                   ))}

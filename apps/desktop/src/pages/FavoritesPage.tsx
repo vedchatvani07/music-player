@@ -9,10 +9,14 @@ import {
   CollectionViewMode, 
   getTrackId, 
   EqualizerBars, 
-  TrackMenu 
+  TrackMenu,
+  DownloadProgressRing,
+  useDownloadProgressStore,
+  getActiveDownloadForTrack,
+  normalizeExternalAddonBaseUrl,
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
-import { Heart, ChevronLeft, Play, Shuffle, Clock } from 'lucide-react';
+import { Heart, ChevronLeft, Play, Shuffle, Clock, Disc, Loader2 } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 function formatDuration(sec?: number) {
@@ -25,7 +29,12 @@ function formatDuration(sec?: number) {
 export function FavoritesPage() {
   const { data: favorites, isLoading } = useFavorites();
   const { setQueue, currentTrack, isPlaying } = usePlayerStore();
-  const { pinnedItems, togglePinItem } = useUIStore();
+  const { pinnedItems, togglePinItem, externalLosslessUrl } = useUIStore();
+  const activeDownloads = useDownloadProgressStore((s) => s.activeDownloads);
+  const batchFlac = useDownloadProgressStore((s) => s.batchFlac);
+  const startBatchFlacDownload = useDownloadProgressStore((s) => s.startBatchFlacDownload);
+  const cancelBatchFlacDownload = useDownloadProgressStore((s) => s.cancelBatchFlacDownload);
+  const hasLosslessServer = Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
 
   const [filterQuery, setFilterQuery] = useState('');
   const [sortBy, setSortBy] = useState<CollectionSortBy>('default');
@@ -124,6 +133,31 @@ export function FavoritesPage() {
               >
                 <Shuffle className="w-4 h-4" />
               </button>
+              {hasLosslessServer && (
+                <button
+                  onClick={() =>
+                    batchFlac?.isRunning
+                      ? cancelBatchFlacDownload()
+                      : startBatchFlacDownload(rawTracks)
+                  }
+                  className="px-4 py-2.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-md"
+                  title="Download all favorites sequentially as FLAC (skips tracks already saved)"
+                >
+                  {batchFlac?.isRunning ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+                      <span>
+                        FLAC {batchFlac.completed}/{batchFlac.total} (Cancel)
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Disc className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Download All as FLAC</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -209,7 +243,13 @@ export function FavoritesPage() {
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-6 shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <div className="flex items-center gap-4 sm:gap-6 shrink-0" onClick={(e) => e.stopPropagation()}>
+                    {getActiveDownloadForTrack(activeDownloads, track) && (
+                      <DownloadProgressRing
+                        progress={getActiveDownloadForTrack(activeDownloads, track)!}
+                        compact
+                      />
+                    )}
                     <span className="text-xs text-zinc-400 hidden md:inline max-w-[180px] truncate">
                       {track.album || '—'}
                     </span>

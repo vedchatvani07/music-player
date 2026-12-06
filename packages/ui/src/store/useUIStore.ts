@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { Track } from './usePlayerStore';
+import type { MoodDial } from '../lib/recEngine';
 
 export type ThemePalette = 'amber' | 'cyberpunk' | 'tokyo' | 'nordic' | 'emerald' | 'oled' | 'chameleon' | 'minimal';
 export type BackgroundStyle = 'ambient' | 'matte';
@@ -49,13 +50,18 @@ interface UIState {
   isNowPlayingClosing: boolean;
   isSidebarCollapsed: boolean;
   isSettingsModalOpen: boolean;
-  isSpotlightOpen: boolean;
 
   // Customizable Themes & Visuals
   themePalette: ThemePalette;
   backgroundStyle: BackgroundStyle;
   nowPlayingVisualizer: NowPlayingVisualizer;
   areAnimationsEnabled: boolean;
+  sponsorBlockEnabled: boolean;
+  externalLosslessUrl: string;
+  externalLosslessQuality: 'HIGH' | 'LOSSLESS';
+  flacDownloadPath: string | null;
+  jamServerUrl: string;
+  moodDial: MoodDial;
 
   // Pinned Quick-Access & Saved Queue Snapshots
   pinnedItems: PinnedSidebarItem[];
@@ -78,14 +84,17 @@ interface UIState {
   openSettingsModal: () => void;
   closeSettingsModal: () => void;
   toggleSettingsModal: () => void;
-  openSpotlight: () => void;
-  closeSpotlight: () => void;
-  toggleSpotlight: () => void;
   setThemePalette: (palette: ThemePalette) => void;
   setBackgroundStyle: (style: BackgroundStyle) => void;
   setNowPlayingVisualizer: (mode: NowPlayingVisualizer) => void;
   setAreAnimationsEnabled: (enabled: boolean) => void;
   toggleAnimations: () => void;
+  setSponsorBlockEnabled: (enabled: boolean) => void;
+  setExternalLosslessUrl: (url: string) => void;
+  setExternalLosslessQuality: (quality: 'HIGH' | 'LOSSLESS') => void;
+  setFlacDownloadPath: (path: string | null) => void;
+  setJamServerUrl: (url: string) => void;
+  setMoodDial: (mood: MoodDial) => void;
   togglePinItem: (item: PinnedSidebarItem) => void;
   isItemPinned: (id: string) => boolean;
   saveQueueSession: (name: string, tracks: any[], currentIndex: number, progressSeconds: number) => void;
@@ -134,6 +143,61 @@ const getInitialAnimationsEnabled = (): boolean => {
     }
   }
   return true; // Default ON
+};
+
+const getInitialSponsorBlockEnabled = (): boolean => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_sponsorblock_enabled');
+    if (saved !== null) {
+      return saved !== 'false';
+    }
+  }
+  return true; // Default ON
+};
+
+const getInitialExternalLosslessUrl = (): string => {
+  const fallback =
+    (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_LOSSLESS_ADDON_URL) ||
+    'https://lossless-extension-azure-mu.vercel.app';
+  const cleanFallback = fallback.trim().replace(/\/+$/, '');
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_external_lossless_url');
+    if (saved !== null) return saved;
+  }
+  return cleanFallback;
+};
+
+const getInitialExternalLosslessQuality = (): 'HIGH' | 'LOSSLESS' => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_external_lossless_quality');
+    if (saved === 'LOSSLESS' || saved === 'HIGH') return saved;
+  }
+  return 'HIGH';
+};
+
+const getInitialFlacDownloadPath = (): string | null => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_flac_download_path');
+    return saved && saved.trim() ? saved.trim() : null;
+  }
+  return null;
+};
+
+const getInitialJamServerUrl = (): string => {
+  if (typeof window !== 'undefined') {
+    return localStorage.getItem('melo_jam_server_url') || '';
+  }
+  return '';
+};
+
+const getInitialMoodDial = (): MoodDial => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_mood_dial');
+    if (saved === 'chill' || saved === 'balanced' || saved === 'hype') {
+      return saved;
+    }
+  }
+  return 'balanced';
 };
 
 const getInitialPinnedItems = (): PinnedSidebarItem[] => {
@@ -185,12 +249,17 @@ export const useUIStore = create<UIState>((set, get) => ({
   isNowPlayingClosing: false,
   isSidebarCollapsed: false,
   isSettingsModalOpen: false,
-  isSpotlightOpen: false,
 
   themePalette: getInitialTheme(),
   backgroundStyle: getInitialBgStyle(),
   nowPlayingVisualizer: getInitialNowPlayingVisualizer(),
   areAnimationsEnabled: getInitialAnimationsEnabled(),
+  sponsorBlockEnabled: getInitialSponsorBlockEnabled(),
+  externalLosslessUrl: getInitialExternalLosslessUrl(),
+  externalLosslessQuality: getInitialExternalLosslessQuality(),
+  flacDownloadPath: getInitialFlacDownloadPath(),
+  jamServerUrl: getInitialJamServerUrl(),
+  moodDial: getInitialMoodDial(),
 
   pinnedItems: getInitialPinnedItems(),
   savedSessions: getInitialSavedSessions(),
@@ -213,9 +282,6 @@ export const useUIStore = create<UIState>((set, get) => ({
   openSettingsModal: () => set({ isSettingsModalOpen: true }),
   closeSettingsModal: () => set({ isSettingsModalOpen: false }),
   toggleSettingsModal: () => set((state) => ({ isSettingsModalOpen: !state.isSettingsModalOpen })),
-  openSpotlight: () => set({ isSpotlightOpen: true }),
-  closeSpotlight: () => set({ isSpotlightOpen: false }),
-  toggleSpotlight: () => set((state) => ({ isSpotlightOpen: !state.isSpotlightOpen })),
 
   setThemePalette: (palette: ThemePalette) => {
     if (typeof window !== 'undefined') {
@@ -259,6 +325,59 @@ export const useUIStore = create<UIState>((set, get) => ({
       }
       return { areAnimationsEnabled: next };
     }),
+
+  setSponsorBlockEnabled: (enabled: boolean) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_sponsorblock_enabled', String(enabled));
+    }
+    set({ sponsorBlockEnabled: enabled });
+  },
+
+  setExternalLosslessUrl: (url: string) => {
+    const trimmed = url.trim().replace(/\/+$/, '');
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_external_lossless_url', trimmed);
+    }
+    set({ externalLosslessUrl: trimmed });
+  },
+
+  setExternalLosslessQuality: (quality: 'HIGH' | 'LOSSLESS') => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_external_lossless_quality', quality);
+    }
+    set({ externalLosslessQuality: quality });
+  },
+
+  setFlacDownloadPath: (path: string | null) => {
+    const clean = path && path.trim() ? path.trim() : null;
+    if (typeof window !== 'undefined') {
+      if (clean) {
+        localStorage.setItem('melo_flac_download_path', clean);
+      } else {
+        localStorage.removeItem('melo_flac_download_path');
+      }
+    }
+    set({ flacDownloadPath: clean });
+  },
+
+  setJamServerUrl: (url: string) => {
+    const clean = url.trim().replace(/\/+$/, '');
+    if (typeof window !== 'undefined') {
+      if (clean) {
+        localStorage.setItem('melo_jam_server_url', clean);
+      } else {
+        localStorage.removeItem('melo_jam_server_url');
+      }
+    }
+    set({ jamServerUrl: clean });
+  },
+
+  setMoodDial: (mood: MoodDial) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_mood_dial', mood);
+    }
+    set({ moodDial: mood });
+  },
 
   togglePinItem: (item: PinnedSidebarItem) =>
     set((state) => {

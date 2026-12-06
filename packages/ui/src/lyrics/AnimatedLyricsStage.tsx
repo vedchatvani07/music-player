@@ -16,9 +16,7 @@ import { LyricsPayload } from '../types/lyrics';
 import { LyricTimeline, PlaybackSnapshot } from './types';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
 import { getLyricStyle, getSpiderManEra } from './styles';
-import { LyricsMeshBackdrop } from './LyricsMeshBackdrop';
 import { LyricStylePicker } from './LyricStylePicker';
-import { AuroCinemaPage } from './AuroCinemaPage';
 import { useLyricsStyleStore } from './useLyricsStyleStore';
 import { getCurrentAudioTime } from '../hooks/useAudioPlayer';
 
@@ -26,6 +24,7 @@ import { getCurrentAudioTime } from '../hooks/useAudioPlayer';
 interface ErrorBoundaryProps {
   fallback: ReactNode;
   children: ReactNode;
+  resetKey?: string;
 }
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -39,6 +38,12 @@ class LyricsErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySta
 
   static getDerivedStateFromError(): ErrorBoundaryState {
     return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: ErrorBoundaryProps) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
@@ -266,21 +271,13 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
 
   return (
     <div
-      className={`relative w-full h-full flex-1 min-h-0 overflow-hidden select-none flex flex-col rounded-2xl ${
+      className={`relative w-full h-full flex-1 min-h-0 overflow-hidden select-none flex flex-col bg-transparent ${
         className || ''
       }`}
     >
-      {/* 1. Backdrop: Living Album Mesh strictly as an isolated absolute backdrop */}
-      <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-        <LyricsMeshBackdrop
-          coverUrl={currentTrack?.albumArt}
-          className="w-full h-full"
-        />
-      </div>
-
-      {/* 2. Clean Top Control Bar: Strictly FIRST child at the TOP of the LYRICS box */}
+      {/* 1. Clean Top Control Bar over Transparent Smoked Glass Container */}
       {enableHeaderControls && (
-        <div className="shrink-0 relative z-20 border-b border-white/10 px-3 py-2 flex items-center justify-between gap-2 bg-[#090A0E]/80 backdrop-blur-md">
+        <div className="shrink-0 relative z-20 border-b border-white/[0.08] px-3 py-2 flex items-center justify-between gap-2 bg-transparent">
           {/* Left: Classic | Animated segmented toggle + Style pill */}
           <div className="flex items-center gap-2">
             <div className="flex items-center p-0.5 rounded-full bg-white/[0.06] border border-white/10 text-xs">
@@ -354,8 +351,17 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
         ) : viewMode === 'classic' || timeline.mode === 'unsynced' ? (
           renderClassicView()
         ) : (
-          <LyricsErrorBoundary fallback={renderClassicView()}>
-            <div className="w-full h-full flex items-center justify-center p-4">
+          <LyricsErrorBoundary
+            resetKey={`${currentTrack?.id || ''}:${currentStyleId}`}
+            fallback={renderClassicView()}
+          >
+            <div
+              className="w-full h-full flex items-center justify-center p-4 bg-transparent"
+              style={{
+                maskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+                WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
+              }}
+            >
               <StyleComponent
                 timeline={timeline}
                 currentTimeRef={currentTimeRef}
@@ -378,9 +384,6 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
         onClose={() => setIsPickerOpen(false)}
         currentTrackId={currentTrack?.id}
       />
-
-      {/* 5. Dedicated Fullscreen AURØ Cinema Page Portal */}
-      <AuroCinemaPage lyricsData={lyricsData} timeline={timeline} />
     </div>
   );
 };

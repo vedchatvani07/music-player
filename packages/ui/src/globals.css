@@ -32,13 +32,17 @@
   --primary-glow-subtle: rgba(245, 158, 11, 0.2);
 }
 
-body {
+html, body, #root {
   background-color: var(--color-background);
   color: var(--color-foreground);
   font-family: var(--font-body);
   margin: 0;
   padding: 0;
+  max-width: 100%;
   overflow-x: hidden;
+}
+
+body {
   background-image: 
     radial-gradient(ellipse 80% 50% at 50% -20%, var(--primary-glow-subtle, rgba(245, 158, 11, 0.04)), transparent 70%),
     radial-gradient(ellipse 60% 40% at 90% 80%, rgba(255, 255, 255, 0.015), transparent 60%);

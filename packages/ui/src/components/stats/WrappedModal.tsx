@@ -15,6 +15,7 @@ import {
   Flame,
   Clock,
   Disc,
+  Zap,
 } from 'lucide-react';
 import { ListeningStats } from '../../hooks/queries';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
@@ -638,8 +639,9 @@ export function WrappedModal({ isOpen, onClose, stats, userName = 'You' }: Wrapp
                       </div>
                     </div>
 
-                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] font-semibold text-amber-200">
-                      ⚡ {persona.title}
+                    <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-[11px] font-semibold text-amber-200 flex items-center gap-1.5">
+                      <Zap className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span>{persona.title}</span>
                     </div>
                   </div>
 

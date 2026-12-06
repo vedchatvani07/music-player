@@ -114,6 +114,8 @@ use db::*;
 pub mod providers;
 pub mod stream_proxy;
 pub mod auro_overlay;
+pub mod flac_download;
+pub mod rec_candidates;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct EngineState {
@@ -1719,42 +1721,46 @@ async fn cache_audio_stream(app: tauri::AppHandle, track_id: String, url: String
                 }
             }
 
-            let client = reqwest::Client::builder()
-                .timeout(std::time::Duration::from_secs(120))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new());
-
-            let mut req = client.get(&url);
-            if !url.contains("127.0.0.1") {
-                req = req.header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
-            }
-
-            let resp = match req.send().await {
-                Ok(r) if r.status().as_u16() == 200 => r,
-                _ => return,
+            let event_track_id = if track_id.trim().is_empty() {
+                clean_id.to_string()
+            } else {
+                track_id.clone()
             };
 
-            let expected_len = resp
-                .headers()
-                .get(reqwest::header::CONTENT_LENGTH)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.parse::<u64>().ok());
-
-            let bytes = match resp.bytes().await {
-                Ok(b) if b.len() > 600_000 => b,
-                _ => return,
+            let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            let Ok((bytes_written, total_bytes)) = crate::flac_download::stream_url_to_file_fast(
+                &app,
+                &url,
+                &tmp_path,
+                &event_track_id,
+                "standard",
+                Some(ua),
+            )
+            .await
+            else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return;
             };
 
-            if let Some(expected) = expected_len {
-                if bytes.len() as u64 != expected {
-                    eprintln!("[AUDIO_CACHE] Size mismatch for '{}': got {} bytes, expected {} bytes. Aborting cache save.", clean_id, bytes.len(), expected);
-                    return;
-                }
+            if bytes_written <= 600_000 {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+                return;
             }
 
-            if std::fs::write(&tmp_path, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp_path, &final_path);
-                eprintln!("[AUDIO_CACHE] Successfully cached track '{}' ({} bytes)", clean_id, bytes.len());
+            if std::fs::rename(&tmp_path, &final_path).is_ok() {
+                let _ = app.emit(
+                    "download-progress",
+                    serde_json::json!({
+                        "trackId": event_track_id,
+                        "kind": "standard",
+                        "bytesDownloaded": bytes_written,
+                        "totalBytes": total_bytes,
+                        "percent": 100.0,
+                    }),
+                );
+                eprintln!("[AUDIO_CACHE] Successfully cached track '{}' ({} bytes)", clean_id, bytes_written);
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
             }
 
             enforce_audio_cache_lru(&cache_dir, 750 * 1024 * 1024);
@@ -2609,6 +2615,47 @@ async fn search_all_catalog_native(query: String, filter: Option<String>) -> Res
 
 
 #[tauri::command]
+async fn get_search_suggestions(query: String) -> Result<Vec<String>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(vec![]);
+    }
+
+    let client = crate::flac_download::shared_download_client();
+    let resp = client
+        .get("https://suggestqueries.google.com/complete/search")
+        .query(&[("client", "firefox"), ("ds", "yt"), ("q", trimmed)])
+        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+        .timeout(std::time::Duration::from_secs(3))
+        .send()
+        .await
+        .map_err(|e| format!("Autocomplete request failed: {}", e))?;
+
+    if !resp.status().is_success() {
+        return Ok(vec![]);
+    }
+
+    let body: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Autocomplete JSON parse failed: {}", e))?;
+
+    let suggestions = body
+        .get(1)
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .take(6)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    Ok(suggestions)
+}
+
+#[tauri::command]
 async fn search_ytdlp(app: tauri::AppHandle, query: String, limit: Option<usize>) -> Result<Vec<YtDlpSearchResult>, String> {
     let bin_path = find_ytdlp_bin(&app).unwrap_or_else(|| PathBuf::from("yt-dlp.exe"));
     let n = limit.unwrap_or(10);
@@ -2853,6 +2900,13 @@ async fn sync_providers_config(
 pub fn run() {
     println!("[TAURI-LOG] Starting Tauri application with Phase 3 Audio Engine & Phase 5 SQLite Database...");
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
         .plugin(
@@ -2991,12 +3045,12 @@ pub fn run() {
                                 "SELECT value FROM settings WHERE key = 'close_to_tray'",
                                 [],
                                 |r| r.get::<_, String>(0),
-                            ).unwrap_or_else(|_| "true".to_string())
+                            ).unwrap_or_else(|_| "false".to_string())
                         } else {
-                            "true".to_string()
+                            "false".to_string()
                         };
 
-                        if close_to_tray != "false" {
+                        if close_to_tray == "true" {
                             api.prevent_close();
                             let _ = window_clone.hide();
                         } else {
@@ -3203,6 +3257,7 @@ pub fn run() {
             delete_cached_audio,
             search_ytmusic_native,
             search_all_catalog_native,
+            get_search_suggestions,
             search_ytdlp,
             import_ytdlp_playlist,
             proxy_audio_url,
@@ -3216,6 +3271,14 @@ pub fn run() {
             resolve_innertube_stream,
             get_providers_config_status,
             sync_providers_config,
+            flac_download::download_flac_track,
+            flac_download::list_downloaded_flacs,
+            flac_download::update_flac_metadata,
+            flac_download::lookup_flac_fallback_meta,
+            flac_download::delete_downloaded_flac,
+            flac_download::open_flac_folder,
+            rec_candidates::fetch_clean_rec_candidates,
+            rec_candidates::fetch_similar_tracks,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

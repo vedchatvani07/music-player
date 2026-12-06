@@ -26,6 +26,12 @@ import {
   AudioSourceSwitcher,
   isSpiderManTrack,
   rememberAlbumMetadata,
+  ShareNowPlayingCardModal,
+  parseTimelineFromLrc,
+  getPlaybackSnapshot,
+  getCurrentAudioTime,
+  useListenTogetherStore,
+  listenTogetherRelay,
 } from '@melo/ui';
 import {
   Play,
@@ -53,7 +59,9 @@ import {
   ChevronUp,
   ChevronDown,
   Repeat,
+  Image as ImageIcon,
   Repeat1,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -69,6 +77,7 @@ export function NowPlayingPage() {
   const router = useRouter();
   const [activeTab, setActiveTab] = useState<'upnext' | 'lyrics' | 'related'>('upnext');
   const [copied, setCopied] = useState(false);
+  const [isShareCardOpen, setIsShareCardOpen] = useState(false);
 
   const {
     currentTrack,
@@ -96,6 +105,13 @@ export function NowPlayingPage() {
     toggleRepeatMode,
     reorderQueue,
   } = usePlayerStore();
+
+  const {
+    isInRoom: isJamInRoom,
+    isHost: isJamHost,
+    allowGuestControl: isJamShared,
+    jamQueue,
+  } = useListenTogetherStore();
 
   const [coverFailed, setCoverFailed] = useState(false);
   const trackId = currentTrack ? (currentTrack.providerTrackId || currentTrack.id || currentTrack.title) : '';
@@ -211,9 +227,9 @@ export function NowPlayingPage() {
     toggleRepeatMode();
     const nextMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
     if (nextMode === 'all') {
-      toast.success('Repeat All enabled', { icon: '🔁' });
+      toast.success('Repeat All enabled');
     } else if (nextMode === 'one') {
-      toast.success('Repeat Current Track enabled', { icon: '🔂' });
+      toast.success('Repeat Current Track enabled');
     } else {
       toast.info('Repeat disabled');
     }
@@ -353,40 +369,115 @@ export function NowPlayingPage() {
     );
   }
 
+  const isMonochromeCover = useMemo(() => {
+    if (!extractedColors || extractedColors.length < 2) return true;
+    const c1 = extractedColors[0].toUpperCase();
+    const c2 = extractedColors[1].toUpperCase();
+    return c1 === '#FFFFFF' && (c2 === '#CBD5E1' || c2 === '#FFFFFF');
+  }, [extractedColors]);
+
   return (
     <motion.div
       initial={areAnimationsEnabled ? { y: 20, opacity: 0, scale: 0.985 } : false}
       animate={isExiting ? { y: 24, opacity: 0, scale: 0.98 } : { y: 0, opacity: 1, scale: 1 }}
       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-      className="relative isolate min-h-[calc(100vh-4.5rem)] h-auto lg:h-[calc(100vh-4.5rem)] max-h-none lg:max-h-[calc(100vh-4.5rem)] flex flex-col lg:flex-row gap-6 lg:gap-8 p-4 md:p-6 lg:p-8 overflow-y-auto lg:overflow-hidden select-none transform-gpu"
+      className="relative isolate bg-[#050507] min-h-[calc(100vh-4.5rem)] h-auto lg:h-[calc(100vh-4.5rem)] max-h-none lg:max-h-[calc(100vh-4.5rem)] flex flex-col lg:flex-row gap-6 lg:gap-8 p-4 md:p-6 lg:p-8 overflow-y-auto lg:overflow-hidden select-none transform-gpu"
     >
-      {/* ── Dynamic Cover Art Color Transition Background (Restored) ── */}
-      <div className="absolute inset-0 pointer-events-none overflow-hidden -z-10 select-none">
-        <AnimatePresence mode="popLayout">
-          {currentTrack.albumArt ? (
-            <motion.div
-              key={getTrackId(currentTrack) || currentTrack.title}
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 0.8 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.3, ease: 'easeInOut' }}
-              className="absolute -inset-24 bg-cover bg-center scale-125 filter blur-[32px] saturate-[150%] transform-gpu"
-              style={{ backgroundImage: `url(${currentTrack.albumArt})`, contain: 'strict' }}
-            />
-          ) : (
-            <motion.div
-              key="fallback-ambient"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="absolute inset-0 bg-gradient-to-br from-zinc-900/60 via-zinc-950/90 to-black"
+      {/* ── 3-Layer High-Contrast OLED Blurred-Artwork Ambient Mesh ── */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none overflow-hidden -z-10 select-none bg-[#050507]"
+      >
+        <style>{`
+          @keyframes meloAmbientMeshDrift {
+            0% { transform: scale(1.65) translate3d(-1.5%, -1%, 0); }
+            50% { transform: scale(1.74) translate3d(1.5%, 1.2%, 0); }
+            100% { transform: scale(1.66) translate3d(-0.8%, 1.5%, 0); }
+          }
+        `}</style>
+
+        {/* Layer 2: Blurred Live Artwork Mesh (masked seamlessly into #050507 before sidebar/top/bottom edges) */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            maskImage:
+              'radial-gradient(ellipse 75% 70% at 38% 45%, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.45) 55%, transparent 100%)',
+            WebkitMaskImage:
+              'radial-gradient(ellipse 75% 70% at 38% 45%, rgba(0,0,0,0.95) 0%, rgba(0,0,0,0.45) 55%, transparent 100%)',
+          }}
+        >
+          <AnimatePresence mode="popLayout">
+            {currentTrack.albumArt ? (
+              <motion.div
+                key={getTrackId(currentTrack) || currentTrack.title}
+                initial={{ opacity: 0 }}
+                animate={{ opacity: isMonochromeCover ? 0.65 : 0.92 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.6, ease: 'easeInOut' }}
+                className="absolute inset-0 bg-cover bg-center"
+                style={{
+                  backgroundImage: `url(${currentTrack.albumArt})`,
+                  filter: isMonochromeCover
+                    ? 'blur(96px) saturate(0) contrast(1.18) brightness(0.28)'
+                    : 'blur(96px) saturate(1.8) contrast(1.12) brightness(0.36)',
+                  willChange: 'transform',
+                  animation: areAnimationsEnabled
+                    ? 'meloAmbientMeshDrift 24s ease-in-out infinite alternate'
+                    : undefined,
+                  transform: areAnimationsEnabled ? undefined : 'scale(1.65)',
+                }}
+              />
+            ) : (
+              <motion.div
+                key="fallback-ambient"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                className="absolute inset-0"
+                style={{
+                  background:
+                    'radial-gradient(ellipse 68% 64% at 38% 45%, rgba(255,255,255,0.09) 0%, rgba(203,213,225,0.03) 50%, transparent 100%)',
+                }}
+              />
+            )}
+          </AnimatePresence>
+
+          {/* Studio-white spotlight lift for crisp B&W/monochrome covers (zero muddy grey) */}
+          {isMonochromeCover && (
+            <div
+              className="absolute inset-0 pointer-events-none"
+              style={{
+                background:
+                  'radial-gradient(ellipse 62% 58% at 38% 45%, rgba(255,255,255,0.11) 0%, rgba(226,232,240,0.04) 48%, transparent 100%)',
+              }}
             />
           )}
-        </AnimatePresence>
+        </div>
 
-        {/* Dynamic Vignette for depth */}
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_0%,rgba(0,0,0,0.5)_100%)] pointer-events-none" />
-        <div className="absolute inset-0 bg-gradient-to-b from-black/40 via-zinc-950/60 to-zinc-950/90 pointer-events-none" />
+        {/* Layer 3A: Anti-Banding Film Grain SVG feTurbulence Overlay */}
+        <svg
+          className="absolute inset-0 w-full h-full pointer-events-none opacity-[0.035] mix-blend-overlay"
+          xmlns="http://www.w3.org/2000/svg"
+        >
+          <filter id="melo-now-playing-grain">
+            <feTurbulence
+              type="fractalNoise"
+              baseFrequency="0.78"
+              numOctaves="3"
+              stitchTiles="stitch"
+            />
+          </filter>
+          <rect width="100%" height="100%" filter="url(#melo-now-playing-grain)" />
+        </svg>
+
+        {/* Layer 3B: Perimeter OLED Vignette */}
+        <div
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(ellipse 85% 80% at 45% 48%, transparent 32%, rgba(5,5,7,0.68) 78%, #050507 100%)',
+          }}
+        />
       </div>
 
       {/* ── Left Half: Centerpiece & Living Player Controls ── */}
@@ -408,7 +499,7 @@ export function NowPlayingPage() {
             <button
               onClick={() => {
                 setNowPlayingVisualizer('turntable');
-                toast.success('Visualizer: Vinyl Gramophone active 💿');
+                toast.success('Visualizer: Vinyl Gramophone active');
               }}
               className={`px-3 py-0.5 rounded-full text-[10px] font-bold transition-all duration-200 flex items-center gap-1 cursor-pointer ${
                 nowPlayingVisualizer !== 'orb'
@@ -417,13 +508,13 @@ export function NowPlayingPage() {
               }`}
               title="Vinyl Gramophone"
             >
-              <span>💿</span>
+              <Disc3 className="w-3 h-3" />
               <span>Vinyl</span>
             </button>
             <button
               onClick={() => {
                 setNowPlayingVisualizer('orb');
-                toast.success('Visualizer: Chromatic Orb active 🔮');
+                toast.success('Visualizer: Chromatic Orb active');
               }}
               className={`px-3 py-0.5 rounded-full text-[10px] font-bold transition-all duration-200 flex items-center gap-1 cursor-pointer ${
                 nowPlayingVisualizer === 'orb'
@@ -432,7 +523,7 @@ export function NowPlayingPage() {
               }`}
               title="Orb Visualizer"
             >
-              <span>🔮</span>
+              <Sparkles className="w-3 h-3" />
               <span>Orb</span>
             </button>
           </div>
@@ -552,6 +643,16 @@ export function NowPlayingPage() {
               title="Copy link"
             >
               {copied ? <Check className="w-4 h-4 text-primary" /> : <Share2 className="w-4 h-4" />}
+            </motion.button>
+
+            <motion.button
+              whileHover={{ scale: 1.15, y: -2 }}
+              whileTap={{ scale: 0.9 }}
+              onClick={() => setIsShareCardOpen(true)}
+              className="p-2 rounded-full liquid-glass-pill text-zinc-400 hover:text-white transition-all cursor-pointer"
+              title="Share Song Card"
+            >
+              <ImageIcon className="w-4 h-4" />
             </motion.button>
           </div>
         </motion.div>
@@ -776,11 +877,18 @@ export function NowPlayingPage() {
         </motion.div>
       </div>
 
-      {/* ── Right Half: Tabs & Up Next / Autoplay Queue in Liquid Glass ──── */}
+      {/* ── Right Half: Smoked OLED Glass Panel (Up Next / Lyrics / Related) ──── */}
       <motion.div
         animate={isExiting ? { y: 60, opacity: 0, scale: 0.96 } : { y: 0, opacity: 1, scale: 1 }}
         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-        className="w-full lg:w-[440px] xl:w-[500px] flex flex-col min-h-[500px] h-[520px] lg:h-full shrink-0 lg:shrink bg-zinc-900/75 rounded-3xl border border-white/10 overflow-hidden shadow-2xl relative z-10 transform-gpu will-change-transform"
+        className="w-full lg:w-[440px] xl:w-[500px] flex flex-col min-h-[500px] h-[520px] lg:h-full shrink-0 lg:shrink rounded-3xl overflow-hidden relative z-10 transform-gpu will-change-transform"
+        style={{
+          background: 'rgba(8, 8, 12, 0.72)',
+          backdropFilter: 'blur(24px)',
+          WebkitBackdropFilter: 'blur(24px)',
+          border: '1px solid rgba(255, 255, 255, 0.08)',
+          boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 24px 60px rgba(0, 0, 0, 0.65)',
+        }}
       >
         {/* Navigation Tabs (UP NEXT | LYRICS | RELATED) with Liquid Sliding Pill */}
         <div className="flex items-center justify-between px-6 pt-5 pb-3 border-b border-white/10 shrink-0">
@@ -893,6 +1001,78 @@ export function NowPlayingPage() {
                 </div>
               </div>
             </div>
+
+            {/* Collaborative Jam Queue (Visible During Active Jam) */}
+            {isJamInRoom && (
+              <div>
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300 mb-2.5">
+                  <span className="flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5" />
+                    Jam Queue ({jamQueue.length})
+                  </span>
+                  {(isJamHost || isJamShared) && jamQueue.length > 0 && (
+                    <button
+                      onClick={() => listenTogetherRelay.playNextFromJamQueue()}
+                      className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 cursor-pointer"
+                    >
+                      Play Next
+                    </button>
+                  )}
+                </div>
+
+                {jamQueue.length === 0 ? (
+                  <div className="p-3 rounded-xl bg-white/[0.03] border border-white/5 text-xs text-zinc-400">
+                    Jam Queue is empty. Add songs from any track menu.
+                  </div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {jamQueue.map((item, idx) => (
+                      <div
+                        key={item.queueItemId}
+                        className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <h5 className="text-xs font-semibold text-white truncate">{item.track.title}</h5>
+                          <p className="text-[11px] text-zinc-400 truncate">
+                            {item.track.artist} · Added by {item.addedByName}
+                          </p>
+                        </div>
+                        {(isJamHost || isJamShared) && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => listenTogetherRelay.reorderJamQueue(idx, idx - 1)}
+                              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                              title="Move Up"
+                            >
+                              <ChevronUp className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === jamQueue.length - 1}
+                              onClick={() => listenTogetherRelay.reorderJamQueue(idx, idx + 1)}
+                              className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                              title="Move Down"
+                            >
+                              <ChevronDown className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => listenTogetherRelay.removeFromJamQueue(item.queueItemId)}
+                              className="p-1 rounded text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                              title="Remove"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* 2. Up Next Section (Album / Playlist / Favorites / User Queue) */}
             {userQueueItems.length > 0 ? (
@@ -1170,6 +1350,21 @@ export function NowPlayingPage() {
         <span className="text-xs font-bold uppercase tracking-wider hidden sm:inline-block">Return</span>
         <ChevronDown className="w-5 h-5 text-primary group-hover:translate-y-1 transition-transform animate-bounce" />
       </motion.button>
+
+      <ShareNowPlayingCardModal
+        isOpen={isShareCardOpen}
+        onClose={() => setIsShareCardOpen(false)}
+        track={currentTrack}
+        activeLyric={(() => {
+          if (!isShareCardOpen || !lyricsData) return null;
+          const rawSynced = typeof lyricsData === 'string' ? lyricsData : lyricsData.lyrics;
+          if (!rawSynced || typeof rawSynced !== 'string') return null;
+          const timeline = parseTimelineFromLrc(rawSynced);
+          if (!timeline.lines.length) return null;
+          const snap = getPlaybackSnapshot(timeline, getCurrentAudioTime() * 1000);
+          return snap.activeLine?.text || null;
+        })()}
+      />
     </motion.div>
   );
 }

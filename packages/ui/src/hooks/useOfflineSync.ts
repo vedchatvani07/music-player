@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import localforage from 'localforage';
 import { toast } from 'sonner';
+import { useDownloadProgressStore } from '../store/useDownloadProgressStore';
 import { encryptBlob, decryptBlob, generateOrLoadKey } from '../lib/crypto';
 import { useAuthStore } from '../store/useAuthStore';
 import { create } from 'zustand';
@@ -371,14 +372,55 @@ export const useOfflineSync = () => {
 
       let blob: Blob | null = null;
 
-      // 2. Fetch Audio Bytes from direct CDN / yt-dlp
+      // 2. Fetch Audio Bytes from direct CDN / yt-dlp with throttled progress updates
       if (streamUrl) {
         try {
+          const progressStore = useDownloadProgressStore.getState();
+          progressStore.setProgress({
+            trackId,
+            kind: 'standard',
+            bytesDownloaded: 0,
+            totalBytes: 0,
+            percent: 0,
+          });
           const res = await smartFetch(streamUrl);
           if (res.ok && res.status === 200) {
-            const b = await res.blob();
-            if (b.size > 600000) {
-              blob = b;
+            const totalBytes = Number(res.headers.get('content-length') || 0) || 0;
+            const reader = res.body?.getReader();
+            if (reader) {
+              const chunks: BlobPart[] = [];
+              let received = 0;
+              let lastEmitAt = 0;
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (value) {
+                  chunks.push(new Uint8Array(value));
+                  received += value.byteLength;
+                  const now = Date.now();
+                  if (now - lastEmitAt >= 80) {
+                    lastEmitAt = now;
+                    const percent =
+                      totalBytes > 0 ? Math.min(100, (received / totalBytes) * 100) : 0;
+                    progressStore.setProgress({
+                      trackId,
+                      kind: 'standard',
+                      bytesDownloaded: received,
+                      totalBytes,
+                      percent,
+                    });
+                  }
+                }
+              }
+              const b = new Blob(chunks);
+              if (b.size > 600000) {
+                blob = b;
+              }
+            } else {
+              const b = await res.blob();
+              if (b.size > 600000) {
+                blob = b;
+              }
             }
           }
         } catch (fetchErr) {
@@ -470,6 +512,7 @@ export const useOfflineSync = () => {
     } catch (error: any) {
       toast.error(`Failed to download ${track.title}: ${error.message}`, { id: toastId });
     } finally {
+      useDownloadProgressStore.getState().clearProgress(trackId);
       setDownloadingIds((prev) => {
         const next = new Set(prev);
         next.delete(trackId);

@@ -7,16 +7,24 @@ fn default_reactivity() -> f32 {
     0.70
 }
 
+fn default_tempo_factor() -> f32 {
+    1.0
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AuroFramePayload {
     pub bass: f32,
     pub mid: f32,
+    #[serde(default)]
+    pub vocal_flux: f32,
     #[serde(default)]
     pub high: f32,
     pub energy: f32,
     pub beat: f32,
     #[serde(default)]
     pub high_beat: f32,
+    #[serde(default = "default_tempo_factor")]
+    pub tempo_factor: f32,
     pub is_playing: bool,
     pub color1: String,
     pub color2: String,

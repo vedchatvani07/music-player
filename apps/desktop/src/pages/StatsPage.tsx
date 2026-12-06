@@ -307,10 +307,10 @@ export function StatsPage() {
   }), [totalTracks, totalPlays, totalMinutes, totalHours, topStreamedTracks, top5Artists, persona]);
 
   const handleCopyCard = () => {
-    const text = `🎧 MELØ Sonic Persona: ${persona.name} (${persona.tagline})\n🏆 Mastery Tier: ${tier.name} (${tier.unlockedCount}/${tier.totalCount} Milestones)\n✨ Dominant Traits: ${persona.dominantTraits.join(', ')}\n${persona.signatureQuote}`;
+    const text = `MELØ Persona: ${persona.name} (${persona.tagline})\nMastery Tier: ${tier.name} (${tier.unlockedCount}/${tier.totalCount} Milestones)\nTraits: ${persona.dominantTraits.join(', ')}\n${persona.signatureQuote}`;
     navigator.clipboard.writeText(text);
     setHasCopied(true);
-    toast.success('Persona card copied to clipboard! 📋');
+    toast.success('Persona card copied to clipboard');
     setTimeout(() => setHasCopied(false), 2000);
   };
 
@@ -458,9 +458,10 @@ export function StatsPage() {
                   {persona.dominantTraits.map((trait, idx) => (
                     <span
                       key={idx}
-                      className="px-3 py-1 rounded-full text-xs font-semibold bg-white/10 text-white border border-white/10 backdrop-blur-md"
+                      className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold bg-white/10 text-white border border-white/10 backdrop-blur-md"
                     >
-                      ✓ {trait}
+                      <Check className="w-3 h-3 text-emerald-400" />
+                      <span>{trait}</span>
                     </span>
                   ))}
                 </div>

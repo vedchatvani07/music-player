@@ -23,7 +23,11 @@ import {
   CollectionViewMode,
   getTrackId,
   EqualizerBars,
-  TrackMenu
+  TrackMenu,
+  DownloadProgressRing,
+  useDownloadProgressStore,
+  getActiveDownloadForTrack,
+  normalizeExternalAddonBaseUrl,
 } from '@melo/ui';
 import { useParams, useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { 
@@ -38,6 +42,8 @@ import {
   ChevronUp, 
   ChevronDown,
   Save,
+  Disc,
+  Loader2,
   X,
   Download,
   DownloadCloud,
@@ -50,6 +56,50 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
 import { useQueryClient } from '@tanstack/react-query';
+
+function DownloadAllFlacButton({ tracks }: { tracks: Track[] }) {
+  const externalLosslessUrl = useUIStore((s) => s.externalLosslessUrl);
+  const batchFlac = useDownloadProgressStore((s) => s.batchFlac);
+  const startBatchFlacDownload = useDownloadProgressStore((s) => s.startBatchFlacDownload);
+  const cancelBatchFlacDownload = useDownloadProgressStore((s) => s.cancelBatchFlacDownload);
+
+  if (!normalizeExternalAddonBaseUrl(externalLosslessUrl)) return null;
+
+  return (
+    <button
+      onClick={() =>
+        batchFlac?.isRunning ? cancelBatchFlacDownload() : startBatchFlacDownload(tracks)
+      }
+      className="px-4 py-2.5 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-md"
+      title="Download all playlist tracks sequentially as FLAC (skips tracks already saved)"
+    >
+      {batchFlac?.isRunning ? (
+        <>
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-300" />
+          <span>
+            FLAC {batchFlac.completed}/{batchFlac.total} (Cancel)
+          </span>
+        </>
+      ) : (
+        <>
+          <Disc className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Download All as FLAC</span>
+        </>
+      )}
+    </button>
+  );
+}
+
+function PlaylistRowProgress({ track }: { track: Track }) {
+  const activeDownloads = useDownloadProgressStore((s) => s.activeDownloads);
+  const progress = getActiveDownloadForTrack(activeDownloads, track);
+  if (!progress) return null;
+  return (
+    <div className="shrink-0 mr-2" onClick={(e) => e.stopPropagation()}>
+      <DownloadProgressRing progress={progress} compact />
+    </div>
+  );
+}
 
 export function PlaylistDetailPage() {
   const params = useParams();
@@ -100,21 +150,21 @@ export function PlaylistDetailPage() {
   // Synthesize dynamic playlist metadata
   const playlist = isMostPlayedMonth
     ? {
-        name: '🔥 Most Played This Month',
-        description: 'Your top 25 most played tracks from the past 30 days automatically computed by SQLite',
+        name: 'Most Played This Month',
+        description: 'Your top 25 most played tracks from the past 30 days',
         coverImage: mostPlayedTracks?.[0]?.albumArt || undefined,
         tracks: mostPlayedTracks || [],
       }
     : isForgottenFavorites
     ? {
-        name: '⏳ Forgotten Favorites',
+        name: 'Forgotten Favorites',
         description: 'Songs in your Liked Songs that you haven\'t played in over 3 weeks',
         coverImage: forgottenTracks?.[0]?.albumArt || undefined,
         tracks: forgottenTracks || [],
       }
     : isLocalMusic
     ? {
-        name: '📁 Local Music',
+        name: 'Local Music',
         description: 'Personal offline music files scanned from your computer',
         coverImage: localTracks?.[0]?.albumArt || undefined,
         tracks: localTracks || [],
@@ -334,16 +384,19 @@ export function PlaylistDetailPage() {
               </>
             )}
 
-            {/* One-Click Offline Downloader */}
+            {/* One-Click Offline & FLAC Downloaders */}
             {tracks.length > 0 && (
-              <button
-                onClick={() => downloadPlaylistOrAlbum(tracks, playlist.name)}
-                className="px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-md"
-                title={`Queue and download all tracks into folder as encrypted .melo files for 100% offline playback`}
-              >
-                <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
-                <span>Download Offline</span>
-              </button>
+              <>
+                <button
+                  onClick={() => downloadPlaylistOrAlbum(tracks, playlist.name)}
+                  className="px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-300 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer shadow-md"
+                  title="Queue and download all tracks into folder as encrypted .melo files for 100% offline playback"
+                >
+                  <DownloadCloud className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Download Offline</span>
+                </button>
+                <DownloadAllFlacButton tracks={tracks} />
+              </>
             )}
 
             {!isDynamic && (
@@ -599,6 +652,7 @@ export function PlaylistDetailPage() {
                     </div>
                   </div>
 
+                  <PlaylistRowProgress track={track} />
                   <div className="flex items-center gap-6 shrink-0" onClick={(e) => e.stopPropagation()}>
                     <span className="text-xs text-zinc-400 hidden md:inline max-w-[180px] truncate">
                       {track.album || '—'}

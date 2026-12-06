@@ -2,7 +2,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Check, Sparkles, Search, ChevronRight, ArrowLeft, Loader2, Music, X, Layers } from 'lucide-react';
-import { useAuthStore, sqliteSetSetting, sqliteGetSetting, api } from '@melo/ui';
+import { useAuthStore, sqliteSetSetting, sqliteGetSetting, api, seedTasteFromOnboarding, useUIStore, type MoodDial } from '@melo/ui';
+import { useQueryClient } from '@tanstack/react-query';
 
 export interface ArtistChoice {
   id: string;
@@ -15,21 +16,23 @@ export interface ArtistChoice {
 export interface UserPreferences {
   languages: string[];
   favoriteArtists: ArtistChoice[];
+  genres?: string[];
+  mood?: MoodDial;
 }
 
 const AVAILABLE_LANGUAGES = [
-  { id: 'hindi', name: 'Hindi', native: 'हिन्दी', flag: '🇮🇳' },
-  { id: 'punjabi', name: 'Punjabi', native: 'ਪੰਜਾਬੀ', flag: '👳' },
-  { id: 'english', name: 'English', native: 'English', flag: '🌐' },
-  { id: 'spanish', name: 'Spanish', native: 'Español', flag: '🇪🇸' },
-  { id: 'kpop', name: 'K-Pop', native: '한국어', flag: '🇰🇷' },
-  { id: 'tamil', name: 'Tamil', native: 'தமிழ்', flag: '🇮🇳' },
-  { id: 'telugu', name: 'Telugu', native: 'తెలుగు', flag: '🇮🇳' },
-  { id: 'malayalam', name: 'Malayalam', native: 'മലയാളം', flag: '🌴' },
-  { id: 'bengali', name: 'Bengali', native: 'বাংলা', flag: '🇮🇳' },
-  { id: 'french', name: 'French', native: 'Français', flag: '🇫🇷' },
-  { id: 'latin', name: 'Latin / Reggaeton', native: 'Latino', flag: '💃' },
-  { id: 'japanese', name: 'Japanese / J-Pop', native: '日本語', flag: '🇯🇵' },
+  { id: 'hindi', name: 'Hindi', native: 'हिन्दी', code: 'HI' },
+  { id: 'punjabi', name: 'Punjabi', native: 'ਪੰਜਾਬੀ', code: 'PA' },
+  { id: 'english', name: 'English', native: 'English', code: 'EN' },
+  { id: 'spanish', name: 'Spanish', native: 'Español', code: 'ES' },
+  { id: 'kpop', name: 'K-Pop', native: '한국어', code: 'KO' },
+  { id: 'tamil', name: 'Tamil', native: 'தமிழ்', code: 'TA' },
+  { id: 'telugu', name: 'Telugu', native: 'తెలుగు', code: 'TE' },
+  { id: 'malayalam', name: 'Malayalam', native: 'മലയാളം', code: 'ML' },
+  { id: 'bengali', name: 'Bengali', native: 'বাংলা', code: 'BN' },
+  { id: 'french', name: 'French', native: 'Français', code: 'FR' },
+  { id: 'latin', name: 'Latin / Reggaeton', native: 'Latino', code: 'LA' },
+  { id: 'japanese', name: 'Japanese / J-Pop', native: '日本語', code: 'JA' },
 ];
 
 const STARTER_ARTISTS: ArtistChoice[] = [
@@ -374,8 +377,8 @@ const ArtistCard = ({ artist, isSelected, toggleArtist }: { artist: ArtistChoice
             <Check className="w-3 h-3 stroke-[3]" />
           </div>
         ) : (
-          <div className="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-primary/20 border border-primary/40 text-primary flex items-center justify-center text-[9px] font-bold">
-            ✓
+          <div className="absolute bottom-0 right-0 w-4 h-4 rounded-full bg-primary/20 border border-primary/40 text-primary flex items-center justify-center">
+            <Check className="w-2.5 h-2.5 stroke-[3]" />
           </div>
         )}
       </div>
@@ -394,10 +397,12 @@ const ArtistCard = ({ artist, isSelected, toggleArtist }: { artist: ArtistChoice
 
 export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModalProps) {
   const { user, updateUser } = useAuthStore();
+  const queryClient = useQueryClient();
   const [step, setStep] = useState<1 | 2>(1);
   const [username, setUsername] = useState(user?.username || user?.name || '');
   const [selectedLanguages, setSelectedLanguages] = useState<string[]>(['Hindi', 'Punjabi', 'English']);
   const [selectedArtists, setSelectedArtists] = useState<ArtistChoice[]>([STARTER_ARTISTS[0], STARTER_ARTISTS[8], STARTER_ARTISTS[9]]);
+  const [selectedMood, setSelectedMood] = useState<MoodDial>(() => useUIStore.getState().moodDial || 'balanced');
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [liveSearchResults, setLiveSearchResults] = useState<ArtistChoice[]>([]);
@@ -417,6 +422,9 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
           const parsed = JSON.parse(raw);
           if (parsed.languages?.length) setSelectedLanguages(parsed.languages);
           if (parsed.favoriteArtists?.length) setSelectedArtists(parsed.favoriteArtists);
+          if (parsed.mood === 'chill' || parsed.mood === 'balanced' || parsed.mood === 'hype') {
+            setSelectedMood(parsed.mood);
+          }
         } catch {}
       } else if (typeof window !== 'undefined') {
         const ls = localStorage.getItem('melo_user_preferences');
@@ -425,6 +433,9 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
             const parsed = JSON.parse(ls);
             if (parsed.languages?.length) setSelectedLanguages(parsed.languages);
             if (parsed.favoriteArtists?.length) setSelectedArtists(parsed.favoriteArtists);
+            if (parsed.mood === 'chill' || parsed.mood === 'balanced' || parsed.mood === 'hype') {
+              setSelectedMood(parsed.mood);
+            }
           } catch {}
         }
       }
@@ -637,9 +648,26 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
 
     setIsSubmitting(true);
     const finalUsername = username.trim() || user?.name || user?.username || 'Melo Listener';
+
+    const categoryGenreMap: Record<string, string[]> = {
+      bollywood: ['bollywood', 'romantic', 'soul'],
+      punjabi: ['punjabi', 'bhangra'],
+      hiphop: ['hip hop', 'rap', 'trap'],
+      pop: ['pop', 'synthwave', 'dance'],
+      indie: ['indie', 'acoustic'],
+      south: ['south indian', 'carnatic'],
+    };
+    const inferredGenres = Array.from(
+      new Set(
+        selectedArtists.flatMap((a) => (a.category ? categoryGenreMap[a.category] || [a.category] : []))
+      )
+    );
+
     const prefs: UserPreferences = {
       languages: selectedLanguages,
       favoriteArtists: selectedArtists,
+      genres: inferredGenres,
+      mood: selectedMood,
     };
 
     try {
@@ -652,6 +680,15 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
         localStorage.setItem('melo_has_completed_onboarding', 'true');
         localStorage.setItem('melo_has_visited', 'true');
       }
+
+      seedTasteFromOnboarding({
+        artists: selectedArtists.map((a) => a.name),
+        genres: inferredGenres,
+        languages: selectedLanguages,
+        mood: selectedMood,
+      });
+      useUIStore.getState().setMoodDial(selectedMood);
+
       updateUser({
         name: finalUsername,
         username: finalUsername,
@@ -659,10 +696,21 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
         preferences: prefs,
       });
 
+      queryClient.invalidateQueries({ queryKey: ['homeShelves'] }).catch(() => {});
+      queryClient.invalidateQueries({ queryKey: ['home'] }).catch(() => {});
+
       onComplete(prefs);
       onClose();
     } catch (e) {
       console.warn('Failed saving preferences:', e);
+      seedTasteFromOnboarding({
+        artists: selectedArtists.map((a) => a.name),
+        genres: inferredGenres,
+        languages: selectedLanguages,
+        mood: selectedMood,
+      });
+      useUIStore.getState().setMoodDial(selectedMood);
+      queryClient.invalidateQueries({ queryKey: ['homeShelves'] }).catch(() => {});
       onComplete(prefs);
       onClose();
     } finally {
@@ -759,7 +807,9 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
                     >
                       <div className="min-w-0 pr-2">
                         <div className="flex items-center gap-2">
-                          <span className="text-base">{lang.flag}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-white/10 text-[10px] font-mono font-bold text-zinc-300 shrink-0">
+                            {lang.code}
+                          </span>
                           <span className="text-sm font-bold text-white truncate">{lang.name}</span>
                         </div>
                         <span className="text-[11px] text-zinc-400 block mt-0.5">{lang.native}</span>
@@ -777,7 +827,29 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
                 })}
               </div>
 
-              <div className="flex items-center justify-between pt-4 mt-3 border-t border-white/10">
+              <div className="mt-3 mb-1 flex items-center justify-between gap-3 px-1">
+                <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+                  Default Listening Mood
+                </span>
+                <div className="inline-flex items-center p-0.5 rounded-full bg-zinc-950/80 border border-white/10">
+                  {(['chill', 'balanced', 'hype'] as MoodDial[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setSelectedMood(mode)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                        selectedMood === mode
+                          ? 'bg-primary text-zinc-950 font-bold'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {mode === 'chill' ? 'Chill' : mode === 'hype' ? 'Hype' : 'Balanced'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-4 mt-2 border-t border-white/10">
                 <span className="text-xs text-zinc-400 font-medium">
                   {!username.trim()
                     ? 'Please enter a username'
@@ -870,7 +942,29 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
               </div>
 
               {/* Footer Actions */}
-              <div className="flex items-center justify-between pt-4 mt-3 border-t border-white/10">
+              <div className="mt-3 mb-1 flex items-center justify-between gap-3 px-1">
+                <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
+                  Default Listening Mood
+                </span>
+                <div className="inline-flex items-center p-0.5 rounded-full bg-zinc-950/80 border border-white/10">
+                  {(['chill', 'balanced', 'hype'] as MoodDial[]).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => setSelectedMood(mode)}
+                      className={`px-3 py-1 rounded-full text-[11px] font-semibold transition-all cursor-pointer ${
+                        selectedMood === mode
+                          ? 'bg-primary text-zinc-950 font-bold'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {mode === 'chill' ? 'Chill' : mode === 'hype' ? 'Hype' : 'Balanced'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between pt-4 mt-2 border-t border-white/10">
                 <span
                   className={`text-xs font-semibold px-3 py-1 rounded-full ${
                     selectedArtists.length >= 1

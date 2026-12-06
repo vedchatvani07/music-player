@@ -532,3 +532,112 @@ export async function sqliteStartOAuthListener(): Promise<string | null> {
   return invoke('start_oauth_listener');
 }
 
+export async function sqliteGetSearchSuggestions(query: string): Promise<string[]> {
+  const invoke = await getInvoke();
+  if (!invoke || !query.trim()) return [];
+  try {
+    const res = await invoke('get_search_suggestions', { query: query.trim() });
+    return Array.isArray(res) ? res.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 6) : [];
+  } catch {
+    return [];
+  }
+}
+
+export interface CleanRecCandidate {
+  title: string;
+  artist: string;
+  album: string;
+  duration: number;
+  thumbnail: string;
+  bpm?: number | null;
+  rank?: number | null;
+  genres?: string[];
+  source?: string;
+}
+
+function mapCleanCandidateToTrack(row: CleanRecCandidate): Track {
+  const slugTitle = row.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 48);
+  const slugArtist = row.artist.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32);
+  const cleanId = `deezer-${slugArtist}-${slugTitle}`;
+  return {
+    id: cleanId,
+    providerTrackId: cleanId,
+    provider: 'youtube' as const,
+    title: row.title,
+    artist: row.artist,
+    album: row.album || undefined,
+    duration: Number(row.duration) || 0,
+    albumArt: row.thumbnail || undefined,
+    bpm: typeof row.bpm === 'number' && row.bpm > 0 ? row.bpm : undefined,
+    genres: Array.isArray(row.genres) && row.genres.length > 0 ? row.genres : undefined,
+  } satisfies Track;
+}
+
+export async function sqliteFetchCleanRecCandidates(
+  seedArtists: string[],
+  limit: number = 36
+): Promise<Track[]> {
+  const cleanSeeds = seedArtists
+    .map((s) => (typeof s === 'string' ? s.trim() : ''))
+    .filter(Boolean)
+    .slice(0, 3);
+  if (cleanSeeds.length === 0) {
+    return [];
+  }
+
+  const invoke = await getInvoke();
+  if (!invoke) {
+    return [];
+  }
+
+  try {
+    const rows = (await invoke('fetch_clean_rec_candidates', {
+      seedArtists: cleanSeeds,
+      limit,
+    })) as CleanRecCandidate[];
+    if (!Array.isArray(rows)) {
+      return [];
+    }
+
+    return rows
+      .filter((row) => row && row.title && row.artist)
+      .map(mapCleanCandidateToTrack);
+  } catch {
+    return [];
+  }
+}
+
+export async function sqliteFetchSimilarTracks(
+  title: string,
+  artist: string,
+  limit: number = 15
+): Promise<Track[]> {
+  const cleanTitle = (title || '').trim();
+  const cleanArtist = (artist || '').trim();
+  if (!cleanTitle && !cleanArtist) {
+    return [];
+  }
+
+  const invoke = await getInvoke();
+  if (!invoke) {
+    return [];
+  }
+
+  try {
+    const rows = (await invoke('fetch_similar_tracks', {
+      title: cleanTitle,
+      artist: cleanArtist,
+      limit,
+    })) as CleanRecCandidate[];
+    if (!Array.isArray(rows)) {
+      return [];
+    }
+
+    return rows
+      .filter((row) => row && row.title && row.artist)
+      .map(mapCleanCandidateToTrack);
+  } catch {
+    return [];
+  }
+}
+

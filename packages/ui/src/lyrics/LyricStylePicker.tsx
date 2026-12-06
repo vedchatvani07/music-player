@@ -107,7 +107,7 @@ export const LyricStylePicker: React.FC<LyricStylePickerProps> = ({
 
             {/* Subtitle */}
             <p className="text-sm text-zinc-400 mt-3 leading-relaxed">
-              Ten styles. You can change it any time, here or from the tray menu.
+              Sixteen styles. You can change it any time, here or from the tray menu.
             </p>
 
             {/* Selection Mode & Pinning Controls */}
@@ -170,8 +170,9 @@ export const LyricStylePicker: React.FC<LyricStylePickerProps> = ({
         </div>
 
         {/* ── RIGHT COLUMN: 4-Column Style Preview Grid ── */}
-        <div className="flex-1 p-6 md:p-8 flex items-center overflow-y-auto relative z-10 scrollbar-thin scrollbar-thumb-white/10">
-          <div className="grid grid-cols-4 gap-4 w-full my-auto">
+        <div className="flex-1 p-6 md:p-8 overflow-y-auto relative z-10 scrollbar-thin scrollbar-thumb-white/10">
+          <div className="min-h-full flex items-center">
+            <div className="grid grid-cols-4 gap-4 w-full py-1">
             {LYRIC_STYLES.map((style: LyricStyleDefinition) => {
               const isSelected =
                 selectionMode === 'auto'
@@ -218,6 +219,7 @@ export const LyricStylePicker: React.FC<LyricStylePickerProps> = ({
                 </div>
               );
             })}
+            </div>
           </div>
         </div>
       </div>

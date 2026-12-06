@@ -1,8 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { 
   usePlaylists, 
   useFavorites, 
   useUIStore, 
+  usePlayerStore,
   useOfflineSync,
   useMostPlayedMonth,
   useForgottenFavorites,
@@ -12,7 +13,15 @@ import {
   PlaylistCover,
   PlaylistMenu,
   AlbumCard,
-  Link
+  Link,
+  listDownloadedFlacs,
+  deleteDownloadedFlac,
+  openFlacFolder,
+  updateFlacMetadata,
+  lookupFlacFallbackMeta,
+  sqliteGetHistory,
+  isTauriEnvironment,
+  DownloadedFlacEntry,
 } from '@melo/ui';
 import { 
   Plus, 
@@ -24,7 +33,13 @@ import {
   HardDrive, 
   Search,
   Disc3,
-  UserCheck
+  UserCheck,
+  Play,
+  MoreVertical,
+  CornerDownRight,
+  FolderOpen,
+  Trash2,
+  Disc
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
@@ -40,17 +55,179 @@ export function LibraryPage() {
     followedArtists, 
     savedAlbums, 
     toggleFollowArtist, 
-    toggleSaveAlbum 
+    toggleSaveAlbum,
+    flacDownloadPath,
   } = useUIStore();
+  const { setCurrentTrack, setQueue, playNext } = usePlayerStore();
   const { downloadedTracks } = useOfflineSync();
 
-  const [activeTab, setActiveTab] = useState<'all' | 'playlists' | 'albums' | 'artists'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'playlists' | 'albums' | 'artists' | 'flac'>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isLocalModalOpen, setIsLocalModalOpen] = useState(false);
+  const [downloadedFlacs, setDownloadedFlacs] = useState<DownloadedFlacEntry[]>([]);
+  const [openFlacMenuPath, setOpenFlacMenuPath] = useState<string | null>(null);
+  const [fallbackFlacMeta, setFallbackFlacMeta] = useState<
+    Record<string, { album?: string | null; thumbnail?: string | null }>
+  >(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const saved = localStorage.getItem('melo_flac_fallback_meta_v1');
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const attemptedMetaRef = useRef<Set<string>>(new Set());
+
+  const refreshFlacs = useCallback(async () => {
+    const items = await listDownloadedFlacs(flacDownloadPath);
+    setDownloadedFlacs(items);
+  }, [flacDownloadPath]);
+
+  useEffect(() => {
+    refreshFlacs();
+    const handler = () => {
+      refreshFlacs();
+    };
+    window.addEventListener('melo_flac_downloaded', handler);
+    return () => window.removeEventListener('melo_flac_downloaded', handler);
+  }, [refreshFlacs]);
+
+  // Lazily resolve missing album & thumbnail once for older FLAC downloads and cache them
+  useEffect(() => {
+    if (downloadedFlacs.length === 0) return;
+
+    const missing = downloadedFlacs.filter((entry) => {
+      const cached = fallbackFlacMeta[entry.file_name] || fallbackFlacMeta[entry.local_path];
+      const hasAlbum = Boolean(entry.album || cached?.album);
+      const hasThumb = Boolean(entry.thumbnail || cached?.thumbnail);
+      return (!hasAlbum || !hasThumb) && !attemptedMetaRef.current.has(entry.local_path);
+    });
+
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    (async () => {
+      let historyTracks: any[] = [];
+      if (isTauriEnvironment()) {
+        try {
+          historyTracks = await sqliteGetHistory(60);
+        } catch {}
+      }
+      const localLibrary = [...(favorites || []), ...historyTracks];
+      const norm = (v?: string | null) =>
+        (v || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+      const updates: Record<string, { album?: string | null; thumbnail?: string | null }> = {};
+
+      for (const entry of missing.slice(0, 12)) {
+        if (cancelled) return;
+        attemptedMetaRef.current.add(entry.local_path);
+
+        const targetTitle = norm(entry.title);
+        const targetArtist = norm(entry.artist.split(/[,&/]/)[0]);
+
+        const localMatch = localLibrary.find((tr) => {
+          const trTitle = norm(tr?.title);
+          if (!trTitle || trTitle !== targetTitle) return false;
+          const trArtist = norm((tr?.artist || '').split(/[,&/]/)[0]);
+          return (
+            !targetArtist ||
+            targetArtist === 'local flac' ||
+            !trArtist ||
+            trArtist.includes(targetArtist) ||
+            targetArtist.includes(trArtist)
+          );
+        });
+
+        let resolvedAlbum = entry.album || localMatch?.album || null;
+        let resolvedThumb =
+          entry.thumbnail || localMatch?.albumArt || (localMatch as any)?.thumbnail || null;
+
+        if (!resolvedAlbum || !resolvedThumb) {
+          const remote = await lookupFlacFallbackMeta(
+            entry.artist === 'Local FLAC' ? '' : entry.artist,
+            entry.title
+          );
+          if (!resolvedAlbum && remote.album) resolvedAlbum = remote.album;
+          if (!resolvedThumb && remote.thumbnail) resolvedThumb = remote.thumbnail;
+        }
+
+        if (resolvedAlbum || resolvedThumb) {
+          updates[entry.file_name] = { album: resolvedAlbum, thumbnail: resolvedThumb };
+          await updateFlacMetadata(entry.local_path, resolvedAlbum, resolvedThumb);
+        }
+      }
+
+      if (!cancelled && Object.keys(updates).length > 0) {
+        setFallbackFlacMeta((prev) => {
+          const next = { ...prev, ...updates };
+          try {
+            localStorage.setItem('melo_flac_fallback_meta_v1', JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [downloadedFlacs, favorites, fallbackFlacMeta]);
+
+  useEffect(() => {
+    if (!openFlacMenuPath) return;
+    const closeMenu = () => setOpenFlacMenuPath(null);
+    window.addEventListener('click', closeMenu);
+    return () => window.removeEventListener('click', closeMenu);
+  }, [openFlacMenuPath]);
+
+  const getFlacDisplayMeta = useCallback(
+    (entry: DownloadedFlacEntry) => {
+      const cached = fallbackFlacMeta[entry.file_name] || fallbackFlacMeta[entry.local_path];
+      return {
+        album: entry.album || cached?.album || null,
+        thumbnail: entry.thumbnail || cached?.thumbnail || null,
+      };
+    },
+    [fallbackFlacMeta]
+  );
+
+  const toLocalFlacTrack = (entry: DownloadedFlacEntry) => {
+    const meta = getFlacDisplayMeta(entry);
+    return {
+      id: `local_flac_${entry.file_name}`,
+      providerTrackId: `local_flac_${entry.file_name}`,
+      title: entry.title,
+      artist: entry.artist,
+      album: meta.album || undefined,
+      albumArt: meta.thumbnail || undefined,
+      thumbnail: meta.thumbnail || undefined,
+      provider: 'local_flac',
+      audioUrl: entry.local_path,
+      streamUrl: entry.local_path,
+      isStreamable: true,
+      isLocalFlac: true,
+      localPath: entry.local_path,
+    };
+  };
 
   const downloadedTracksList = Object.values(downloadedTracks);
   const qLower = searchQuery.toLowerCase().trim();
+
+  const filteredFlacs = useMemo(() => {
+    if (!qLower) return downloadedFlacs;
+    return downloadedFlacs.filter((f) => {
+      const meta = getFlacDisplayMeta(f);
+      return (
+        f.title.toLowerCase().includes(qLower) ||
+        f.artist.toLowerCase().includes(qLower) ||
+        (meta.album || '').toLowerCase().includes(qLower) ||
+        f.file_name.toLowerCase().includes(qLower)
+      );
+    });
+  }, [downloadedFlacs, qLower, getFlacDisplayMeta]);
 
   const filteredPlaylists = useMemo(() => {
     if (!playlists) return [];
@@ -106,9 +283,10 @@ export function LibraryPage() {
           <button 
             onClick={() => setIsImportModalOpen(true)}
             className="flex items-center gap-2 px-4 py-2 bg-white/10 text-white font-semibold rounded-full hover:bg-white/20 transition-all text-xs active:scale-95 cursor-pointer shadow-md"
+            title="Import tracks from a public Spotify or YouTube playlist link"
           >
             <LinkIcon className="w-4 h-4" />
-            <span>Import</span>
+            <span>Import from Spotify</span>
           </button>
           <button 
             onClick={() => openPlaylistModal()}
@@ -128,6 +306,7 @@ export function LibraryPage() {
             { key: 'playlists', label: `Playlists (${totalPlaylistsCount})` },
             { key: 'albums', label: `Albums (${savedAlbums.length})` },
             { key: 'artists', label: `Artists (${followedArtists.length})` },
+            { key: 'flac', label: `FLAC Downloads (${downloadedFlacs.length})` },
           ].map((tab) => (
             <button
               key={tab.key}
@@ -171,6 +350,165 @@ export function LibraryPage() {
         </div>
       ) : (
         <div className="space-y-10">
+          {/* ── FLAC Downloads Vault ── */}
+          {activeTab === 'flac' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-white tracking-tight flex items-center gap-2">
+                    <Disc className="w-5 h-5 text-cyan-400" />
+                    <span>FLAC Downloads ({filteredFlacs.length})</span>
+                  </h2>
+                  <p className="text-xs text-zinc-400 mt-0.5 truncate max-w-xl">
+                    {flacDownloadPath || 'Downloads\\MELØ FLAC'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openFlacFolder(flacDownloadPath)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-semibold text-white transition-colors cursor-pointer shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Open Folder</span>
+                </button>
+              </div>
+
+              {filteredFlacs.length === 0 ? (
+                <div className="p-12 text-center rounded-3xl bg-white/[0.02] border border-white/5 space-y-3">
+                  <Disc className="w-12 h-12 text-zinc-600 mx-auto" />
+                  <h3 className="text-base font-bold text-white">No downloaded FLAC files</h3>
+                  <p className="text-xs text-zinc-400 max-w-sm mx-auto">
+                    {qLower
+                      ? 'No downloaded FLAC tracks match your search.'
+                      : 'Use Download FLAC inside Audio Sources to save uncompressed tracks here for instant offline playback.'}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-1.5">
+                  {filteredFlacs.map((entry, idx) => {
+                    const displayMeta = getFlacDisplayMeta(entry);
+                    const trackObj = toLocalFlacTrack(entry);
+                    const sizeMb = (entry.file_size / (1024 * 1024)).toFixed(1);
+                    const menuOpen = openFlacMenuPath === entry.local_path;
+
+                    return (
+                      <div
+                        key={entry.local_path}
+                        onClick={() => {
+                          const allTracks = filteredFlacs.map(toLocalFlacTrack);
+                          setQueue(allTracks as any, idx);
+                          setCurrentTrack(trackObj as any);
+                        }}
+                        className="group relative flex items-center justify-between gap-4 p-3 rounded-2xl bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 hover:border-cyan-400/30 transition-all cursor-pointer"
+                      >
+                        <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                          <div className="relative w-11 h-11 rounded-xl overflow-hidden bg-cyan-500/15 border border-cyan-400/20 flex items-center justify-center shrink-0 text-cyan-300">
+                            {displayMeta.thumbnail ? (
+                              <>
+                                <img
+                                  src={displayMeta.thumbnail}
+                                  alt={entry.title}
+                                  className="w-full h-full object-cover"
+                                />
+                                <div className="absolute inset-0 bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center">
+                                  <Play className="w-4 h-4 fill-current text-white" />
+                                </div>
+                              </>
+                            ) : (
+                              <Play className="w-4 h-4 fill-current opacity-80 group-hover:scale-110 transition-transform" />
+                            )}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <h4 className="text-sm font-semibold text-white truncate group-hover:text-cyan-200 transition-colors">
+                              {entry.title}
+                            </h4>
+                            <p className="text-xs text-zinc-400 truncate mt-0.5">
+                              {entry.artist}
+                              {displayMeta.album ? ` • ${displayMeta.album}` : ''}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-4 shrink-0">
+                          <span className="text-[11px] font-medium px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-400/20">
+                            FLAC · {sizeMb} MB
+                          </span>
+                          <span className="hidden sm:inline text-xs text-zinc-500 tabular-nums">
+                            {new Date(entry.modified_ms).toLocaleDateString()}
+                          </span>
+
+                          <div className="relative">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setOpenFlacMenuPath(menuOpen ? null : entry.local_path);
+                              }}
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                              title="More actions"
+                            >
+                              <MoreVertical className="w-4 h-4" />
+                            </button>
+
+                            {menuOpen && (
+                              <div
+                                onClick={(e) => e.stopPropagation()}
+                                className="absolute right-0 top-9 z-40 w-44 rounded-xl bg-zinc-900 border border-white/15 shadow-2xl py-1 overflow-hidden"
+                              >
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    playNext(trackObj as any);
+                                    toast.success('Playing next');
+                                    setOpenFlacMenuPath(null);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 cursor-pointer text-left"
+                                >
+                                  <CornerDownRight className="w-3.5 h-3.5 text-cyan-300" />
+                                  <span>Play Next</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setOpenFlacMenuPath(null);
+                                    await openFlacFolder(entry.local_path);
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-zinc-200 hover:bg-white/10 cursor-pointer text-left"
+                                >
+                                  <FolderOpen className="w-3.5 h-3.5 text-zinc-400" />
+                                  <span>Show in Explorer</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={async () => {
+                                    setOpenFlacMenuPath(null);
+                                    const ok = await deleteDownloadedFlac(entry.local_path);
+                                    if (ok) {
+                                      setDownloadedFlacs((prev) =>
+                                        prev.filter((f) => f.local_path !== entry.local_path)
+                                      );
+                                      toast.success('Deleted FLAC file');
+                                    } else {
+                                      toast.error('Could not delete file');
+                                    }
+                                  }}
+                                  className="w-full flex items-center gap-2 px-3 py-2 text-xs font-medium text-rose-400 hover:bg-rose-500/10 cursor-pointer text-left"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete File</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ── Playlists & Mixes ── */}
           {(activeTab === 'all' || activeTab === 'playlists') && (
             <div className="space-y-4">

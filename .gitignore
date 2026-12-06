@@ -73,7 +73,12 @@ yarn-error.log*
 # ── Environment Files, Secrets & Cookies ─────────────────────────────────────
 .env
 .env.*
+.env.local
 .env*.local
+.dev.vars
+**/.dev.vars
+.wrangler/
+**/.wrangler/
 *.pem
 *client_secret*.json
 *cookies*.txt

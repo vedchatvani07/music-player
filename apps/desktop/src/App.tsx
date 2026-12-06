@@ -1,5 +1,5 @@
 /* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
-import React, { useEffect } from "react";
+import React, { Component, ReactNode, useEffect } from "react";
 import { MainLayout, Providers, useNavigationStore, useAuthStore, useLocalMusicStore, api, sqliteGetSetting, AuroOverlayApp } from "@melo/ui";
 import { HomePage } from "./pages/HomePage";
 import { SearchPage } from "./pages/SearchPage";
@@ -15,10 +15,52 @@ import { PlaylistDetailPage } from "./pages/PlaylistDetailPage";
 import { NowPlayingPage } from "./pages/NowPlayingPage";
 import { LyricsPage } from "./pages/LyricsPage";
 import { LoginPage } from "./pages/LoginPage";
-import { RadioPage } from "./pages/RadioPage";
 import { AnimatePresence, motion } from "framer-motion";
 import { Toaster } from "sonner";
 import "./App.css";
+
+class AppErrorBoundary extends Component<
+  { children: ReactNode; resetKey?: string },
+  { hasError: boolean }
+> {
+  constructor(props: { children: ReactNode; resetKey?: string }) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidUpdate(prevProps: { resetKey?: string }) {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="h-screen w-full bg-[#09090D] text-white flex flex-col items-center justify-center p-6 text-center select-none">
+          <div className="max-w-sm space-y-4">
+            <h2 className="text-lg font-bold tracking-tight">Something didn’t load right</h2>
+            <p className="text-xs text-zinc-400">
+              Click below to restore the player without losing your queue.
+            </p>
+            <button
+              type="button"
+              onClick={() => this.setState({ hasError: false })}
+              className="px-5 py-2 rounded-full bg-white text-zinc-950 font-semibold text-xs hover:bg-zinc-200 transition-colors cursor-pointer"
+            >
+              Restore View
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function AppRouter() {
   const currentPath = useNavigationStore((s) => s.currentPath);
@@ -33,9 +75,6 @@ function AppRouter() {
     }
     if (cleanPath.startsWith("/search")) {
       return <SearchPage />;
-    }
-    if (cleanPath.startsWith("/radio")) {
-      return <RadioPage />;
     }
     if (cleanPath.startsWith("/library/downloaded")) {
       return <DownloadedPage />;
@@ -160,11 +199,15 @@ function App() {
     return () => window.removeEventListener('melo_username_changed', handleUsernameChanged);
   }, [user, updateUser]);
 
+  const currentPath = useNavigationStore((s) => s.currentPath);
+
   return (
     <Providers>
-      <MainLayout>
-        <AppRouter />
-      </MainLayout>
+      <AppErrorBoundary resetKey={currentPath}>
+        <MainLayout>
+          <AppRouter />
+        </MainLayout>
+      </AppErrorBoundary>
       <Toaster 
         theme="dark" 
         position="top-center"

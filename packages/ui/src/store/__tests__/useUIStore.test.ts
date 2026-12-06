@@ -52,18 +52,6 @@ describe('UI Store & Theme State Management', () => {
     expect(useUIStore.getState().isSettingsModalOpen).toBe(false);
   });
 
-  it('should toggle spotlight modal open and closed', () => {
-    expect(useUIStore.getState().isSpotlightOpen).toBe(false);
-    useUIStore.getState().openSpotlight();
-    expect(useUIStore.getState().isSpotlightOpen).toBe(true);
-    useUIStore.getState().toggleSpotlight();
-    expect(useUIStore.getState().isSpotlightOpen).toBe(false);
-    useUIStore.getState().toggleSpotlight();
-    expect(useUIStore.getState().isSpotlightOpen).toBe(true);
-    useUIStore.getState().closeSpotlight();
-    expect(useUIStore.getState().isSpotlightOpen).toBe(false);
-  });
-
   it('should manage areAnimationsEnabled state and toggle cleanly', () => {
     useUIStore.getState().setAreAnimationsEnabled(true);
     expect(useUIStore.getState().areAnimationsEnabled).toBe(true);

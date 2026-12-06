@@ -3,15 +3,21 @@ import type { SpiderManEra } from './styles/spiderManEasterEgg';
 
 export type LyricStyleId =
   | 'ship'
-  | 'fisheye'
   | 'visual'
-  | 'fisheye_visual'
   | 'codestyle'
   | 'codestyle_visual'
   | 'branches'
   | 'web'
   | 'constellation'
-  | 'native';
+  | 'native'
+  | 'split_flap'
+  | 'redacted'
+  | 'liquid_morph'
+  | 'glass_lens'
+  | 'gravity_drop'
+  | 'starlight'
+  | 'ink_water'
+  | 'hyperspace';
 
 export interface WordIconMatch {
   id: string;

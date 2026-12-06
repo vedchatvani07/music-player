@@ -2,8 +2,17 @@
 
 import { useEffect, useRef } from 'react';
 import { usePlayerStore, getTrackId, Track } from '../store/usePlayerStore';
-import { isTauriEnvironment, sqliteGetHistory, sqliteGetFavorites } from '../lib/sqliteBridge';
+import { useUIStore } from '../store/useUIStore';
+import {
+  isTauriEnvironment,
+  sqliteGetHistory,
+  sqliteGetFavorites,
+  sqliteFetchCleanRecCandidates,
+  sqliteFetchSimilarTracks,
+} from '../lib/sqliteBridge';
 import { deduplicateTracks, normalizeTrackTitle, isPreviewAudioUrl } from '../lib/trackDeduplication';
+import { isRecommendedTrackEligible } from '../lib/recommendationFilter';
+import { loadTasteProfile, rankRecommendations } from '../lib/recEngine';
 import api from '../lib/api';
 
 /**
@@ -82,6 +91,26 @@ export function useAutoplayObserver() {
           }
         } catch (ytErr) {
           console.debug('[Autoplay] YtMusicProvider getUpNext failed:', ytErr);
+        }
+
+        // 1.5 CLEAN TRACK-LEVEL & ARTIST DISCOVERY: Official Deezer Similar Tracks + Artist Candidates
+        if (isTauriEnvironment()) {
+          try {
+            const artistSeed = anchorTrack?.artist?.split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]?.trim() || '';
+            const titleSeed = anchorTrack?.title?.trim() || '';
+            const [similarClean, deezerClean] = await Promise.all([
+              sqliteFetchSimilarTracks(titleSeed, artistSeed, 15).catch(() => [] as Track[]),
+              artistSeed
+                ? sqliteFetchCleanRecCandidates([artistSeed], 24).catch(() => [] as Track[])
+                : Promise.resolve([] as Track[]),
+            ]);
+            if (similarClean.length > 0) {
+              candidatePool.push(...similarClean);
+            }
+            if (deezerClean.length > 0) {
+              candidatePool.push(...deezerClean);
+            }
+          } catch {}
         }
 
         // 2. DISCOVERY SOURCE: Direct Music Catalog (artist & genre exploration for fresh options)
@@ -165,8 +194,9 @@ export function useAutoplayObserver() {
           const norm = normalizeTrackTitle(t.title);
           if (currentTitleNorm && norm === currentTitleNorm) return false;
 
-          // NEVER allow 30-second preview audio
+          // NEVER allow 30-second preview audio or non-music/podcast/short noise
           if (isPreviewAudioUrl(t.audioUrl)) return false;
+          if (!isRecommendedTrackEligible(t)) return false;
 
           // Exclude tracks listened to 3+ times to ensure fresh discovery
           if (overplayedKeys.has(id) || (norm && overplayedKeys.has(norm))) {
@@ -176,7 +206,7 @@ export function useAutoplayObserver() {
           return true;
         });
 
-        // Safety fallback: if strict overplayed filter leaves fewer than 6 songs, allow non-duplicate candidates
+        // Safety fallback: if strict overplayed filter leaves fewer than 6 songs, allow non-duplicate eligible candidates
         if (filteredCandidates.length < 6) {
           filteredCandidates = dedupedPool.filter((t: Track) => {
             const id = getTrackId(t);
@@ -184,16 +214,30 @@ export function useAutoplayObserver() {
             const norm = normalizeTrackTitle(t.title);
             if (currentTitleNorm && norm === currentTitleNorm) return false;
             if (isPreviewAudioUrl(t.audioUrl)) return false;
+            if (!isRecommendedTrackEligible(t)) return false;
             return true;
           });
         }
 
         if (filteredCandidates.length > 0) {
-          // 7. Fisher-Yates Random Shuffle: ensures every toggle produces a fresh, randomized sequence
+          // 7. Pre-shuffle for equal-tier variety, then apply 5-stage Hybrid Recommendation Ranker
           const shuffled = fisherYatesShuffle(filteredCandidates);
+          const tasteProfile = loadTasteProfile();
+          const currentMood = useUIStore.getState().moodDial;
+          const rankedTracks = rankRecommendations(shuffled, {
+            profile: tasteProfile,
+            anchorTrack,
+            sessionHistory: tasteProfile.sessionHistory,
+            mood: currentMood,
+            limit: 30,
+            exploreRatio: 0.2,
+            excludeIds: existingQueueIds,
+          });
 
-          // Take 30 songs and ensure full stream validity
-          const finalTracks = shuffled.slice(0, 30).map((t) => ({
+          const finalSource = rankedTracks.length > 0 ? rankedTracks : shuffled.slice(0, 30);
+
+          // Take up to 30 songs and ensure full stream validity
+          const finalTracks = finalSource.slice(0, 30).map((t) => ({
             ...t,
             isAutoplay: true,
             // Sanitize audioUrl so player resolves authentic 320kbps stream, never 30s preview

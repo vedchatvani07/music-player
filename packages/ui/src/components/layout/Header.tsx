@@ -5,12 +5,16 @@ import { useRouter } from '../../shims/navigation';
 import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings, Radio } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useUIStore } from '../../store/useUIStore';
+import { usePlayerStore } from '../../store/usePlayerStore';
+import { useLyricsStyleStore } from '../../lyrics/useLyricsStyleStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { AuroControlPopover } from '../auro/AuroControlPopover';
 
 export function Header() {
   const { user, logout } = useAuthStore();
-  const { openSettingsModal, openSpotlight } = useUIStore();
+  const { openSettingsModal } = useUIStore();
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const { cinemaFullscreen, setCinemaFullscreen } = useLyricsStyleStore();
   const { openModal: openListenTogetherModal, isInRoom, roomCode, members } = useListenTogetherStore();
 
   const router = useRouter();
@@ -64,17 +68,6 @@ export function Header() {
         >
           <ChevronRight className="w-4 h-4" />
         </button>
-
-        <button
-          onClick={openSpotlight}
-          className="ml-2 flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-zinc-400 hover:text-white transition-all active:scale-95 cursor-pointer"
-          title="Open Spotlight Search & Commands (Ctrl + K)"
-        >
-          <span>Quick Search...</span>
-          <kbd className="px-1.5 py-0.5 text-[10px] font-mono bg-white/5 border border-white/10 rounded text-zinc-400">
-            Ctrl K
-          </kbd>
-        </button>
       </div>
 
       <div className="flex items-center gap-2.5 ml-4">
@@ -100,6 +93,40 @@ export function Header() {
 
         {/* AURØ Ambient Lighting Popover */}
         <AuroControlPopover />
+
+        {/* Hardware-Grade AURØ Cinema Button */}
+        <button
+          type="button"
+          disabled={!currentTrack}
+          onClick={() => {
+            if (currentTrack) setCinemaFullscreen(!cinemaFullscreen);
+          }}
+          title={currentTrack ? 'Open AURØ Cinema Mode' : 'Play a track to enter Cinema Mode'}
+          className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium tracking-wide border transition-all active:scale-95 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] ${
+            !currentTrack
+              ? 'bg-white/[0.04] border-white/[0.10] text-zinc-200 opacity-45 cursor-not-allowed'
+              : cinemaFullscreen
+                ? 'bg-white text-black border-white cursor-pointer'
+                : 'bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.10] hover:border-white/[0.22] text-zinc-200 hover:text-white cursor-pointer'
+          }`}
+        >
+          <svg
+            width={14}
+            height={14}
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth={1.75}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            aria-hidden="true"
+            className="shrink-0"
+          >
+            <rect x="2" y="5" width="20" height="14" rx="2.5" />
+            <path d="M8 21h8" />
+          </svg>
+          <span>Cinema</span>
+        </button>
 
         {/* Quick Settings Icon Button */}
         <button

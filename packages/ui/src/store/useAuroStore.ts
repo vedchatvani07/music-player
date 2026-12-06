@@ -1,7 +1,25 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 
-export type AuroStyle = 'music_sync' | 'smooth_flow' | 'calm';
+export type AuroStyle =
+  | 'cadence'
+  | 'liquid-edge'
+  | 'smooth_flow'
+  | 'calm'
+  | 'music_sync'
+  | 'music-sync'
+  | 'sync'
+  | 'liquid_edge';
+
+export type CanonicalAuroStyle = 'cadence' | 'liquid-edge' | 'smooth_flow' | 'calm';
+
+export function normalizeAuroStyle(style?: string | null): CanonicalAuroStyle {
+  if (style === 'liquid-edge' || style === 'liquid_edge') return 'liquid-edge';
+  if (style === 'smooth_flow') return 'smooth_flow';
+  if (style === 'calm') return 'calm';
+  return 'cadence';
+}
+
 export type AuroScope = 'screen' | 'window';
 export type AuroColorMode = 'album' | 'custom';
 
@@ -90,7 +108,7 @@ export const useAuroStore = create<AuroState>()(
     (set, get) => ({
       enabled: false,
       scope: 'screen',
-      style: 'music_sync',
+      style: 'cadence',
       colorMode: 'album',
       customColor1: '#ff4d94',
       customColor2: '#4d88ff',
@@ -117,7 +135,7 @@ export const useAuroStore = create<AuroState>()(
       },
 
       setStyle: (style: AuroStyle) => {
-        set({ style });
+        set({ style: normalizeAuroStyle(style) });
         scheduleAuroFramePush();
       },
 
@@ -169,8 +187,11 @@ export const useAuroStore = create<AuroState>()(
     {
       name: 'melo-auro-settings',
       onRehydrateStorage: () => (state) => {
-        if (state && state.enabled) {
-          syncTauriOverlay(state.enabled, state.scope);
+        if (state) {
+          state.style = normalizeAuroStyle(state.style);
+          if (state.enabled) {
+            syncTauriOverlay(state.enabled, state.scope);
+          }
         }
       },
     }

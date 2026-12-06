@@ -5,13 +5,22 @@ import {
   useCategorizedSearch,
   type MusicSuggestion,
   TrackCard,
+  TrackMenu,
   ArtistCard,
   AlbumCard,
   usePlayerStore,
   Track,
   useNavigationStore,
   warmupStandbyTrack,
-  rememberAlbumMetadata
+  rememberAlbumMetadata,
+  useFavorites,
+  usePlaylists,
+  buildLibraryFirstSeeds,
+  sqliteGetHistory,
+  isTauriEnvironment,
+  selectTopResult,
+  resolveSpellingSuggestion,
+  matchLocalLibrarySuggestions,
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
 import { useRouter, useSearchParams } from '../../../../packages/ui/src/shims/navigation';
@@ -27,6 +36,7 @@ import {
   Play,
   Sparkles,
   TrendingUp,
+  History,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -56,6 +66,7 @@ export function SearchPage() {
 
   const [query, setQuery] = useState(initialQuery);
   const [searchTrigger, setSearchTrigger] = useState(initialQuery);
+  const [suppressedSpellingQueries, setSuppressedSpellingQueries] = useState<Record<string, boolean>>({});
   const [category, setCategory] = useState<SearchCategory>('all');
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [selectedIndex, setSelectedIndex] = useState<number>(-1);
@@ -63,21 +74,111 @@ export function SearchPage() {
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
   const { setQueue } = usePlayerStore();
+  const { data: favoritesList } = useFavorites();
+  const { data: playlistsList } = usePlaylists();
+  const [recentHistory, setRecentHistory] = useState<Track[]>([]);
 
-  const debouncedQuery = useDebounce(query, 250);
+  useEffect(() => {
+    if (!isTauriEnvironment()) return;
+    sqliteGetHistory(60)
+      .then((hist) => {
+        if (Array.isArray(hist)) setRecentHistory(hist);
+      })
+      .catch(() => {});
+  }, []);
+
+  const discoverySeeds = React.useMemo(
+    () =>
+      buildLibraryFirstSeeds({
+        history: recentHistory,
+        favorites: favoritesList || [],
+        playlists: playlistsList || [],
+        fallbackArtists: ['Arijit Singh', 'Punjabi Hits', 'Lo-Fi Chill', 'Global Top 50', 'Hip Hop'],
+        maxArtists: 5,
+      }),
+    [recentHistory, favoritesList, playlistsList]
+  );
+
+  const debouncedQuery = useDebounce(query, 150);
   const { data: suggestions, isLoading: isSuggestionsLoading } = useSuggestMusic(debouncedQuery);
+  const { data: submittedSuggest } = useSuggestMusic(searchTrigger);
   const { data: results, isLoading: isResultsLoading } = useCategorizedSearch(searchTrigger, category);
+
+  const localDropdownMatches = React.useMemo(
+    () => matchLocalLibrarySuggestions(query, favoritesList || [], recentHistory, 2),
+    [query, favoritesList, recentHistory]
+  );
+
+  type DropdownSuggestionItem =
+    | { kind: 'local'; track: Track }
+    | { kind: 'remote'; suggestion: MusicSuggestion };
+
+  const combinedSuggestions = React.useMemo<DropdownSuggestionItem[]>(() => {
+    const items: DropdownSuggestionItem[] = [];
+    const seenTexts = new Set<string>();
+
+    for (const track of localDropdownMatches.slice(0, 2)) {
+      items.push({ kind: 'local', track });
+      if (track.title) seenTexts.add(track.title.toLowerCase().trim());
+    }
+
+    const remoteList = (suggestions || []).slice(0, 6);
+    for (const suggestion of remoteList) {
+      const label = (suggestion.type === 'query' ? suggestion.text : suggestion.title || '').toLowerCase().trim();
+      if (label && seenTexts.has(label)) continue;
+      if (label) seenTexts.add(label);
+      items.push({ kind: 'remote', suggestion });
+    }
+
+    return items;
+  }, [localDropdownMatches, suggestions]);
+
+  const topSubmittedAutoTerm = React.useMemo(() => {
+    if (!submittedSuggest || submittedSuggest.length === 0) return null;
+    const first = submittedSuggest[0];
+    return first.type === 'query' ? first.text : first.title;
+  }, [submittedSuggest]);
+
+  const rawSpellingFix = React.useMemo(() => {
+    if (!searchTrigger || isResultsLoading || !results) return null;
+    return resolveSpellingSuggestion(searchTrigger, topSubmittedAutoTerm, results.artists || []);
+  }, [searchTrigger, isResultsLoading, results, topSubmittedAutoTerm]);
+
+  const isSpellingSuppressed = Boolean(
+    searchTrigger && suppressedSpellingQueries[searchTrigger.toLowerCase().trim()]
+  );
+
+  const correctedQueryToFetch =
+    rawSpellingFix && !isSpellingSuppressed && rawSpellingFix.suggestedQuery.toLowerCase() !== searchTrigger.toLowerCase()
+      ? rawSpellingFix.suggestedQuery
+      : '';
+
+  const { data: correctedResults, isLoading: isCorrectedLoading } = useCategorizedSearch(
+    correctedQueryToFetch,
+    category
+  );
+
+  const usingCorrectedResults = Boolean(
+    correctedQueryToFetch &&
+      correctedResults &&
+      ((correctedResults.artists?.length || 0) > 0 || (correctedResults.songs?.length || 0) > 0)
+  );
+
+  const activeResults = usingCorrectedResults ? correctedResults : results;
+  const activeSearchQuery = usingCorrectedResults ? correctedQueryToFetch : searchTrigger;
 
   // Speculative prefetching: immediate top result stream preheating (<15ms instant play)
   useEffect(() => {
-    if (!results) return;
+    if (!activeResults) return;
 
     // 1. Identify primary top target track (song topResult or songs[0])
     const isTopResultSong =
-      results.topResult &&
-      (results.topResult.type === 'song' || (results.topResult as any).providerTrackId);
+      activeResults.topResult &&
+      (activeResults.topResult.type === 'song' || activeResults.topResult.providerTrackId);
 
-    const primaryTarget: any = isTopResultSong ? results.topResult : results.songs?.[0];
+    const primaryTarget: any = isTopResultSong
+      ? activeResults.topResult
+      : activeResults.songs?.[0];
 
     if (primaryTarget) {
       // Exclusively preheat standby audio element for the #1 top match!
@@ -85,12 +186,12 @@ export function SearchPage() {
     }
 
     // 2. Silently preheat backend RAM buffer for secondary songs without touching standby element
-    if (results.songs && results.songs.length > 1) {
-      results.songs.slice(1, 4).forEach((track) => {
+    if (activeResults.songs && activeResults.songs.length > 1) {
+      activeResults.songs.slice(1, 4).forEach((track) => {
         warmupStandbyTrack(track, { isSoleStandby: false });
       });
     }
-  }, [results]);
+  }, [activeResults]);
 
   useEffect(() => {
     if (initialQuery && initialQuery !== searchTrigger) {
@@ -115,15 +216,29 @@ export function SearchPage() {
   }, []);
 
   const handleSearchSubmit = (searchTerm: string) => {
-    if (!searchTerm.trim()) return;
-    setSearchTrigger(searchTerm.trim());
+    const trimmed = searchTerm.trim();
+    if (!trimmed) return;
+    setSearchTrigger(trimmed);
     setShowSuggestions(false);
     setSelectedIndex(-1);
-    router.push(`/search?q=${encodeURIComponent(searchTerm.trim())}`);
+    router.push(`/search?q=${encodeURIComponent(trimmed)}`);
+  };
+
+  const handleSelectDropdownItem = (entry: DropdownSuggestionItem) => {
+    if (entry.kind === 'local') {
+      const title = entry.track.title;
+      setQuery(title);
+      handleSearchSubmit(title);
+      return;
+    }
+    const item = entry.suggestion;
+    const val = item.type === 'query' ? item.text : item.title;
+    setQuery(val);
+    handleSearchSubmit(val);
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    const list = suggestions || [];
+    const list = combinedSuggestions;
     if (!showSuggestions || list.length === 0) {
       if (e.key === 'Enter') {
         e.preventDefault();
@@ -139,56 +254,60 @@ export function SearchPage() {
         : (selectedIndex > 0 ? selectedIndex - 1 : list.length - 1);
       setSelectedIndex(nextIdx);
 
-      const item = list[nextIdx];
-      if (item && item.type !== 'query' && ((item as any).providerTrackId || (item as any).id)) {
+      const entry = list[nextIdx];
+      if (entry?.kind === 'local') {
+        warmupStandbyTrack(entry.track, { isSoleStandby: true });
+      } else if (
+        entry?.kind === 'remote' &&
+        entry.suggestion.type !== 'query' &&
+        ((entry.suggestion as any).providerTrackId || (entry.suggestion as any).id)
+      ) {
         warmupStandbyTrack({
-          ...item,
-          providerTrackId: (item as any).providerTrackId || (item as any).id,
+          ...entry.suggestion,
+          providerTrackId: (entry.suggestion as any).providerTrackId || (entry.suggestion as any).id,
         } as any, { isSoleStandby: true });
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (selectedIndex >= 0 && selectedIndex < list.length) {
-        const item = list[selectedIndex];
-        const val = item.type === 'query' ? item.text : item.title;
-        setQuery(val);
-        handleSearchSubmit(val);
+        handleSelectDropdownItem(list[selectedIndex]);
       } else {
         handleSearchSubmit(query);
       }
     } else if (e.key === 'Escape') {
       setShowSuggestions(false);
+      setSelectedIndex(-1);
     }
   };
 
-  const songs = results?.songs || [];
-  const albums = results?.albums || [];
-  const artists = results?.artists || [];
-  const playlists = results?.playlists || [];
+  const songs = activeResults?.songs || [];
+  const albums = activeResults?.albums || [];
+  const artists = activeResults?.artists || [];
+  const playlists = activeResults?.playlists || [];
 
-  const cleanQueryCore = (searchTrigger || debouncedQuery).trim().toLowerCase().replace(/^the\s+/i, '').trim();
-  const topArtistMatch =
-    artists.find(
-      (a) =>
-        a.name.toLowerCase().trim() === (searchTrigger || debouncedQuery).trim().toLowerCase() ||
-        a.name.toLowerCase().replace(/^the\s+/i, '').trim() === cleanQueryCore
-    ) ||
-    (artists.length > 0 &&
-    cleanQueryCore.length >= 3 &&
-    artists[0].name.toLowerCase().replace(/^the\s+/i, '').trim().startsWith(cleanQueryCore)
-      ? artists[0]
-      : null);
+  const rankedTop = React.useMemo(() => {
+    if (category !== 'all') return null;
+    const selected = selectTopResult({
+      query: activeSearchQuery,
+      songs,
+      artists,
+      albums,
+      playlists,
+      fallbackTopResult: activeResults?.topResult
+        ? {
+            type: (activeResults.topResult.type as 'song' | 'artist' | 'album' | 'playlist') || 'song',
+            data: activeResults.topResult,
+          }
+        : null,
+    });
+    if (!selected) return null;
+    return {
+      ...selected.data,
+      type: selected.type,
+    };
+  }, [category, activeSearchQuery, songs, artists, albums, playlists, activeResults]);
 
-  const topResult =
-    category === 'all' && topArtistMatch
-      ? {
-          type: 'artist' as const,
-          id: topArtistMatch.name,
-          name: topArtistMatch.name,
-          subscribers: topArtistMatch.subscribers,
-          thumbnail: topArtistMatch.thumbnail,
-        }
-      : results?.topResult;
+  const topResult = rankedTop;
 
   const handleTopResultClick = () => {
     if (!topResult) return;
@@ -268,9 +387,9 @@ export function SearchPage() {
           )}
         </div>
 
-        {/* Live Suggestions Dropdown */}
+        {/* Live Suggestions Dropdown (Up to 6 Autocomplete + 2 Local Library Matches) */}
         <AnimatePresence>
-          {showSuggestions && suggestions && suggestions.length > 0 && (
+          {showSuggestions && combinedSuggestions.length > 0 && (
             <motion.div
               ref={suggestionsRef}
               initial={{ opacity: 0, y: -5 }}
@@ -278,13 +397,43 @@ export function SearchPage() {
               exit={{ opacity: 0, y: -5 }}
               className="absolute left-0 right-0 top-full mt-2 bg-zinc-950/95 border border-white/15 rounded-2xl shadow-2xl backdrop-blur-2xl overflow-hidden z-50 p-2 space-y-1"
             >
-              {suggestions.map((item, idx) => {
+              {combinedSuggestions.map((entry, idx) => {
                 const isSelected = selectedIndex === idx;
+
+                if (entry.kind === 'local') {
+                  const track = entry.track;
+                  return (
+                    <div
+                      key={`local-${track.id}-${idx}`}
+                      onMouseEnter={() => {
+                        setSelectedIndex(idx);
+                        warmupStandbyTrack(track, { isSoleStandby: true });
+                      }}
+                      onClick={() => handleSelectDropdownItem(entry)}
+                      className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer text-sm transition-all ${
+                        isSelected ? 'bg-primary/20 text-white' : 'text-zinc-200 hover:bg-white/10 hover:text-white'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <History className="w-4 h-4 text-primary shrink-0" />
+                        <span className="truncate font-medium">
+                          {track.title} {track.artist ? `• ${track.artist}` : ''}
+                        </span>
+                      </div>
+                      <span className="text-[10px] uppercase tracking-wider font-semibold text-primary/90 bg-primary/10 px-2 py-0.5 rounded-full shrink-0 ml-2">
+                        In Library
+                      </span>
+                    </div>
+                  );
+                }
+
+                const item = entry.suggestion;
                 const displayText = item.type === 'query' ? item.text : `${item.title} • ${item.artist}`;
                 return (
                   <div
-                    key={idx}
+                    key={`remote-${idx}`}
                     onMouseEnter={() => {
+                      setSelectedIndex(idx);
                       if (item.type !== 'query' && ((item as any).providerTrackId || (item as any).id)) {
                         warmupStandbyTrack({
                           ...item,
@@ -292,11 +441,7 @@ export function SearchPage() {
                         } as any, { isSoleStandby: true });
                       }
                     }}
-                    onClick={() => {
-                      const val = item.type === 'query' ? item.text : item.title;
-                      setQuery(val);
-                      handleSearchSubmit(val);
-                    }}
+                    onClick={() => handleSelectDropdownItem(entry)}
                     className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer text-sm transition-all ${
                       isSelected ? 'bg-primary/20 text-white' : 'text-zinc-300 hover:bg-white/10 hover:text-white'
                     }`}
@@ -339,12 +484,55 @@ export function SearchPage() {
       </div>
 
       {/* ── Results Container ─────────────────────────────────────────── */}
-      {isResultsLoading ? (
+      {isResultsLoading || (correctedQueryToFetch && isCorrectedLoading && !correctedResults) ? (
         <div className="flex items-center justify-center py-20">
           <Loader2 className="w-8 h-8 animate-spin text-primary" />
         </div>
       ) : searchTrigger && (
         <div className="space-y-10">
+          {/* Spelling Correction Banner (auto-surfaced or one-click) */}
+          {rawSpellingFix && (
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 rounded-2xl bg-white/[0.04] border border-white/10 text-sm">
+              {usingCorrectedResults ? (
+                <>
+                  <span className="text-zinc-300">
+                    Showing results for{' '}
+                    <span className="font-bold text-white">{rawSpellingFix.suggestedQuery}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSuppressedSpellingQueries((prev) => ({
+                        ...prev,
+                        [searchTrigger.toLowerCase().trim()]: true,
+                      }))
+                    }
+                    className="text-xs text-primary hover:underline cursor-pointer"
+                  >
+                    Search instead for &ldquo;{searchTrigger}&rdquo;
+                  </button>
+                </>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <span className="text-zinc-400">Did you mean:</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSuppressedSpellingQueries((prev) => ({
+                        ...prev,
+                        [searchTrigger.toLowerCase().trim()]: false,
+                      }));
+                      setQuery(rawSpellingFix.suggestedQuery);
+                      handleSearchSubmit(rawSpellingFix.suggestedQuery);
+                    }}
+                    className="font-bold text-primary hover:underline cursor-pointer"
+                  >
+                    {rawSpellingFix.suggestedQuery}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
           {/* 1. Top Result + Quick Songs Grid (ONLY on 'all' or 'songs' tab) */}
           {(category === 'all' || category === 'songs' || category === 'song') && (songs.length > 0 || topResult) && (
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -387,7 +575,7 @@ export function SearchPage() {
                     </div>
                   </div>
 
-                  <div className="pt-6">
+                  <div className="pt-6 flex items-center justify-between gap-3">
                     {topResult.type === 'artist' || (!topResult.providerTrackId && !topResult.albumArt) ? (
                       <button
                         onClick={(e) => {
@@ -411,16 +599,24 @@ export function SearchPage() {
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     ) : (
-                      <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleTopResultClick();
-                        }}
-                        className="w-fit px-5 py-2.5 rounded-full bg-primary hover:bg-accent text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-primary/30 transition-all active:scale-95 cursor-pointer"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>Play Now</span>
-                      </button>
+                      <>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleTopResultClick();
+                          }}
+                          className="w-fit px-5 py-2.5 rounded-full bg-primary hover:bg-accent text-white font-bold text-xs flex items-center gap-2 shadow-lg shadow-primary/30 transition-all active:scale-95 cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Play Now</span>
+                        </button>
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className="shrink-0 opacity-85 group-hover:opacity-100 transition-opacity"
+                        >
+                          <TrackMenu track={topResult as Track} />
+                        </div>
+                      </>
                     )}
                   </div>
                 </div>
@@ -432,8 +628,8 @@ export function SearchPage() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {songs.slice(0, 6).map((track, idx) => (
                       <div
-                        key={idx}
-                        onClick={() => setQueue(songs, idx, { type: 'custom', name: `Search: ${searchTrigger}` })}
+                        key={track.id || idx}
+                        onClick={() => setQueue(songs, idx, { type: 'custom', name: `Search: ${activeSearchQuery}` })}
                         className="flex items-center gap-3 p-2.5 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 transition-all cursor-pointer group"
                       >
                         <img
@@ -445,7 +641,15 @@ export function SearchPage() {
                           <p className="text-sm font-semibold text-white truncate group-hover:text-primary transition-colors">{track.title}</p>
                           <p className="text-xs text-zinc-400 truncate">{track.artist}</p>
                         </div>
-                        <Play className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mr-2" />
+                        <div className="flex items-center gap-1 shrink-0">
+                          <Play className="w-4 h-4 text-white opacity-0 group-hover:opacity-100 transition-opacity shrink-0" />
+                          <div
+                            onClick={(e) => e.stopPropagation()}
+                            className="shrink-0 opacity-75 group-hover:opacity-100 transition-opacity"
+                          >
+                            <TrackMenu track={track} />
+                          </div>
+                        </div>
                       </div>
                     ))}
                   </div>
@@ -549,20 +753,20 @@ export function SearchPage() {
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-            {/* Left Large Spotlight Card (Asymmetrical Anchor) */}
+            {/* Left Large Spotlight Card (Library-First Anchor) */}
             <div 
-              onClick={() => handleSearchSubmit('Arijit Singh')}
+              onClick={() => handleSearchSubmit(discoverySeeds.primaryArtist)}
               className="md:col-span-1 p-6 rounded-3xl bg-zinc-900/80 hover:bg-zinc-800/90 border border-white/10 border-t-white/20 flex flex-col justify-between group transition-all duration-300 shadow-2xl cursor-pointer hover:-translate-y-0.5"
             >
               <div>
                 <span className="px-3 py-1 rounded-full bg-primary/15 text-primary text-[10px] font-bold uppercase tracking-wider border border-primary/25">
-                  Featured Radar
+                  Library Pick
                 </span>
                 <h3 className="font-heading text-xl font-bold text-white mt-4 group-hover:text-primary transition-colors">
-                  Bollywood & Desi Soul
+                  {discoverySeeds.primaryArtist}
                 </h3>
                 <p className="font-data text-xs text-zinc-400 mt-1.5 leading-relaxed">
-                  Chart-topping acoustic melodies, timeless playback classics, and regional indie hits.
+                  Seeded from your recently played tracks, favorites, and personal playlists.
                 </p>
               </div>
 
@@ -575,10 +779,14 @@ export function SearchPage() {
             {/* Right 2x2 Dense Discovery Tiles */}
             <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-4">
               {[
+                {
+                  tag: discoverySeeds.secondaryArtist,
+                  desc: 'Recommended from your favorites & listening history',
+                  query: discoverySeeds.secondaryArtist,
+                },
                 { tag: 'Punjabi Hits', desc: 'High-energy beats & drill rhythm', query: 'Punjabi Hits' },
                 { tag: 'Lo-Fi Chill Beats', desc: 'Focus, late night work, & study sessions', query: 'Lo-Fi Chill' },
                 { tag: 'Global Top 50', desc: 'The most streamed tracks worldwide', query: 'Global Top 50' },
-                { tag: 'Hip-Hop / Rap', desc: 'Heavy basslines, lyricism, & trap', query: 'Hip Hop' },
               ].map((item, i) => (
                 <div
                   key={i}

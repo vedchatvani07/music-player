@@ -6,17 +6,30 @@ import {
 import { 
   useAuthStore, 
   usePlayerStore, 
+  useUIStore,
   Track, 
   TrackCard, 
   CarouselShelf, 
   useCategorizedSearch,
   useHomeShelves,
+  useFavorites,
+  usePlaylists,
   warmupStandbyTrack,
   sqliteGetHistory,
   sqliteGetSetting,
+  sqliteFetchCleanRecCandidates,
   normalizeTrackTitle,
+  buildLibraryFirstSeeds,
+  filterRecommendedTracks,
+  deduplicateTracks,
+  loadTasteProfile,
+  seedTasteFromOnboarding,
+  getSeedArtistsForColdStart,
+  rankRecommendations,
+  type MoodDial,
 } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { motion, AnimatePresence } from 'framer-motion';
 import { OnboardingModal, UserPreferences } from '../components/OnboardingModal';
 
@@ -182,12 +195,19 @@ export function HomePage() {
     ],
   });
 
-  // Local SQLite History state
+  // Local History + Library Data for Library-First Seeding
   const [localHistory, setLocalHistory] = useState<Track[]>([]);
+  const [cleanDeezerTracks, setCleanDeezerTracks] = useState<Track[]>([]);
+  const moodDial = useUIStore((s) => s.moodDial);
+  const setMoodDial = useUIStore((s) => s.setMoodDial);
+  const queryClient = useQueryClient();
+  const { data: favoritesList } = useFavorites();
+  const { data: userPlaylists } = usePlaylists();
 
   // Load preferences from SQLite / localStorage
   const refreshPreferences = async () => {
     let isCompleted = false;
+    let resolvedPrefs: UserPreferences | null = null;
     try {
       const completedFlag = await sqliteGetSetting('melo_has_completed_onboarding');
       if (completedFlag === 'true') {
@@ -197,6 +217,7 @@ export function HomePage() {
       if (raw) {
         const parsed = JSON.parse(raw);
         setUserPreferences(parsed);
+        resolvedPrefs = parsed;
         isCompleted = true;
       }
     } catch {}
@@ -210,6 +231,7 @@ export function HomePage() {
         try {
           const parsed = JSON.parse(ls);
           setUserPreferences(parsed);
+          if (!resolvedPrefs) resolvedPrefs = parsed;
           isCompleted = true;
         } catch {}
       }
@@ -217,7 +239,25 @@ export function HomePage() {
 
     if (user?.preferences?.languages?.length) {
       setUserPreferences(user.preferences as any);
+      if (!resolvedPrefs) resolvedPrefs = user.preferences as any;
       isCompleted = true;
+    }
+
+    // Migrate pre-existing onboarding preferences into TasteProfile once at boot if missing
+    if (isCompleted && resolvedPrefs) {
+      const profile = loadTasteProfile();
+      if (!profile.onboardingCompletedAt) {
+        seedTasteFromOnboarding({
+          artists: resolvedPrefs.favoriteArtists?.map((a) => a.name) || [],
+          genres: resolvedPrefs.genres || [],
+          languages: resolvedPrefs.languages || [],
+          mood: resolvedPrefs.mood,
+        });
+        if (resolvedPrefs.mood) {
+          setMoodDial(resolvedPrefs.mood);
+        }
+        queryClient.invalidateQueries({ queryKey: ['homeShelves'] }).catch(() => {});
+      }
     }
 
     setHasCompletedOnboarding(isCompleted);
@@ -260,31 +300,46 @@ export function HomePage() {
     }
   }, [currentTrack]);
 
-  // Primary and secondary favorite artists for Daily Mixes
-  const primaryArtist = userPreferences.favoriteArtists[0]?.name || 'Arijit Singh';
-  const secondaryArtist = userPreferences.favoriteArtists[1]?.name || 'Diljit Dosanjh';
+  const librarySeeds = React.useMemo(
+    () =>
+      buildLibraryFirstSeeds({
+        history: localHistory,
+        favorites: favoritesList || [],
+        playlists: userPlaylists || [],
+        preferredArtists: userPreferences.favoriteArtists?.map((a) => a.name) || [],
+        fallbackArtists: ['Arijit Singh', 'Diljit Dosanjh'],
+      }),
+    [localHistory, favoritesList, userPlaylists, userPreferences.favoriteArtists]
+  );
 
-  // Find top played track in recent history (min 3 plays)
-  const getTopTrack = (history: Track[], minPlays: number = 3) => {
-    const counts: Record<string, { count: number; track: Track }> = {};
-    for (const track of history) {
-      const id = track.providerTrackId || track.id;
-      if (!counts[id]) counts[id] = { count: 0, track };
-      counts[id].count++;
-    }
-    let topTrack = null;
-    let maxCount = 0;
-    for (const id in counts) {
-      if (counts[id].count >= minPlays && counts[id].count > maxCount) {
-        maxCount = counts[id].count;
-        topTrack = counts[id].track;
-      }
-    }
-    return topTrack;
-  };
+  // Library-First Seeded Artists & Track (Recently Played -> Favorites -> Playlists -> Onboarding)
+  const primaryArtist = librarySeeds.primaryArtist;
+  const secondaryArtist = librarySeeds.secondaryArtist;
+  const topRecentTrack = librarySeeds.topTrack;
 
-  // Base recommendations on top played track (min 3 plays)
-  const topRecentTrack = getTopTrack(localHistory, 3);
+  // Primary Stage 2 Clean Candidate Fetcher (Deezer Public API using taste + cold-start seeds)
+  const coldStartSeeds = getSeedArtistsForColdStart(
+    loadTasteProfile(),
+    librarySeeds.topArtists,
+    3
+  );
+  const seedArtistsKey = coldStartSeeds.join('|');
+  useEffect(() => {
+    if (coldStartSeeds.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    sqliteFetchCleanRecCandidates(coldStartSeeds, 36)
+      .then((tracks) => {
+        if (!cancelled && tracks.length > 0) {
+          setCleanDeezerTracks(tracks);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [seedArtistsKey]);
 
   // Set of overplayed track identifiers (heard 3 or more times locally)
   const overplayedSet = React.useMemo(() => {
@@ -304,19 +359,34 @@ export function HomePage() {
     return set;
   }, [localHistory]);
 
-  // Filter out tracks heard 3-4+ times, preserving rich content on home sections
+  // Filter non-music/podcast/clip noise FIRST, exclude overplayed tracks, then apply 5-stage Hybrid Ranker
   const filterOutOverplayed = React.useCallback((tracks: Track[]): Track[] => {
-    if (!tracks || tracks.length === 0 || overplayedSet.size === 0) return tracks;
-    const filtered = tracks.filter((t) => {
-      const id = t.providerTrackId || t.id;
-      const norm = normalizeTrackTitle(t.title);
-      if (id && overplayedSet.has(id)) return false;
-      if (norm && overplayedSet.has(norm)) return false;
-      return true;
+    const cleanTracks = filterRecommendedTracks(tracks);
+    if (cleanTracks.length === 0) return cleanTracks;
+
+    let pool = cleanTracks;
+    if (overplayedSet.size > 0) {
+      const filtered = cleanTracks.filter((t) => {
+        const id = t.providerTrackId || t.id;
+        const norm = normalizeTrackTitle(t.title);
+        if (id && overplayedSet.has(id)) return false;
+        if (norm && overplayedSet.has(norm)) return false;
+        return true;
+      });
+      // Fallback safeguard preserves recommendation quality filter (only relaxes overplayed filter)
+      pool = filtered.length >= 3 ? filtered : cleanTracks;
+    }
+
+    const profile = loadTasteProfile();
+    const ranked = rankRecommendations(pool, {
+      profile,
+      anchorTrack: topRecentTrack || currentTrack || null,
+      sessionHistory: profile.sessionHistory,
+      mood: moodDial,
+      limit: 20,
     });
-    // Fallback safeguard: if filtering removes too many tracks, keep healthy subset
-    return filtered.length >= 3 ? filtered : tracks;
-  }, [overplayedSet]);
+    return ranked.length > 0 ? ranked : pool;
+  }, [overplayedSet, moodDial, topRecentTrack, currentTrack]);
 
   // ── Categorized Searches for Rich Shelves ──────────────────────────────
   const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch('Trending Songs 2024 Hits', 'song');
@@ -350,9 +420,10 @@ export function HomePage() {
   }, [punjabiResults, filterOutOverplayed]);
 
   const dailyMix1Songs = React.useMemo(() => {
-    const raw = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
-    return filterOutOverplayed(raw);
-  }, [dailyMix1Results, hindiSongs, filterOutOverplayed]);
+    const base = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
+    const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...cleanDeezerTracks, ...base], 40) : base;
+    return filterOutOverplayed(merged);
+  }, [dailyMix1Results, hindiSongs, cleanDeezerTracks, filterOutOverplayed]);
 
   const dailyMix2Songs = React.useMemo(() => {
     const raw = dailyMix2Results?.songs?.length ? dailyMix2Results.songs : punjabiSongs;
@@ -360,9 +431,10 @@ export function HomePage() {
   }, [dailyMix2Results, punjabiSongs, filterOutOverplayed]);
 
   const similarSongs = React.useMemo(() => {
-    const raw = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
-    return filterOutOverplayed(raw);
-  }, [similarResults, featuredSongs, filterOutOverplayed]);
+    const base = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
+    const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...base, ...cleanDeezerTracks], 40) : base;
+    return filterOutOverplayed(merged);
+  }, [similarResults, featuredSongs, cleanDeezerTracks, filterOutOverplayed]);
 
   const filteredApiShelves = React.useMemo(() => {
     if (!apiShelves) return [];
@@ -400,22 +472,55 @@ export function HomePage() {
     >
       {/* ── Hero Banner (Solid Zinc-900 / Specular Tactile Surface) ─────── */}
       <div className="relative rounded-3xl p-8 sm:p-12 overflow-hidden bg-zinc-900/85 border border-white/10 border-t-white/20 backdrop-blur-2xl shadow-2xl">
-        <div className="relative z-10 max-w-2xl space-y-5">
-          <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/5 border border-white/15 text-xs font-semibold text-zinc-300">
-            <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
-            <span>Melo Desktop Edition</span>
-          </div>
-          
-          <h1 className="font-heading text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
-            Infinite High-Fidelity <br />
-            <span className="text-white">
-              Music Streaming
-            </span>
-          </h1>
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-end justify-between gap-6">
+          <div className="max-w-2xl space-y-5">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-white/5 border border-white/15 text-xs font-semibold text-zinc-300">
+              <Sparkles className="w-3.5 h-3.5 text-zinc-400" />
+              <span>Melo Desktop Edition</span>
+            </div>
+            
+            <h1 className="font-heading text-3xl sm:text-5xl font-black text-white tracking-tight leading-tight">
+              Infinite High-Fidelity <br />
+              <span className="text-white">
+                Music Streaming
+              </span>
+            </h1>
 
-          <p className="font-data text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
-            Instant playback with background buffering, synchronized lyrics, audio visualizer, Daily Mixes, and regional trending charts.
-          </p>
+            <p className="font-data text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
+              Instant playback with background buffering, synchronized lyrics, audio visualizer, Daily Mixes, and regional trending charts.
+            </p>
+          </div>
+
+          {/* ── Mood Dial Pill Selector (Chill | Balanced | Hype) ─────────── */}
+          <div className="flex flex-col items-start lg:items-end gap-2 shrink-0">
+            <span className="text-[11px] uppercase tracking-wider font-semibold text-zinc-400">
+              Mood Dial
+            </span>
+            <div
+              role="group"
+              aria-label="Recommendation Mood Dial"
+              className="inline-flex items-center p-1 rounded-full bg-black/40 border border-white/10 backdrop-blur-md"
+            >
+              {(['chill', 'balanced', 'hype'] as MoodDial[]).map((mode) => {
+                const isActive = moodDial === mode;
+                const label = mode === 'chill' ? 'Chill' : mode === 'hype' ? 'Hype' : 'Balanced';
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setMoodDial(mode)}
+                    className={`px-4 py-1.5 rounded-full text-xs font-semibold transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-white text-zinc-950 shadow-sm'
+                        : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
       </div>
 
@@ -455,7 +560,7 @@ export function HomePage() {
                 <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
                   Recently Played
                 </h2>
-                <p className="text-xs text-zinc-400">Resumed directly from your local SQLite database</p>
+                <p className="text-xs text-zinc-400">Picked up right where you left off</p>
               </div>
             </div>
             <div className="flex items-center gap-2">

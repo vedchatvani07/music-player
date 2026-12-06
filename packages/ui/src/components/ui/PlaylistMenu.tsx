@@ -2,12 +2,15 @@
 
 import React, { useState, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreVertical, Play, Shuffle, Download, DownloadCloud, Trash2, FileDown } from 'lucide-react';
+import { MoreVertical, Play, Shuffle, Download, DownloadCloud, Trash2, FileDown, Disc, Loader2 } from 'lucide-react';
 import { usePlayerStore, Track } from '../../store/usePlayerStore';
 import { useOfflineSync } from '../../hooks/useOfflineSync';
 import { smartShuffleTracks } from '../../lib/smartShuffle';
 import { useDeletePlaylist } from '../../hooks/queries';
 import { exportPlaylistToM3U8, exportPlaylistToJson } from '../../lib/playlistExport';
+import { useDownloadProgressStore, matchLocalFlacEntry } from '../../store/useDownloadProgressStore';
+import { normalizeExternalAddonBaseUrl } from '../../lib/externalLosslessAddon';
+import { useUIStore } from '../../store/useUIStore';
 import { useRouter, usePathname } from '../../shims/navigation';
 import { toast } from 'sonner';
 
@@ -35,6 +38,12 @@ export const PlaylistMenu: React.FC<PlaylistMenuProps> = ({
 
   const { setQueue } = usePlayerStore();
   const { isDownloaded, isDownloading, downloadTrack, removeTrack } = useOfflineSync();
+  const externalLosslessUrl = useUIStore((s) => s.externalLosslessUrl);
+  const hasLosslessServer = Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
+  const downloadedFlacs = useDownloadProgressStore((s) => s.downloadedFlacs);
+  const batchFlac = useDownloadProgressStore((s) => s.batchFlac);
+  const startBatchFlacDownload = useDownloadProgressStore((s) => s.startBatchFlacDownload);
+  const cancelBatchFlacDownload = useDownloadProgressStore((s) => s.cancelBatchFlacDownload);
   const deletePlaylist = useDeletePlaylist();
   const router = useRouter();
   const pathname = usePathname();
@@ -103,6 +112,8 @@ export const PlaylistMenu: React.FC<PlaylistMenuProps> = ({
   const isFullyDownloaded = tracks.length > 0 && downloadedCount >= tracks.length;
   const isPartiallyDownloaded = downloadedCount > 0 && downloadedCount < tracks.length;
   const isCurrentlyDownloading = downloadingCount > 0;
+  const flacDownloadedCount = tracks.filter((t) => Boolean(matchLocalFlacEntry(t, downloadedFlacs))).length;
+  const isPartiallyFlacDownloaded = flacDownloadedCount > 0 && flacDownloadedCount < tracks.length;
 
   const handlePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -260,6 +271,45 @@ export const PlaylistMenu: React.FC<PlaylistMenuProps> = ({
                         : isPartiallyDownloaded 
                           ? 'Download Missing' 
                           : type === 'favorites' ? 'Download Favorites' : 'Download Playlist'}
+                    </span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {/* Download Missing / All as FLAC */}
+            {playlistId !== 'downloaded' && playlistId !== 'local-music' && tracks.length > 0 && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  e.preventDefault();
+                  setIsOpen(false);
+                  if (!hasLosslessServer) {
+                    toast.info('Add your Lossless Server URL in Settings to download FLAC.');
+                    return;
+                  }
+                  if (batchFlac?.isRunning) {
+                    cancelBatchFlacDownload();
+                  } else {
+                    startBatchFlacDownload(tracks);
+                  }
+                }}
+                className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 hover:bg-emerald-500/10 transition-colors text-left cursor-pointer"
+              >
+                {batchFlac?.isRunning ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                    <span>FLAC {batchFlac.completed}/{batchFlac.total} (Cancel)</span>
+                  </>
+                ) : (
+                  <>
+                    <Disc className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>
+                      {flacDownloadedCount >= tracks.length
+                        ? 'All Saved as FLAC'
+                        : isPartiallyFlacDownloaded
+                        ? 'Download Missing as FLAC'
+                        : 'Download as FLAC'}
                     </span>
                   </>
                 )}

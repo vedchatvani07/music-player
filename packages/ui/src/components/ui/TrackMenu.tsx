@@ -14,8 +14,18 @@ import {
   Download,
   DownloadCloud,
   Disc,
+  Radio,
 } from 'lucide-react';
-import { usePlayerStore, Track } from '../../store/usePlayerStore';
+import { usePlayerStore, getTrackId, Track } from '../../store/usePlayerStore';
+import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import {
+  useDownloadProgressStore,
+  getActiveDownloadForTrack,
+  matchLocalFlacEntry,
+  formatDownloadMegabytes,
+} from '../../store/useDownloadProgressStore';
+import { downloadTrackAsFlac, normalizeExternalAddonBaseUrl } from '../../lib/externalLosslessAddon';
+import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 import { useFavorites, useAddFavorite, useRemoveFavorite } from '../../hooks/queries';
 import { useUIStore } from '../../store/useUIStore';
 import { useEqualizerStore } from '../../store/useEqualizerStore';
@@ -86,6 +96,8 @@ function TrackMenuPortal({
 
   const playNext = usePlayerStore((s) => s.playNext);
   const addToQueue = usePlayerStore((s) => s.addToQueue);
+  const { isInRoom: isJamInRoom, isHost: isJamHost, allowGuestControl: isJamShared } =
+    useListenTogetherStore();
   const { data: favorites } = useFavorites();
   const addFavorite = useAddFavorite();
   const removeFavorite = useRemoveFavorite();
@@ -93,9 +105,16 @@ function TrackMenuPortal({
   const navigate = useNavigationStore((s) => s.navigate);
 
   const { isDownloaded, isDownloading, downloadTrack, removeTrack } = useOfflineSync();
-  const trackId = track?.providerTrackId || track?.id || '';
+  const activeDownloads = useDownloadProgressStore((s) => s.activeDownloads);
+  const downloadedFlacs = useDownloadProgressStore((s) => s.downloadedFlacs);
+  const externalLosslessUrl = useUIStore((s) => s.externalLosslessUrl);
+  const hasLosslessServer = Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
+  const trackId = getTrackId(track) || track?.providerTrackId || track?.id || '';
   const downloaded = isDownloaded(trackId);
-  const downloading = isDownloading(trackId);
+  const activeProgress = getActiveDownloadForTrack(activeDownloads, track);
+  const downloadingStandard = isDownloading(trackId) || activeProgress?.kind === 'standard';
+  const downloadingFlac = activeProgress?.kind === 'flac';
+  const localFlacEntry = matchLocalFlacEntry(track, downloadedFlacs);
 
   const isFavorite = Boolean(trackId && favorites?.some((f) => isSameTrack(f, track)));
 
@@ -210,6 +229,23 @@ function TrackMenuPortal({
         <span>Add to Queue</span>
       </button>
 
+      {isJamInRoom && (isJamHost || isJamShared) && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            triggerFly(e);
+            if (listenTogetherRelay.addToJamQueue(track)) {
+              toast.success('Added to Jam Queue');
+            }
+            onClose();
+          }}
+          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 hover:bg-emerald-500/10 transition-colors text-left cursor-pointer"
+        >
+          <Radio className="w-3.5 h-3.5 text-emerald-400" />
+          <span>Add to Jam Queue</span>
+        </button>
+      )}
+
       {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
         <button
           onClick={(e) => {
@@ -244,7 +280,7 @@ function TrackMenuPortal({
           if (downloaded) await removeTrack(trackId);
           else await downloadTrack(track);
         }}
-        disabled={downloading}
+        disabled={downloadingStandard}
         className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left disabled:opacity-50 cursor-pointer"
       >
         {downloaded ? (
@@ -255,10 +291,60 @@ function TrackMenuPortal({
         ) : (
           <>
             <Download className="w-3.5 h-3.5 text-zinc-400" />
-            <span>{downloading ? 'Downloading...' : 'Download Offline'}</span>
+            <span className="truncate">
+              {downloadingStandard
+                ? activeProgress?.kind === 'standard'
+                  ? `Offline ${formatDownloadMegabytes(activeProgress.bytesDownloaded, activeProgress.totalBytes)}`
+                  : 'Downloading...'
+                : 'Download Offline'}
+            </span>
           </>
         )}
       </button>
+
+      {(hasLosslessServer || localFlacEntry) && (
+        <button
+          onClick={async (e) => {
+            e.stopPropagation();
+            onClose();
+            if (!trackId || downloadingFlac) return;
+            if (localFlacEntry) {
+              toast.success('Already saved as Local FLAC');
+              return;
+            }
+            const progressStore = useDownloadProgressStore.getState();
+            progressStore.setProgress({
+              trackId,
+              kind: 'flac',
+              bytesDownloaded: 0,
+              totalBytes: 0,
+              percent: 0,
+            });
+            try {
+              const res = await downloadTrackAsFlac(track);
+              if (res.ok) {
+                await progressStore.refreshFlacIndex();
+                toast.success('Saved FLAC to Downloads');
+              } else {
+                toast.error(res.error || 'Could not download FLAC for this song');
+              }
+            } finally {
+              progressStore.clearProgress(trackId);
+            }
+          }}
+          disabled={downloadingFlac}
+          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left disabled:opacity-50 cursor-pointer"
+        >
+          <Disc className={`w-3.5 h-3.5 ${localFlacEntry ? 'text-emerald-400' : 'text-emerald-300'}`} />
+          <span className={`truncate ${localFlacEntry ? 'text-emerald-400' : ''}`}>
+            {downloadingFlac
+              ? `FLAC ${formatDownloadMegabytes(activeProgress.bytesDownloaded, activeProgress.totalBytes)}`
+              : localFlacEntry
+              ? 'Local FLAC Saved'
+              : 'Download FLAC'}
+          </span>
+        </button>
+      )}
 
       <div className="my-1 border-t border-white/10" />
 

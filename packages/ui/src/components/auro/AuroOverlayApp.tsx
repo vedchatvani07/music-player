@@ -5,14 +5,16 @@ export const AuroOverlayApp: React.FC = () => {
   const [frameData, setFrameData] = useState<AuroFrameData>({
     bass: 0,
     mid: 0,
+    vocalFlux: 0,
     high: 0,
     energy: 0,
     beat: 0,
     highBeat: 0,
-    isPlaying: false, // Wait for real audio/play state so Music Sync stays dark on silence
+    tempoFactor: 0.85,
+    isPlaying: false, // Wait for real audio/play state so reactive moods stay dark on silence
     color1: '#FFFFFF',
     color2: '#CBD5E1',
-    style: 'music_sync',
+    style: 'cadence',
     thickness: 0.55,
     brightness: 0.75,
     reactivity: 0.7,

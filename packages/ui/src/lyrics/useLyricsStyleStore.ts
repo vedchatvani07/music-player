@@ -5,16 +5,45 @@ import { isSpiderManTrack } from './styles/spiderManEasterEgg';
 
 export const ALL_LYRIC_STYLES: LyricStyleId[] = [
   'ship',
-  'fisheye',
   'visual',
-  'fisheye_visual',
   'codestyle',
   'codestyle_visual',
   'branches',
   'web',
   'constellation',
   'native',
+  'split_flap',
+  'redacted',
+  'liquid_morph',
+  'glass_lens',
+  'gravity_drop',
+  'starlight',
+  'ink_water',
+  'hyperspace',
 ];
+
+const REMOVED_STYLE_FALLBACK: LyricStyleId = 'native';
+
+export function sanitizeLyricStyleId(id: string | undefined): LyricStyleId {
+  if (
+    !id ||
+    id === 'fisheye' ||
+    id === 'fisheye_visual' ||
+    id === 'fisheye-visual' ||
+    id === 'swiss_grid' ||
+    id === 'oscilloscope' ||
+    id === 'dot_matrix' ||
+    id === 'spotlight_sweep' ||
+    id === 'camera_shutter' ||
+    id === 'midnight_rain' ||
+    id === 'ember'
+  ) {
+    return REMOVED_STYLE_FALLBACK;
+  }
+  return (ALL_LYRIC_STYLES as string[]).includes(id)
+    ? (id as LyricStyleId)
+    : REMOVED_STYLE_FALLBACK;
+}
 
 interface LyricsStyleState {
   selectionMode: 'auto' | 'fixed';
@@ -122,12 +151,13 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
         trackId?: string,
         trackMeta?: { title?: string; artist?: string; album?: string }
       ): LyricStyleId => {
-        if (!trackId) return get().fixedStyleId;
+        const safeFixed = sanitizeLyricStyleId(get().fixedStyleId);
+        if (!trackId) return safeFixed;
         const pinned = get().pinnedTrackStyles[trackId];
-        if (pinned) return pinned;
+        if (pinned) return sanitizeLyricStyleId(pinned);
 
         if (get().selectionMode === 'fixed') {
-          return get().fixedStyleId;
+          return safeFixed;
         }
 
         // Spider-Man Easter Egg: Auto mode resolves directly to Web
@@ -138,13 +168,24 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
           return 'web';
         }
 
-        // Auto-Variety: deterministic distribution across all 10 styles
+        // Auto-Variety: deterministic distribution across all 18 styles
         const idx = fnv1a(trackId) % ALL_LYRIC_STYLES.length;
         return ALL_LYRIC_STYLES[idx];
       },
     }),
     {
       name: 'melo-lyrics-style-settings',
+      onRehydrateStorage: () => (state) => {
+        if (!state) return;
+        state.fixedStyleId = sanitizeLyricStyleId(state.fixedStyleId);
+        if (state.pinnedTrackStyles) {
+          const nextPinned: Record<string, LyricStyleId> = {};
+          for (const [k, v] of Object.entries(state.pinnedTrackStyles)) {
+            nextPinned[k] = sanitizeLyricStyleId(v);
+          }
+          state.pinnedTrackStyles = nextPinned;
+        }
+      },
     }
   )
 );

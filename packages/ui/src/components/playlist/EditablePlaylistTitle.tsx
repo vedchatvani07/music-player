@@ -49,7 +49,7 @@ export function EditablePlaylistTitle({
       if (onUpdateTitle) {
         onUpdateTitle(trimmed);
       }
-      toast.success('Playlist name updated successfully ✨');
+      toast.success('Playlist name updated');
     } catch {
       setTitleText(initialTitle);
       toast.error('Failed to update playlist name');

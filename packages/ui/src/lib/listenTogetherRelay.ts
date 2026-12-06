@@ -1,395 +1,621 @@
-import { joinRoom, Room } from 'trystero';
-import { useListenTogetherStore, JamMember, JamTrack } from '../store/useListenTogetherStore';
-import { usePlayerStore, Track, getTrackId } from '../store/usePlayerStore';
-import { getCurrentAudioTime } from '../hooks/useAudioPlayer';
+import {
+  JamMember,
+  JamQueueItem,
+  JamTrack,
+  useListenTogetherStore,
+} from '../store/useListenTogetherStore';
+import { getTrackId, Track } from '../store/usePlayerStore';
+import { useUIStore } from '../store/useUIStore';
 import { toast } from 'sonner';
 
-const APP_ID = 'melo-music-jam-v1';
+// Public Cloudflare Worker endpoint (overrideable in Settings or VITE_JAM_SERVER_URL; zero secrets)
+export const DEFAULT_JAM_SERVER_URL =
+  (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_JAM_SERVER_URL) ||
+  'wss://melo-jam.melo-ved.workers.dev';
 
-export type JamActionType =
-  | 'TRACK_CHANGE'
-  | 'PLAY'
-  | 'PAUSE'
-  | 'SEEK'
-  | 'SYNC_STATE'
-  | 'ROOM_SETTINGS';
+const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const ROOM_CODE_REGEX = /^[A-Z0-9]{6}$/;
 
-interface JamActionPacket {
-  type: JamActionType;
-  payload: any;
-  senderId: string;
-  senderName: string;
-  seq: number;
-  updatedAt: number;
+export function normalizeJamServerWsUrl(rawUrl?: string | null): string {
+  const candidate = (rawUrl || DEFAULT_JAM_SERVER_URL).trim().replace(/\/+$/, '');
+  if (candidate.startsWith('https://')) return `wss://${candidate.slice(8)}`;
+  if (candidate.startsWith('http://')) return `ws://${candidate.slice(7)}`;
+  if (candidate.startsWith('wss://') || candidate.startsWith('ws://')) return candidate;
+  return `wss://${candidate}`;
 }
 
-interface PresencePacket {
-  userId: string;
-  userName: string;
-  isHost: boolean;
-  joinedAt: number;
+export function generateJamRoomCode(): string {
+  let code = '';
+  for (let i = 0; i < 6; i++) {
+    code += ROOM_CODE_ALPHABET[Math.floor(Math.random() * ROOM_CODE_ALPHABET.length)];
+  }
+  return code;
 }
 
-interface ReactionPacket {
-  id: string;
-  emoji: string;
-  userName: string;
-  senderId: string;
-  timestamp: number;
-}
+export type JamActionType = 'TRACK_CHANGE' | 'PLAY' | 'PAUSE' | 'SEEK' | 'SYNC_STATE';
 
-export function buildCanonicalJamTrack(track: Track | null | undefined): JamTrack | null {
+export function buildCanonicalJamTrack(track: Track | JamTrack | null | undefined): JamTrack | null {
   if (!track) return null;
-  const canonicalId = getTrackId(track);
-  const rawAudio = (track as any).streamUrl || track.audioUrl || '';
-  const cleanAudioUrl = rawAudio.includes('googlevideo.com') ? undefined : (rawAudio || undefined);
-  const cover = track.albumArt || (track as any).coverUrl || '';
+  const canonicalId = (track as any).providerTrackId || track.id || getTrackId(track as Track);
+  if (!canonicalId) return null;
+
+  const cover =
+    (track as any).thumbnail ||
+    (track as any).albumArt ||
+    (track as any).coverUrl ||
+    '';
+  const source = (track as any).source || (track as any).provider || 'youtube';
 
   return {
-    id: canonicalId,
-    providerTrackId: track.providerTrackId || canonicalId,
-    title: track.title,
-    artist: track.artist,
-    album: (track as any).album || '',
-    albumId: (track as any).albumId || '',
+    id: String(canonicalId),
+    providerTrackId: String(canonicalId),
+    title: String(track.title || 'Untitled Track'),
+    artist: String(track.artist || 'Unknown Artist'),
+    album: String((track as any).album || ''),
+    albumId: String((track as any).albumId || ''),
     albumArt: cover,
     coverUrl: cover,
+    thumbnail: cover,
     duration: Number(track.duration) || 0,
-    provider: track.provider || 'youtube',
-    audioUrl: cleanAudioUrl,
-    streamUrl: cleanAudioUrl,
+    provider: source,
+    source,
   };
 }
 
+function mapServerMembers(rawMembers: any[], hostId: string): JamMember[] {
+  if (!Array.isArray(rawMembers)) return [];
+  return rawMembers.map((m) => ({
+    id: String(m.userId || m.id || ''),
+    name: String(m.displayName || m.name || 'Listener'),
+    isHost: Boolean(m.isHost || (hostId && m.userId === hostId)),
+    platform: typeof m.platform === 'string' ? m.platform : 'desktop',
+    joinedAt: Number(m.joinedAt) || Date.now(),
+  }));
+}
+
+function mapServerQueue(rawQueue: any[]): JamQueueItem[] {
+  if (!Array.isArray(rawQueue)) return [];
+  return rawQueue
+    .filter((item) => item && item.queueItemId && item.track)
+    .map((item) => ({
+      queueItemId: String(item.queueItemId),
+      track: {
+        id: String(item.track.id || item.track.providerTrackId || ''),
+        providerTrackId: String(item.track.providerTrackId || item.track.id || ''),
+        title: String(item.track.title || 'Untitled Track'),
+        artist: String(item.track.artist || 'Unknown Artist'),
+        album: String(item.track.album || ''),
+        albumId: String(item.track.albumId || ''),
+        albumArt: String(item.track.thumbnail || item.track.albumArt || ''),
+        coverUrl: String(item.track.thumbnail || item.track.albumArt || ''),
+        thumbnail: String(item.track.thumbnail || item.track.albumArt || ''),
+        duration: Number(item.track.duration) || 0,
+        provider: String(item.track.source || item.track.provider || 'youtube'),
+        source: String(item.track.source || item.track.provider || 'youtube'),
+      },
+      addedByUserId: String(item.addedByUserId || ''),
+      addedByName: String(item.addedByName || 'Listener'),
+      addedAtMs: Number(item.addedAtMs) || Date.now(),
+    }));
+}
+
 class ListenTogetherRelay {
-  private room: Room | null = null;
-  private peerToUser = new Map<string, string>();
-  private sendJamActionFn: ((data: JamActionPacket, options?: { target?: string }) => Promise<void>) | null = null;
-  private sendPresenceFn: ((data: PresencePacket, options?: { target?: string }) => Promise<void>) | null = null;
-  private sendReactionFn: ((data: ReactionPacket, options?: { target?: string }) => Promise<void>) | null = null;
+  private socket: WebSocket | null = null;
+  private activeRoomCode: string | null = null;
+  private intentionalClose = false;
+  private reconnectAttempt = 0;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
-  private localSeq = 0;
-  private lastKnownUpdatedAt = 0;
+  private pendingInitialTrack: JamTrack | null = null;
+  private pendingInitialAllowGuest = true;
+  private latestSeqId = 0;
 
-  private nextSeq(): number {
-    this.localSeq += 1;
-    return this.localSeq;
-  }
-
-  private teardownRoom() {
+  private clearTimers() {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.pingInterval) {
       clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
-    this.peerToUser.clear();
-    this.sendJamActionFn = null;
-    this.sendPresenceFn = null;
-    this.sendReactionFn = null;
-    this.localSeq = 0;
-    this.lastKnownUpdatedAt = 0;
-    if (this.room) {
+  }
+
+  private closeSocket(intentional = true) {
+    this.intentionalClose = intentional;
+    this.clearTimers();
+    if (this.socket) {
       try {
-        this.room.leave().catch(() => {});
+        this.socket.onopen = null;
+        this.socket.onmessage = null;
+        this.socket.onerror = null;
+        this.socket.onclose = null;
+        this.socket.close(1000, intentional ? 'Left room' : 'Reconnecting');
       } catch {}
-      this.room = null;
+      this.socket = null;
     }
   }
 
-  private connectToRoom(
-    roomCode: string,
-    isHost: boolean,
-    userName: string,
-    initialTrack?: any,
-    allowGuestControl = true,
-  ) {
-    this.teardownRoom();
+  private sendRaw(payload: unknown): boolean {
+    if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    try {
+      this.socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  }
 
+  private dispatchSyncEvent(action: string, payload: any, senderName?: string) {
+    if (typeof window === 'undefined') return;
+    window.dispatchEvent(
+      new CustomEvent('melo_jam_action', {
+        detail: { action, payload, senderName },
+      })
+    );
+  }
+
+  private scheduleReconnect(roomCode: string, userName: string) {
+    if (this.intentionalClose) return;
     const store = useListenTogetherStore.getState();
-    const userId = store.userId;
-    const joinedAt = Date.now();
+    if (!store.isInRoom || store.roomCode !== roomCode) return;
 
-    const room = joinRoom({ appId: APP_ID }, roomCode);
-    this.room = room;
+    this.clearTimers();
+    const backoffSteps = [500, 1000, 2000, 4000];
+    const delay = backoffSteps[Math.min(this.reconnectAttempt, backoffSteps.length - 1)];
+    this.reconnectAttempt += 1;
 
-    const jamAction = room.makeAction<JamActionPacket>('jamAction');
-    const presence = room.makeAction<PresencePacket>('presence');
-    const reaction = room.makeAction<ReactionPacket>('reaction');
+    useListenTogetherStore.getState().setConnecting(true);
+    useListenTogetherStore.getState().setConnected(false);
 
-    this.sendJamActionFn = (data, options) => jamAction.send(data, options);
-    this.sendPresenceFn = (data, options) => presence.send(data, options);
-    this.sendReactionFn = (data, options) => reaction.send(data, options);
+    this.reconnectTimer = setTimeout(() => {
+      const current = useListenTogetherStore.getState();
+      if (!this.intentionalClose && current.isInRoom && current.roomCode === roomCode) {
+        this.openConnection(roomCode, userName);
+      }
+    }, delay);
+  }
 
-    const selfMember: JamMember = {
-      id: userId,
-      name: userName,
-      isHost,
-      joinedAt,
+  private openConnection(roomCode: string, userName: string) {
+    this.closeSocket(false);
+    this.intentionalClose = false;
+    this.activeRoomCode = roomCode;
+
+    const baseWsUrl = normalizeJamServerWsUrl(useUIStore.getState().jamServerUrl);
+    const endpoint = `${baseWsUrl}/room/${encodeURIComponent(roomCode)}`;
+
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(endpoint);
+    } catch {
+      this.scheduleReconnect(roomCode, userName);
+      return;
+    }
+    this.socket = ws;
+
+    ws.onopen = () => {
+      if (this.socket !== ws) return;
+      this.reconnectAttempt = 0;
+
+      const store = useListenTogetherStore.getState();
+      store.setConnected(true);
+      store.setConnecting(false);
+
+      this.sendRaw({
+        type: 'JOIN',
+        userId: store.userId,
+        displayName: userName,
+        platform: 'desktop',
+      });
+
+      this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
+      this.pingInterval = setInterval(() => {
+        this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
+      }, 20000);
     };
 
-    store.setRoomData({
-      roomCode,
-      isHost,
-      hostName: isHost ? userName : '',
-      hostId: isHost ? userId : '',
-      allowGuestControl,
-      members: [selfMember],
-      currentTrack: initialTrack !== undefined ? initialTrack : store.currentTrack,
-    });
-    store.setConnected(true);
+    ws.onmessage = (event) => {
+      if (this.socket !== ws || typeof event.data !== 'string') return;
+      let msg: any;
+      try {
+        msg = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      if (!msg?.type) return;
 
-    // Handle incoming jam playback actions
-    jamAction.onMessage((data) => {
-      const currentStore = useListenTogetherStore.getState();
-      if (data.senderId === currentStore.userId) return;
+      const store = useListenTogetherStore.getState();
 
-      // Enforce Host-Only permission if allowGuestControl is OFF (only Host may dispatch playback changes)
-      const senderIsHost = data.senderId === currentStore.hostId;
-      if (
-        !currentStore.allowGuestControl &&
-        !senderIsHost &&
-        data.type !== 'ROOM_SETTINGS'
-      ) {
+      if (msg.type === 'PONG') {
+        const now = Date.now();
+        const sent = Number(msg.clientTimeMs) || now;
+        const serverTime = Number(msg.serverTimeMs) || now;
+        const rtt = Math.max(0, now - sent);
+        const offsetMs = serverTime - (sent + rtt / 2);
+        store.setLatency(Math.round(rtt / 2));
+        store.setClockOffsetMs(offsetMs);
         return;
       }
 
-      // Handle room settings updates directly
-      if (data.type === 'ROOM_SETTINGS' && typeof data.payload?.allowGuestControl === 'boolean') {
-        if (senderIsHost || !currentStore.hostId) {
-          const nextAllow = data.payload.allowGuestControl;
-          if (currentStore.allowGuestControl !== nextAllow) {
-            currentStore.setAllowGuestControl(nextAllow);
-            toast.info(
-              nextAllow
-                ? 'Equal Control enabled: everyone can play, pause, seek & switch tracks'
-                : 'Host-Only Control enabled'
-            );
+      if (msg.type === 'ROOM_SNAPSHOT') {
+        const incomingSeq = Number(msg.seqId) || 0;
+        this.latestSeqId = incomingSeq;
+
+        const hostId = String(msg.hostId || '');
+        const amHost = Boolean(hostId && hostId === store.userId);
+        const members = mapServerMembers(msg.members, hostId);
+        const hostMember = members.find((m) => m.id === hostId);
+        const queue = mapServerQueue(msg.queue);
+
+        const incomingControlMode =
+          msg.controlMode === 'host-only'
+            ? 'host-only'
+            : typeof msg.sharedControl === 'boolean'
+            ? msg.sharedControl
+              ? 'shared'
+              : 'host-only'
+            : store.controlMode;
+
+        store.setRoomData({
+          roomCode: String(msg.roomCode || roomCode),
+          isHost: amHost,
+          hostName: hostMember?.name || (amHost ? store.userName : ''),
+          hostId,
+          controlMode: incomingControlMode,
+          allowGuestControl: incomingControlMode === 'shared',
+          members,
+          jamQueue: queue,
+          currentTrack: msg.track ? buildCanonicalJamTrack(msg.track) : null,
+          isPlaying: Boolean(msg.isPlaying),
+          currentTime: (Number(msg.positionMs) || 0) / 1000,
+          seqId: incomingSeq,
+        });
+        store.setConnecting(false);
+        store.setConnected(true);
+
+        // If room creator initiated with a playing song and the fresh room has no track yet, push it immediately
+        if (amHost && this.pendingInitialTrack && !msg.track) {
+          const initTrack = this.pendingInitialTrack;
+          const initAllow = this.pendingInitialAllowGuest;
+          this.pendingInitialTrack = null;
+          if (!initAllow) {
+            this.sendRaw({ type: 'SET_CONTROL_MODE', sharedControl: false });
           }
+          this.sendRaw({
+            type: 'TRACK_CHANGE',
+            track: initTrack,
+            isPlaying: true,
+          });
+          return;
+        }
+        this.pendingInitialTrack = null;
+
+        if (msg.track) {
+          this.dispatchSyncEvent('SYNC_STATE', {
+            track: msg.track,
+            isPlaying: Boolean(msg.isPlaying),
+            positionMs: Number(msg.positionMs) || 0,
+            updatedAtServerMs: Number(msg.updatedAtServerMs) || Date.now(),
+            seqId: incomingSeq,
+          });
         }
         return;
       }
 
-      // Drop stale SYNC_STATE heartbeats if a newer mutation was already applied
-      const packetTs = typeof data.updatedAt === 'number' ? data.updatedAt : Date.now();
-      if (data.type === 'SYNC_STATE' && packetTs < this.lastKnownUpdatedAt) {
+      if (msg.type === 'MEMBERS_UPDATE') {
+        const hostId = String(msg.hostId || '');
+        const amHost = Boolean(hostId && hostId === store.userId);
+        const members = mapServerMembers(msg.members, hostId);
+        const hostMember = members.find((m) => m.id === hostId);
+        useListenTogetherStore.setState({
+          hostId,
+          isHost: amHost,
+          hostName: hostMember?.name || store.hostName,
+          members,
+        });
         return;
       }
-      if (packetTs > this.lastKnownUpdatedAt) {
-        this.lastKnownUpdatedAt = packetTs;
+
+      if (msg.type === 'CONTROL_MODE_UPDATE') {
+        const shared =
+          msg.controlMode !== undefined
+            ? msg.controlMode === 'shared'
+            : Boolean(msg.sharedControl);
+        const incomingSeq = Number(msg.seqId) || 0;
+        if (incomingSeq > this.latestSeqId) {
+          this.latestSeqId = incomingSeq;
+          store.setSeqId(incomingSeq);
+        }
+        if (store.allowGuestControl !== shared) {
+          store.setAllowGuestControl(shared);
+          toast.info(
+            shared
+              ? 'Everyone can now control playback and queue'
+              : 'Host-only control is active'
+          );
+        }
+        return;
       }
 
-      window.dispatchEvent(
-        new CustomEvent('melo_jam_action', {
-          detail: {
-            action: data.type,
-            payload: data.payload,
-            senderId: data.senderId,
-            senderName: data.senderName,
-            seq: data.seq,
-            updatedAt: packetTs,
+      if (msg.type === 'QUEUE_UPDATE') {
+        const incomingSeq = Number(msg.seqId) || 0;
+        if (incomingSeq >= this.latestSeqId) {
+          this.latestSeqId = incomingSeq;
+          store.setSeqId(incomingSeq);
+        }
+        const prevCount = store.jamQueue.length;
+        const nextQueue = mapServerQueue(msg.queue);
+        store.setJamQueue(nextQueue);
+        if (
+          nextQueue.length > prevCount &&
+          msg.senderId &&
+          msg.senderId !== store.userId
+        ) {
+          toast.info(`Queued by ${msg.senderName || 'Listener'}`);
+        }
+        return;
+      }
+
+      if (msg.type === 'TRACK_CHANGE') {
+        const incomingSeq = Number(msg.seqId) || 0;
+        if (incomingSeq > 0 && incomingSeq <= this.latestSeqId) return;
+        this.latestSeqId = incomingSeq;
+        store.setSeqId(incomingSeq);
+
+        const canonical = buildCanonicalJamTrack(msg.track);
+        store.setPlaybackState(
+          Boolean(msg.isPlaying),
+          (Number(msg.positionMs) || 0) / 1000,
+          canonical
+        );
+        // Suppress local echo when server echoes back our own mutation
+        if (msg.senderId && msg.senderId === store.userId) {
+          return;
+        }
+        this.dispatchSyncEvent(
+          'TRACK_CHANGE',
+          {
+            track: msg.track,
+            isPlaying: Boolean(msg.isPlaying),
+            positionMs: Number(msg.positionMs) || 0,
+            updatedAtServerMs: Number(msg.updatedAtServerMs || msg.updatedAt) || Date.now(),
+            seqId: incomingSeq,
+            senderId: msg.senderId,
           },
-        }),
-      );
-    });
+          msg.senderName
+        );
+        return;
+      }
 
-    // Handle incoming member presence
-    presence.onMessage((member, { peerId }) => {
-      const currentStore = useListenTogetherStore.getState();
-      this.peerToUser.set(peerId, member.userId);
+      if (msg.type === 'PLAYBACK_STATE') {
+        const incomingSeq = Number(msg.seqId) || 0;
+        if (incomingSeq > 0 && incomingSeq <= this.latestSeqId) return;
+        this.latestSeqId = incomingSeq;
+        store.setSeqId(incomingSeq);
 
-      const alreadyPresent = currentStore.members.some((m) => m.id === member.userId);
-      currentStore.addMember({
-        id: member.userId,
-        name: member.userName,
-        isHost: member.isHost,
-        joinedAt: member.joinedAt,
-      });
+        const canonicalTrack = msg.track ? buildCanonicalJamTrack(msg.track) : undefined;
+        store.setPlaybackState(
+          Boolean(msg.isPlaying),
+          (Number(msg.positionMs) || 0) / 1000,
+          canonicalTrack
+        );
+        // Suppress local echo when server echoes back our own mutation
+        if (msg.senderId && msg.senderId === store.userId) {
+          return;
+        }
+        this.dispatchSyncEvent(
+          'PLAYBACK_STATE',
+          {
+            track: msg.track ?? null,
+            isPlaying: Boolean(msg.isPlaying),
+            positionMs: Number(msg.positionMs) || 0,
+            trackId: msg.trackId,
+            heartbeat: Boolean(msg.heartbeat),
+            updatedAtServerMs: Number(msg.updatedAtServerMs || msg.updatedAt) || Date.now(),
+            seqId: incomingSeq,
+            senderId: msg.senderId,
+          },
+          msg.senderName
+        );
+        return;
+      }
 
-      if (member.isHost && !currentStore.isHost) {
-        useListenTogetherStore.setState({
-          hostName: member.userName,
-          hostId: member.userId,
+      if (msg.type === 'REACTION') {
+        if (msg.senderId === store.userId) return;
+        store.addReaction({
+          id: String(msg.id || Date.now()),
+          emoji: String(msg.emoji || ''),
+          sender: String(msg.senderName || 'Listener'),
+          timestamp: Number(msg.timestamp) || Date.now(),
         });
       }
+    };
 
-      if (!alreadyPresent && member.userId !== currentStore.userId) {
-        toast.info(`${member.userName} joined the jam!`);
-      }
-    });
+    ws.onclose = () => {
+      if (this.socket !== ws) return;
+      this.socket = null;
+      this.scheduleReconnect(roomCode, userName);
+    };
 
-    // Handle incoming emoji reactions
-    reaction.onMessage((data) => {
-      const currentStore = useListenTogetherStore.getState();
-      if (data.senderId === currentStore.userId) return;
-      currentStore.addReaction({
-        id: data.id || Math.random().toString(),
-        emoji: data.emoji,
-        sender: data.userName,
-        timestamp: data.timestamp || Date.now(),
-      });
-    });
-
-    // Peer join: exchange presence and, if host, send immediate ROOM_SETTINGS + SYNC_STATE
-    room.onPeerJoin(({ peerId }) => {
-      const currentStore = useListenTogetherStore.getState();
-      presence
-        .send(
-          {
-            userId: currentStore.userId,
-            userName: currentStore.userName,
-            isHost: currentStore.isHost,
-            joinedAt,
-          },
-          { target: peerId },
-        )
-        .catch(() => {});
-
-      if (currentStore.isHost) {
-        const now = Date.now();
-        jamAction
-          .send(
-            {
-              type: 'ROOM_SETTINGS',
-              senderId: currentStore.userId,
-              senderName: currentStore.userName,
-              seq: this.nextSeq(),
-              updatedAt: now,
-              payload: {
-                allowGuestControl: currentStore.allowGuestControl,
-              },
-            },
-            { target: peerId },
-          )
-          .catch(() => {});
-
-        const player = usePlayerStore.getState();
-        const canonicalTrack = buildCanonicalJamTrack(player.currentTrack);
-
-        jamAction
-          .send(
-            {
-              type: 'SYNC_STATE',
-              senderId: currentStore.userId,
-              senderName: currentStore.userName,
-              seq: this.nextSeq(),
-              updatedAt: now,
-              payload: {
-                isPlaying: player.isPlaying,
-                currentTime: getCurrentAudioTime(),
-                position: getCurrentAudioTime(),
-                trackId: canonicalTrack?.id,
-                track: canonicalTrack,
-                timestamp: now,
-              },
-            },
-            { target: peerId },
-          )
-          .catch(() => {});
-      }
-
-      // Measure initial P2P latency
-      room
-        .ping(peerId)
-        .then((ms) => {
-          if (typeof ms === 'number' && !isNaN(ms)) {
-            useListenTogetherStore.getState().setLatency(Math.round(ms));
-          }
-        })
-        .catch(() => {});
-    });
-
-    // Peer leave: remove from live member list
-    room.onPeerLeave(({ peerId }) => {
-      const leftUserId = this.peerToUser.get(peerId);
-      this.peerToUser.delete(peerId);
-      if (leftUserId) {
-        const currentStore = useListenTogetherStore.getState();
-        const leftMember = currentStore.members.find((m) => m.id === leftUserId);
-        currentStore.removeMember(leftUserId);
-        if (leftMember) {
-          toast.info(`${leftMember.name} left the jam.`);
-        }
-      }
-    });
-
-    // Periodic P2P ping latency check
-    this.pingInterval = setInterval(() => {
-      if (!this.room) return;
-      const peerIds = Object.keys(this.room.getPeers());
-      if (peerIds.length > 0) {
-        this.room
-          .ping(peerIds[0])
-          .then((ms) => {
-            if (typeof ms === 'number' && !isNaN(ms)) {
-              useListenTogetherStore.getState().setLatency(Math.round(ms));
-            }
-          })
-          .catch(() => {});
-      }
-    }, 10000);
+    ws.onerror = () => {
+      // onclose immediately follows or triggers reconnect safely
+    };
   }
 
   async createRoom(
     hostName: string,
     initialTrack?: any,
-    allowGuestControl = true,
+    allowGuestControl = true
   ): Promise<string | null> {
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const code = generateJamRoomCode();
     const effectiveName = hostName.trim() || 'Listener';
-    useListenTogetherStore.getState().setUserName(effectiveName);
-    this.connectToRoom(code, true, effectiveName, initialTrack, allowGuestControl);
+    const store = useListenTogetherStore.getState();
+    store.setUserName(effectiveName);
+
+    this.latestSeqId = 0;
+    this.pendingInitialTrack = buildCanonicalJamTrack(initialTrack);
+    this.pendingInitialAllowGuest = allowGuestControl;
+
+    store.setRoomData({
+      roomCode: code,
+      isHost: true,
+      hostName: effectiveName,
+      hostId: store.userId,
+      allowGuestControl,
+      members: [
+        {
+          id: store.userId,
+          name: effectiveName,
+          isHost: true,
+          joinedAt: Date.now(),
+        },
+      ],
+      jamQueue: [],
+      currentTrack: this.pendingInitialTrack,
+    });
+    store.setConnecting(true);
+
+    this.openConnection(code, effectiveName);
     return code;
   }
 
   async joinRoom(code: string, memberName: string): Promise<boolean> {
-    const cleanCode = code.trim().replace(/[^0-9]/g, '');
-    if (cleanCode.length < 6) {
-      toast.error('Please enter a valid 6-digit room code.');
+    const cleanCode = code.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (!ROOM_CODE_REGEX.test(cleanCode)) {
+      toast.error('Please enter a valid 6-character room code.');
       return false;
     }
 
     const effectiveName = memberName.trim() || 'Listener';
-    useListenTogetherStore.getState().setUserName(effectiveName);
-    this.connectToRoom(cleanCode, false, effectiveName);
-    toast.success(`Joined Jam room: ${cleanCode}`);
+    const store = useListenTogetherStore.getState();
+    store.setUserName(effectiveName);
+
+    this.latestSeqId = 0;
+    this.pendingInitialTrack = null;
+
+    store.setRoomData({
+      roomCode: cleanCode,
+      isHost: false,
+      hostName: '',
+      hostId: '',
+      members: [
+        {
+          id: store.userId,
+          name: effectiveName,
+          isHost: false,
+          joinedAt: Date.now(),
+        },
+      ],
+      jamQueue: [],
+    });
+    store.setConnecting(true);
+
+    this.openConnection(cleanCode, effectiveName);
+    toast.success(`Joining Jam room: ${cleanCode}`);
     return true;
   }
 
   setAllowGuestControl(allow: boolean) {
     const store = useListenTogetherStore.getState();
     store.setAllowGuestControl(allow);
-    if (!store.isInRoom || !store.isHost || !this.sendJamActionFn) return;
-
-    const now = Date.now();
-    this.sendJamActionFn({
-      type: 'ROOM_SETTINGS',
-      payload: { allowGuestControl: allow },
-      senderId: store.userId,
-      senderName: store.userName,
-      seq: this.nextSeq(),
-      updatedAt: now,
-    }).catch(() => {});
+    if (!store.isInRoom || !store.isHost) return;
+    this.sendRaw({
+      type: 'SET_CONTROL_MODE',
+      sharedControl: allow,
+      controlMode: allow ? 'shared' : 'host-only',
+    });
   }
+
+  private lastPlaybackSendKey = '';
+  private lastPlaybackSendAt = 0;
 
   sendAction(action: JamActionType, payload: any) {
     const store = useListenTogetherStore.getState();
-    if (!store.isInRoom || !store.roomCode || !this.sendJamActionFn) return;
+    if (!store.isInRoom || !store.roomCode) return;
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!canControlRoom) return;
 
-    // Permission check: only Host or anyone when allowGuestControl is true
-    if (!store.isHost && !store.allowGuestControl && action !== 'ROOM_SETTINGS') {
+    if (action === 'TRACK_CHANGE' && payload?.track) {
+      const track = buildCanonicalJamTrack(payload.track);
+      if (!track) return;
+      this.sendRaw({
+        type: 'TRACK_CHANGE',
+        track,
+        isPlaying: payload.isPlaying !== undefined ? Boolean(payload.isPlaying) : true,
+        positionMs: Math.max(0, Math.round((Number(payload?.position) || 0) * 1000)),
+      });
       return;
     }
 
-    const now = Date.now();
-    this.lastKnownUpdatedAt = Math.max(this.lastKnownUpdatedAt, now);
+    const rawPosSec =
+      typeof payload?.position === 'number'
+        ? payload.position
+        : typeof payload?.currentTime === 'number'
+        ? payload.currentTime
+        : 0;
+    const positionMs = Math.max(0, Math.round(rawPosSec * 1000));
+    const isPlaying =
+      action === 'PLAY'
+        ? true
+        : action === 'PAUSE'
+        ? false
+        : typeof payload?.isPlaying === 'boolean'
+        ? payload.isPlaying
+        : true;
 
-    this.sendJamActionFn({
-      type: action,
-      payload,
-      senderId: store.userId,
-      senderName: store.userName,
-      seq: this.nextSeq(),
-      updatedAt: now,
-    }).catch(() => {});
+    const dedupeKey = `${action}:${isPlaying}:${payload?.trackId || ''}`;
+    const now = Date.now();
+    if (
+      action !== 'SEEK' &&
+      !payload?.heartbeat &&
+      dedupeKey === this.lastPlaybackSendKey &&
+      now - this.lastPlaybackSendAt < 180
+    ) {
+      return;
+    }
+    this.lastPlaybackSendKey = dedupeKey;
+    this.lastPlaybackSendAt = now;
+
+    this.sendRaw({
+      type: 'PLAYBACK_STATE',
+      isPlaying,
+      positionMs,
+      trackId: payload?.trackId,
+      heartbeat: Boolean(payload?.heartbeat),
+      expectedSeqId: payload?.expectedSeqId ?? this.latestSeqId,
+    });
+  }
+
+  addToJamQueue(track: Track | JamTrack): boolean {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || !store.roomCode) return false;
+    if (!store.isHost && !store.allowGuestControl) {
+      toast.info('Host-only control is active in this room.');
+      return false;
+    }
+    const canonical = buildCanonicalJamTrack(track);
+    if (!canonical) return false;
+    return this.sendRaw({ type: 'QUEUE_ADD', track: canonical });
+  }
+
+  removeFromJamQueue(queueItemId: string): boolean {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
+    return this.sendRaw({ type: 'QUEUE_REMOVE', queueItemId });
+  }
+
+  reorderJamQueue(fromIndex: number, toIndex: number): boolean {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
+    return this.sendRaw({ type: 'QUEUE_REORDER', fromIndex, toIndex });
+  }
+
+  playNextFromJamQueue(): boolean {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
+    return this.sendRaw({ type: 'QUEUE_NEXT' });
   }
 
   sendReaction(emoji: string) {
@@ -397,30 +623,23 @@ class ListenTogetherRelay {
     if (!store.isInRoom || !store.roomCode) return;
 
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-    const timestamp = Date.now();
-
-    if (this.sendReactionFn) {
-      this.sendReactionFn({
-        id,
-        emoji,
-        userName: store.userName,
-        senderId: store.userId,
-        timestamp,
-      }).catch(() => {});
-    }
+    this.sendRaw({ type: 'REACTION', emoji });
 
     store.addReaction({
       id,
       emoji,
       sender: store.userName,
-      timestamp,
+      timestamp: Date.now(),
     });
   }
 
   leaveRoom() {
-    this.teardownRoom();
+    this.activeRoomCode = null;
+    this.pendingInitialTrack = null;
+    this.latestSeqId = 0;
+    this.closeSocket(true);
     useListenTogetherStore.getState().leaveRoom();
-    toast.info('Left Listen Together session.');
+    toast.info('Left Jam session.');
   }
 }
 

@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { usePlayerStore, getTrackId, getTrackArt, Track } from '../../store/usePlayerStore';
 import { useUIStore, SavedQueueSession } from '../../store/useUIStore';
+import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 import { getCurrentAudioTime } from '../../hooks/useAudioPlayer';
 import { EqualizerBars } from './EqualizerBars';
 import { toast } from 'sonner';
@@ -54,6 +56,13 @@ export const QueueDrawer: React.FC = () => {
     reorderQueue,
     setQueue,
   } = usePlayerStore();
+
+  const {
+    isInRoom: isJamInRoom,
+    isHost: isJamHost,
+    allowGuestControl: isJamShared,
+    jamQueue,
+  } = useListenTogetherStore();
 
   const {
     openPlaylistModal,
@@ -574,6 +583,78 @@ export const QueueDrawer: React.FC = () => {
                     </div>
                   )}
                 </div>
+
+                {/* JAM COLLABORATIVE QUEUE (ACTIVE SESSION) */}
+                {isJamInRoom && (
+                  <div>
+                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300 mb-3">
+                      <span className="flex items-center gap-1.5">
+                        <Radio className="w-3.5 h-3.5" />
+                        Jam Queue ({jamQueue.length})
+                      </span>
+                      {(isJamHost || isJamShared) && jamQueue.length > 0 && (
+                        <button
+                          onClick={() => listenTogetherRelay.playNextFromJamQueue()}
+                          className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 cursor-pointer"
+                        >
+                          Play Next
+                        </button>
+                      )}
+                    </div>
+
+                    {jamQueue.length === 0 ? (
+                      <div className="p-3 rounded-xl bg-white/[0.03] border border-white/5 text-xs text-zinc-400">
+                        Jam Queue is empty. Use a track menu to add songs for everyone.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {jamQueue.map((item, idx) => (
+                          <div
+                            key={item.queueItemId}
+                            className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5"
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-semibold text-white truncate">{item.track.title}</p>
+                              <p className="text-[11px] text-zinc-400 truncate">
+                                {item.track.artist} · Added by {item.addedByName}
+                              </p>
+                            </div>
+                            {(isJamHost || isJamShared) && (
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => listenTogetherRelay.reorderJamQueue(idx, idx - 1)}
+                                  className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                                  title="Move Up"
+                                >
+                                  <ChevronUp className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === jamQueue.length - 1}
+                                  onClick={() => listenTogetherRelay.reorderJamQueue(idx, idx + 1)}
+                                  className="p-1 rounded text-zinc-400 hover:text-white hover:bg-white/10 disabled:opacity-30 cursor-pointer"
+                                  title="Move Down"
+                                >
+                                  <ChevronDown className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => listenTogetherRelay.removeFromJamQueue(item.queueItemId)}
+                                  className="p-1 rounded text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                  title="Remove"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {/* SECTION 2: UP NEXT (USER-ADDED QUEUE) */}
                 {userQueueItems.length > 0 && (

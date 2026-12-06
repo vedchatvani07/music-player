@@ -187,7 +187,7 @@ export function GDriveSyncModal({ isOpen, onClose }: GDriveSyncModalProps) {
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 15 }}
           transition={{ duration: 0.2 }}
-          className="relative w-full max-w-lg bg-zinc-900 border border-white/10 rounded-3xl p-6 sm:p-8 shadow-2xl overflow-hidden max-h-[90vh] overflow-y-auto"
+          className="relative w-full max-w-lg max-w-[92vw] bg-zinc-900 border border-white/10 rounded-3xl p-5 sm:p-7 shadow-2xl overflow-y-auto max-h-[85vh]"
         >
           {/* Header */}
           <div className="flex items-center justify-between pb-4 border-b border-white/10">
@@ -196,8 +196,8 @@ export function GDriveSyncModal({ isOpen, onClose }: GDriveSyncModalProps) {
                 <Cloud className="w-5 h-5 text-white" />
               </div>
               <div>
-                <h2 className="text-xl font-bold text-white tracking-tight">Database & Cloud Sync</h2>
-                <p className="text-xs text-zinc-400">Serverless SQLite + Google Drive (Bring Your Own Cloud)</p>
+                <h2 className="text-xl font-bold text-white tracking-tight">Library &amp; Cloud Sync</h2>
+                <p className="text-xs text-zinc-400">On-Device Library &amp; Google Drive Sync</p>
               </div>
             </div>
             <button
@@ -214,9 +214,9 @@ export function GDriveSyncModal({ isOpen, onClose }: GDriveSyncModalProps) {
               <div className="flex items-center gap-3">
                 <HardDrive className="w-5 h-5 text-amber-400" />
                 <div>
-                  <p className="text-xs font-semibold text-white">Local Storage: Serverless SQLite</p>
+                  <p className="text-xs font-semibold text-white">Local Storage: On-Device Library</p>
                   <p className="text-[11px] text-zinc-400">
-                    {isTauriEnvironment() ? 'database.sqlite on your SSD (0ms latency, zero cloud lag)' : 'Web Mode (IndexedDB + Local Bridge)'}
+                    {isTauriEnvironment() ? 'Stored directly on your device for instant loading' : 'Browser local storage & cloud sync'}
                   </p>
                 </div>
               </div>
@@ -331,11 +331,11 @@ export function GDriveSyncModal({ isOpen, onClose }: GDriveSyncModalProps) {
                   className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-medium transition-all active:scale-95 cursor-pointer"
                 >
                   <FileDown className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>Export .sqlite</span>
+                  <span>Export Backup</span>
                 </button>
                 <label className="flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-white text-xs font-medium transition-all active:scale-95 cursor-pointer">
                   <FileUp className="w-3.5 h-3.5 text-zinc-400" />
-                  <span>Import .sqlite</span>
+                  <span>Import Backup</span>
                   <input
                     type="file"
                     accept=".sqlite,.db"

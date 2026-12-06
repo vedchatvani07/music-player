@@ -172,27 +172,18 @@ export const ShipStyle: React.FC<LyricStyleProps> = ({
 
   return (
     <div
-      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none ${
+      className={`relative w-full h-full flex items-center justify-center overflow-hidden select-none bg-transparent ${
         className || ''
       }`}
       style={{ perspective: '1000px' }}
     >
-      {/* ── 1. Living Ocean Water Canvas Surface ── */}
+      {/* ── 1. Living Ocean Water Canvas Surface (Fully Transparent Over Living Cover) ── */}
       <canvas
         ref={waterCanvasRef}
         className="absolute inset-0 w-full h-full pointer-events-none opacity-85 z-0"
       />
 
-      {/* ── 2. Subtle Ocean Horizon Fog / Mist Gradient ── */}
-      <div
-        className="absolute inset-0 pointer-events-none z-[1]"
-        style={{
-          background:
-            'linear-gradient(to top, rgba(9, 10, 14, 0.75) 0%, rgba(9, 10, 14, 0.15) 50%, rgba(9, 10, 14, 0.85) 100%)',
-        }}
-      />
-
-      {/* ── 3. Cohesive Tilted Waterline Stage Container (Clean, Coherent Layout) ── */}
+      {/* ── 2. Cohesive Tilted Waterline Stage Container (Clean, Coherent Layout) ── */}
       <div
         ref={stageRef}
         className="relative z-10 flex flex-col items-center justify-center p-6 md:p-10 max-w-4xl transition-transform duration-100 ease-out will-change-transform"

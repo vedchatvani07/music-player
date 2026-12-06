@@ -149,7 +149,7 @@ export function ImportPlaylistModal({ isOpen, onClose, targetPlaylistId, targetP
       const validTracks: any[] = [];
       const total = data.tracks.length;
 
-      setProgressMsg(`Matching ${total} tracks with streaming engine...`);
+      setProgressMsg(`Finding ${total} songs in MELØ...`);
 
       // Concurrently resolve tracks in batches of 5 using DirectMusicProvider
       const { DirectMusicProvider } = await import('../../lib/providers/DirectMusicProvider');
@@ -265,8 +265,8 @@ export function ImportPlaylistModal({ isOpen, onClose, targetPlaylistId, targetP
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-md animate-in fade-in duration-200">
-      <div className="bg-zinc-950/90 border border-white/10 rounded-2xl w-full max-w-md overflow-hidden shadow-2xl backdrop-blur-2xl">
-        <div className="flex items-center justify-between p-5 border-b border-white/10">
+      <div className="bg-zinc-950/90 border border-white/10 rounded-2xl w-full max-w-md max-w-[92vw] max-h-[85vh] flex flex-col overflow-hidden shadow-2xl backdrop-blur-2xl">
+        <div className="shrink-0 flex items-center justify-between p-5 border-b border-white/10">
           <div className="flex items-center gap-2.5">
             <div className="p-2 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
               <Sparkles className="w-4 h-4" />
@@ -285,7 +285,7 @@ export function ImportPlaylistModal({ isOpen, onClose, targetPlaylistId, targetP
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
           <form onSubmit={handleImport} className="space-y-3">
             {/* Destination Selection */}
             <div className="space-y-1.5">
@@ -299,12 +299,12 @@ export function ImportPlaylistModal({ isOpen, onClose, targetPlaylistId, targetP
                 disabled={isLoading}
                 className="w-full bg-white/5 border border-white/10 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-amber-400/60 focus:bg-white/10 transition-all font-medium cursor-pointer"
               >
-                <option value="new" className="bg-zinc-900 text-white font-medium">✨ Create as New Playlist (auto-named)</option>
+                <option value="new" className="bg-zinc-900 text-white font-medium">Create as New Playlist</option>
                 {playlists && playlists.length > 0 && (
                   <optgroup label="Merge into Existing Playlist" className="bg-zinc-900 text-zinc-400">
                     {playlists.map((pl: any) => (
                       <option key={pl._id || pl.id} value={pl._id || pl.id} className="bg-zinc-900 text-white font-medium">
-                        📥 Add to "{pl.name}" ({pl.tracks?.length || 0} songs)
+                        Add to "{pl.name}" ({pl.tracks?.length || 0} songs)
                       </option>
                     ))}
                   </optgroup>

@@ -1,13 +1,21 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Radio, Check, Sparkles, ChevronUp, Music2, RefreshCcw, Settings, Zap } from 'lucide-react';
-import { usePlayerStore, TrackAvailableSource } from '../../store/usePlayerStore';
+import { Radio, Check, Sparkles, ChevronUp, Music2, RefreshCcw, Settings, Zap, Download, Loader2 } from 'lucide-react';
+import { usePlayerStore, TrackAvailableSource, getTrackId } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
 import { switchCurrentTrackSource, probeAvailableSources } from '../../hooks/useAudioPlayer';
+import { downloadTrackAsFlac, normalizeExternalAddonBaseUrl } from '../../lib/externalLosslessAddon';
+import {
+  useDownloadProgressStore,
+  getActiveDownloadForTrack,
+  formatDownloadMegabytes,
+  matchLocalFlacEntry,
+} from '../../store/useDownloadProgressStore';
 
 export function AudioSourceSwitcher({ className = '' }: { className?: string }) {
   const [isOpen, setIsOpen] = useState(false);
   const [isProbing, setIsProbing] = useState(false);
+  const [flacStatus, setFlacStatus] = useState<'idle' | 'downloading' | 'saved'>('idle');
   const containerRef = useRef<HTMLDivElement>(null);
 
   const {
@@ -18,6 +26,13 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     preferredAudioProfile,
   } = usePlayerStore();
   const openSettingsModal = useUIStore((s) => s.openSettingsModal);
+  const externalLosslessUrl = useUIStore((s) => s.externalLosslessUrl);
+  const externalLosslessQuality = useUIStore((s) => s.externalLosslessQuality);
+  const hasConfiguredLossless = Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
+  const activeDownloads = useDownloadProgressStore((s) => s.activeDownloads);
+  const downloadedFlacs = useDownloadProgressStore((s) => s.downloadedFlacs);
+  const activeProgress = getActiveDownloadForTrack(activeDownloads, currentTrack);
+  const localFlacMatch = matchLocalFlacEntry(currentTrack, downloadedFlacs);
 
   // Close dropup when clicking outside
   useEffect(() => {
@@ -35,8 +50,11 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
   if (!currentTrack) return null;
 
   const isLiveRadio = Boolean((currentTrack as any).isLiveRadio || currentTrack.provider === 'radio');
+  const isLocalFlac = Boolean((currentTrack as any).isLocalFlac || currentTrack.provider === 'local_flac');
   const currentDisplayLabel = isLiveRadio
     ? 'Live Radio'
+    : isLocalFlac
+    ? 'Local FLAC'
     : (activeStreamIdentity?.sourceLabel || activeStreamSource || 'YouTube Music');
 
   const handleManualProbe = async (e: React.MouseEvent) => {
@@ -54,6 +72,49 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     if (isLiveRadio) return;
     setIsOpen(false);
     await switchCurrentTrackSource(sourceId);
+  };
+
+  useEffect(() => {
+    setFlacStatus('idle');
+  }, [currentTrack?.id, currentTrack?.title]);
+
+  const handleDownloadFlac = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!currentTrack || flacStatus === 'downloading' || isLiveRadio) return;
+    if (localFlacMatch) {
+      const { toast } = await import('sonner');
+      toast.success('Already saved as Local FLAC');
+      return;
+    }
+    const trackKey = getTrackId(currentTrack) || currentTrack.providerTrackId || currentTrack.id;
+    const progressStore = useDownloadProgressStore.getState();
+    setFlacStatus('downloading');
+    if (trackKey) {
+      progressStore.setProgress({
+        trackId: trackKey,
+        kind: 'flac',
+        bytesDownloaded: 0,
+        totalBytes: 0,
+        percent: 0,
+      });
+    }
+    try {
+      const { toast } = await import('sonner');
+      const res = await downloadTrackAsFlac(currentTrack);
+      if (res.ok) {
+        await progressStore.refreshFlacIndex();
+        setFlacStatus('saved');
+        toast.success('Saved FLAC to Downloads');
+        setTimeout(() => setFlacStatus('idle'), 3000);
+      } else {
+        setFlacStatus('idle');
+        toast.error(res.error || 'Could not download FLAC for this song');
+      }
+    } catch {
+      setFlacStatus('idle');
+    } finally {
+      if (trackKey) progressStore.clearProgress(trackKey);
+    }
   };
 
   return (
@@ -129,13 +190,38 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                   <Check className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                 </div>
               ) : availableSourcesForCurrentTrack && availableSourcesForCurrentTrack.length > 0 ? (
-                availableSourcesForCurrentTrack.map((source: TrackAvailableSource) => {
+                (() => {
+                  const displayedSources = [...availableSourcesForCurrentTrack];
+                  const addonIdx = displayedSources.findIndex((s) => s.id === 'lossless_addon');
+                  if (hasConfiguredLossless) {
+                    const addonEntry: TrackAvailableSource = {
+                      id: 'lossless_addon',
+                      label: 'Lossless Server',
+                      qualityTag:
+                        externalLosslessQuality === 'LOSSLESS'
+                          ? 'Lossless • FLAC'
+                          : 'High • 320 kbps',
+                      name: 'Lossless Server',
+                      quality:
+                        externalLosslessQuality === 'LOSSLESS'
+                          ? 'Lossless • FLAC'
+                          : 'High • 320 kbps',
+                      latencyMs: 180,
+                    };
+                    if (addonIdx >= 0) displayedSources[addonIdx] = addonEntry;
+                    else displayedSources.push(addonEntry);
+                  } else if (addonIdx >= 0) {
+                    displayedSources.splice(addonIdx, 1);
+                  }
+
+                  return displayedSources.map((source: TrackAvailableSource) => {
                   const curSourceId = activeStreamIdentity?.sourceId;
                   const isActive = curSourceId
                     ? curSourceId === source.id
                     : (activeStreamSource && activeStreamSource.toLowerCase().includes(source.id.toLowerCase())) ||
                       (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD' || activeStreamSource?.includes('YouTube'))) ||
                       (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
+                      (source.id === 'lossless_addon' && activeStreamSource?.includes('Lossless')) ||
                       (source.id === 'offline' && activeStreamSource?.includes('Offline')) ||
                       (source.id === 'soundcloud' && activeStreamSource?.includes('SoundCloud')) ||
                       (source.id === 'bandcamp' && activeStreamSource?.includes('Bandcamp')) ||
@@ -174,7 +260,8 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       </div>
                     </button>
                   );
-                })
+                });
+                })()
               ) : (
                 // Default sources while probing
                 <>
@@ -208,9 +295,65 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       </div>
                     </div>
                   </button>
+
+                  {hasConfiguredLossless && (
+                    <button
+                      onClick={() => handleSelectSource('lossless_addon')}
+                      className="w-full flex items-center justify-between p-2 rounded-xl text-left bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 text-zinc-300 hover:text-white cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-white/10 text-zinc-400 shrink-0">
+                          <Sparkles className="w-3.5 h-3.5" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold truncate">Lossless Server</p>
+                          <p className="text-[10px] text-zinc-400">
+                            {externalLosslessQuality === 'LOSSLESS' ? 'Lossless • FLAC' : 'High • 320 kbps'}
+                          </p>
+                        </div>
+                      </div>
+                    </button>
+                  )}
                 </>
               )}
             </div>
+
+            {/* Download FLAC Action (Visible When External Server Is Configured) */}
+            {!isLiveRadio && !isLocalFlac && hasConfiguredLossless && (
+              <div className="mt-2 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={handleDownloadFlac}
+                  disabled={flacStatus === 'downloading'}
+                  title="Download this track in FLAC to your Downloads folder"
+                  className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:opacity-65 ${
+                    flacStatus === 'saved'
+                      ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
+                      : 'bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/25 text-cyan-200'
+                  }`}
+                >
+                  <span className="flex items-center gap-2">
+                    {flacStatus === 'downloading' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+                    ) : flacStatus === 'saved' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    ) : (
+                      <Download className="w-3.5 h-3.5 text-cyan-300" />
+                    )}
+                    <span>
+                      {flacStatus === 'downloading' || activeProgress?.kind === 'flac'
+                        ? activeProgress?.kind === 'flac'
+                          ? `FLAC ${formatDownloadMegabytes(activeProgress.bytesDownloaded, activeProgress.totalBytes)}`
+                          : 'Downloading...'
+                        : flacStatus === 'saved' || localFlacMatch
+                        ? 'Local FLAC Saved'
+                        : 'Download FLAC'}
+                    </span>
+                  </span>
+                  <span className="text-[10px] font-medium text-white/50">FLAC</span>
+                </button>
+              </div>
+            )}
 
             {/* Footer Tip */}
             <div className="mt-2 pt-2 border-t border-white/5 flex items-center justify-between text-[10px] text-zinc-400 px-0.5">

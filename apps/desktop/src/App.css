@@ -34,10 +34,12 @@
 }
 
 /* Native App Desktop Styling */
-html, body {
+html, body, #root {
   user-select: none;
   -webkit-user-select: none;
   -webkit-user-drag: none;
+  max-width: 100%;
+  overflow-x: hidden;
   overflow: hidden; /* App layout handles scrolling */
 }
 

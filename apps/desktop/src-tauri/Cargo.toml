@@ -25,12 +25,13 @@ reqwest = { version = "0.12", features = ["json", "stream"] }
 tokio = { version = "1", features = ["full"] }
 http = "1"
 tauri-plugin-global-shortcut = "2"
+tauri-plugin-single-instance = "2"
 
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]
 codegen-units = 1
-lto = false
-opt-level = 3
+lto = true
+opt-level = "z"
 panic = "abort"
 strip = true

@@ -126,9 +126,9 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
     toggleRepeatMode();
     const nextMode = repeatMode === 'off' ? 'all' : repeatMode === 'all' ? 'one' : 'off';
     if (nextMode === 'all') {
-      toast.success('Repeat All enabled', { icon: '🔁' });
+      toast.success('Repeat All enabled');
     } else if (nextMode === 'one') {
-      toast.success('Repeat Current Track enabled', { icon: '🔂' });
+      toast.success('Repeat Current Track enabled');
     } else {
       toast.info('Repeat disabled');
     }
@@ -404,7 +404,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
           }}
         />
         {/* ── Left Section: Track Info, Favorite & 3-Dots Menu ──────────── */}
-        <div className="w-[25%] max-w-[240px] flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
+        <div className="w-[30%] sm:w-[26%] max-w-[240px] flex items-center gap-2 sm:gap-2.5 min-w-0 shrink-0">
           {/* Clickable Album Thumbnail (Opens Now Playing) */}
           <div
             onClick={toggleNowPlaying}
@@ -629,13 +629,13 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
         </div>
 
         {/* ── Center Section: Controls & Aesthetic Zigzag Progress Bar ── */}
-        <div className="flex flex-col items-center justify-center flex-1 min-w-[240px] max-w-lg px-2 sm:px-4 gap-0.5 min-w-0 overflow-hidden">
+        <div className="flex flex-col items-center justify-center flex-1 min-w-0 max-w-lg px-2 sm:px-4 gap-0.5 overflow-hidden">
           {/* Playback Button Row */}
-          <div className="flex items-center gap-3 sm:gap-4 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
             {/* Shuffle */}
             <button
               onClick={toggleShuffle}
-              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
                 isShuffle
                   ? 'text-primary'
                   : 'text-zinc-400 hover:text-white'
@@ -648,7 +648,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
             {/* Auto-DJ Infinite Radio */}
             <button
               onClick={toggleAutoplay}
-              className={`p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
+              className={`hidden md:inline-flex p-1.5 rounded-lg transition-all duration-200 hover:scale-110 active:scale-95 ${
                 isAutoplayEnabled
                   ? 'text-cyan-400 bg-cyan-500/15 border border-cyan-500/30'
                   : 'text-zinc-500 hover:text-zinc-300'

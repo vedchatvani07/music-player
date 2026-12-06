@@ -62,7 +62,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     emoji: '⭐',
     accentColor: '#FFEB3B',
     words: [
-      'star', 'stars', 'sky', 'skies', 'galaxy', 'space', 'universe', 'cosmos',
+      'star', 'stars', 'starboy', 'superstar', 'galaxy', 'space', 'universe', 'cosmos',
       'starlight', 'astronomy', 'planet', 'planets', 'shining'
     ],
   },
@@ -71,8 +71,8 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     emoji: '☁️',
     accentColor: '#B0BEC5',
     words: [
-      'cloud', 'clouds', 'cloudy', 'fog', 'foggy', 'mist', 'misty', 'haze',
-      'overcast', 'grey', 'gray', 'vapor', 'skyline'
+      'cloud', 'clouds', 'cloudy', 'sky', 'skies', 'fog', 'foggy', 'mist', 'misty', 'haze',
+      'overcast', 'grey', 'gray', 'vapor', 'skyline', 'air'
     ],
   },
   {
@@ -80,7 +80,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     emoji: '❄️',
     accentColor: '#81D4FA',
     words: [
-      'snow', 'snowing', 'snowy', 'cold', 'colder', 'coldest', 'ice', 'icy',
+      'snow', 'snowing', 'snowy', 'cold', 'colder', 'coldest',
       'freeze', 'freezing', 'frozen', 'winter', 'frost', 'frosty', 'chill', 'chilly',
       'polar', 'glacier', 'blizzard'
     ],
@@ -160,13 +160,16 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     id: 'broken_heart',
     emoji: '💔',
     accentColor: '#D50000',
-    words: ['heartbreak', 'heartbroken', 'broken', 'breakup', 'cheater', 'betray', 'betrayed'],
+    words: [
+      'heartbreak', 'heartbroken', 'broken', 'breakup', 'cheater', 'betray', 'betrayed',
+      'pain', 'hurt', 'hurting', 'hurts', 'ache', 'aching', 'shatter', 'shattered'
+    ],
   },
   {
     id: 'sparkling_heart',
-    emoji: '💖',
+    emoji: '❤️',
     accentColor: '#FF4081',
-    words: ['beloved', 'darling', 'honey', 'sweetheart', 'precious', 'cherish'],
+    words: ['beloved', 'darling', 'honey', 'sweetheart', 'precious', 'cherish', 'baby', 'babe'],
   },
   {
     id: 'kiss',
@@ -184,7 +187,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     id: 'baby',
     emoji: '👶',
     accentColor: '#FFB74D',
-    words: ['baby', 'babe', 'babies', 'infant', 'child', 'kid', 'kids'],
+    words: ['babies', 'infant', 'child', 'kid', 'kids'],
   },
   {
     id: 'angel',
@@ -248,18 +251,18 @@ const EMOJI_GROUPS: EmojiGroup[] = [
   },
   {
     id: 'crying',
-    emoji: '😢',
+    emoji: '😭',
     accentColor: '#29B6F6',
     words: [
       'cry', 'crying', 'cried', 'tear', 'tears', 'weep', 'weeping', 'wept',
-      'sad', 'sadness', 'sorrow', 'grief', 'lonely', 'loneliness', 'alone'
+      'sob', 'sobbing', 'sad', 'sadness', 'sorrow', 'grief', 'lonely', 'loneliness', 'alone'
     ],
   },
   {
     id: 'blood',
     emoji: '🩸',
     accentColor: '#D50000',
-    words: ['blood', 'bleed', 'bleeding', 'bled', 'wound', 'wounds', 'hurt', 'hurting', 'pain', 'scar', 'scars', 'ache'],
+    words: ['blood', 'bleed', 'bleeding', 'bled', 'wound', 'wounds'],
   },
   {
     id: 'brain',
@@ -357,28 +360,25 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     words: ['radio', 'stereo', 'broadcast', 'frequency', 'station'],
   },
   {
-    id: 'dance',
-    emoji: '💃',
-    accentColor: '#FF4081',
-    words: ['dance', 'dancing', 'danced', 'dancer', 'dancers', 'groove', 'boogie', 'move', 'moving'],
-  },
-  {
     id: 'disco',
     emoji: '🪩',
     accentColor: '#E0E0E0',
-    words: ['club', 'disco', 'nightclub', 'party', 'floor', 'lights', 'rave'],
+    words: [
+      'dance', 'dancing', 'danced', 'dancer', 'dancers', 'groove', 'boogie',
+      'club', 'disco', 'nightclub', 'party', 'parties', 'floor', 'rave', 'weekend'
+    ],
   },
   {
     id: 'celebrate',
-    emoji: '🎉',
+    emoji: '🥂',
     accentColor: '#FFD600',
-    words: ['party', 'parties', 'celebrate', 'celebration', 'confetti', 'cheers', 'cheer', 'festival'],
+    words: ['celebrate', 'celebration', 'confetti', 'cheers', 'cheer', 'festival', 'champagne', 'toast'],
   },
   {
     id: 'wine',
     emoji: '🍷',
     accentColor: '#880E4F',
-    words: ['wine', 'redwine', 'champagne', 'toast', 'sip', 'sipping', 'glass'],
+    words: ['wine', 'redwine', 'merlot'],
   },
   {
     id: 'beer',
@@ -387,10 +387,14 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     words: ['beer', 'beers', 'ale', 'brew', 'pub', 'bar'],
   },
   {
-    id: 'cocktail',
-    emoji: '🍸',
+    id: 'cup_drink',
+    emoji: '🥤',
     accentColor: '#26A69A',
-    words: ['drink', 'drinking', 'drank', 'drunk', 'cocktail', 'liquor', 'alcohol', 'shot', 'shots', 'bottle', 'bottles'],
+    words: [
+      'cup', 'cups', 'drink', 'drinks', 'drinking', 'drank', 'drunk', 'sip', 'sipping',
+      'pour', 'pouring', 'poured', 'henny', 'cocktail', 'liquor', 'alcohol',
+      'shot', 'shots', 'bottle', 'bottles', 'lean', 'sprite', 'doublecup'
+    ],
   },
   {
     id: 'smoke',
@@ -402,7 +406,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     id: 'coffee',
     emoji: '☕',
     accentColor: '#795548',
-    words: ['coffee', 'tea', 'cup', 'cups', 'cafe', 'espresso', 'mug'],
+    words: ['coffee', 'tea', 'cafe', 'espresso', 'mug', 'latte'],
   },
   {
     id: 'pill',
@@ -414,21 +418,14 @@ const EMOJI_GROUPS: EmojiGroup[] = [
   // ── 5. Motion, Travel & Places ───────────────────────────────────────────────
   {
     id: 'car',
-    emoji: '🚗',
-    accentColor: '#F44336',
-    words: ['car', 'cars', 'auto', 'automobile', 'vehicle', 'truck', 'wheels', 'engine'],
-  },
-  {
-    id: 'racecar',
     emoji: '🏎️',
     accentColor: '#FF1744',
-    words: ['drive', 'driving', 'drove', 'speed', 'speeding', 'fast', 'faster', 'race', 'racing', 'whip', 'ride', 'riding'],
-  },
-  {
-    id: 'road',
-    emoji: '🛣️',
-    accentColor: '#78909C',
-    words: ['road', 'roads', 'street', 'streets', 'highway', 'freeway', 'lane', 'avenue', 'path', 'route', 'track', 'miles'],
+    words: [
+      'car', 'cars', 'auto', 'automobile', 'vehicle', 'truck', 'wheel', 'wheels', 'engine',
+      'drive', 'driving', 'drove', 'speed', 'speeding', 'fast', 'faster', 'race', 'racing',
+      'whip', 'ride', 'riding', 'lane', 'lanes', 'road', 'roads', 'street', 'streets',
+      'highway', 'freeway', 'avenue'
+    ],
   },
   {
     id: 'plane',
@@ -493,59 +490,48 @@ const EMOJI_GROUPS: EmojiGroup[] = [
 
   // ── 6. Time, Money & Luxury ──────────────────────────────────────────────────
   {
-    id: 'clock',
-    emoji: '⏰',
-    accentColor: '#FF5252',
-    words: [
-      'time', 'clock', 'clocks', 'watch', 'watches', 'hour', 'hours', 'minute',
-      'minutes', 'second', 'seconds', 'tick', 'ticking', 'alarm', 'timer', 'soon'
-    ],
-  },
-  {
     id: 'hourglass',
     emoji: '⏳',
     accentColor: '#CE93D8',
     words: [
-      'wait', 'waiting', 'waited', 'delay', 'pause', 'slow', 'slows', 'slowly',
-      'forever', 'eternity', 'always', 'never', 'later', 'memory', 'memories',
-      'remember', 'forget'
+      'time', 'wait', 'waiting', 'waited', 'hour', 'hours', 'minute', 'minutes',
+      'second', 'seconds', 'clock', 'clocks', 'forever', 'eternity', 'always',
+      'never', 'late', 'later', 'delay', 'pause', 'slow', 'slows', 'slowly',
+      'soon', 'tick', 'ticking', 'tomorrow', 'yesterday'
     ],
   },
   {
     id: 'money',
-    emoji: '💵',
+    emoji: '💸',
     accentColor: '#00E676',
-    words: ['money', 'cash', 'dollar', 'dollars', 'bill', 'bills', 'pay', 'paying', 'paid', 'currency'],
-  },
-  {
-    id: 'moneybag',
-    emoji: '💰',
-    accentColor: '#FFD700',
-    words: ['rich', 'wealth', 'wealthy', 'fortune', 'treasure', 'bank', 'loot', 'bag', 'bags'],
-  },
-  {
-    id: 'coin',
-    emoji: '🪙',
-    accentColor: '#FFC107',
-    words: ['coin', 'coins', 'penny', 'cent', 'cents', 'goldcoin'],
+    words: [
+      'money', 'cash', 'bands', 'dollar', 'dollars', 'bill', 'bills', 'pay', 'paying', 'paid',
+      'rich', 'wealth', 'wealthy', 'fortune', 'spend', 'spending', 'spent', 'currency', 'bag', 'bags'
+    ],
   },
   {
     id: 'diamond',
     emoji: '💎',
     accentColor: '#00E5FF',
-    words: ['diamond', 'diamonds', 'jewel', 'jewels', 'gem', 'gems', 'crystal', 'shine', 'flawless'],
+    words: ['diamond', 'diamonds', 'ice', 'icy', 'vvs', 'jewel', 'jewels', 'gem', 'gems', 'crystal', 'flawless'],
+  },
+  {
+    id: 'chains_ice',
+    emoji: '⛓️',
+    accentColor: '#CBD5E1',
+    words: ['chain', 'chains', 'necklace', 'wrist', 'patek', 'rolex'],
   },
   {
     id: 'gold',
     emoji: '👑',
     accentColor: '#FFD700',
-    words: ['gold', 'golden', 'trophy', 'champion', 'champ', 'winner', 'victory', 'first'],
+    words: ['king', 'kings', 'queen', 'queens', 'crown', 'throne', 'gold', 'golden', 'royalty', 'royal', 'trophy', 'champion', 'winner', 'boss', 'legend'],
   },
   {
     id: 'ring',
     emoji: '💍',
     accentColor: '#80DEEA',
-    words: ['ring', 'rings', 'wedding', 'marry', 'married', 'diamondring'],
+    words: ['rings', 'wedding', 'marry', 'married', 'diamondring'],
   },
   {
     id: 'sparkles',
@@ -559,7 +545,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     id: 'phone',
     emoji: '📱',
     accentColor: '#42A5F5',
-    words: ['phone', 'phones', 'call', 'calling', 'called', 'ring', 'ringing', 'cell', 'cellular'],
+    words: ['phone', 'phones', 'call', 'calling', 'called', 'ring', 'ringing', 'cell', 'cellular', 'text', 'texting', 'message', 'messages', 'voicemail'],
   },
   {
     id: 'message',
@@ -589,7 +575,7 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     id: 'lock',
     emoji: '🔒',
     accentColor: '#90A4AE',
-    words: ['lock', 'locks', 'locked', 'chain', 'chains', 'trap', 'trapped', 'cage', 'secret', 'secrets'],
+    words: ['lock', 'locks', 'locked', 'trap', 'trapped', 'cage', 'secret', 'secrets'],
   },
   {
     id: 'key',
@@ -608,6 +594,74 @@ const EMOJI_GROUPS: EmojiGroup[] = [
     emoji: '🎆',
     accentColor: '#FF4081',
     words: ['firework', 'fireworks', 'celebrate'],
+  },
+
+  // ── Expressive Mood & Lyrical Vocabulary Expansion ────────────────────────────
+  {
+    id: 'love_hands',
+    emoji: '❤️',
+    accentColor: '#F472B6',
+    words: ['babe', 'hold', 'holding', 'embrace', 'mine', 'yours', 'belong', 'together'],
+  },
+  {
+    id: 'wilt_heartache',
+    emoji: '🥀',
+    accentColor: '#FB7185',
+    words: ['fade', 'faded', 'fading', 'wither', 'regret', 'sorry', 'goodbye', 'bye', 'gone', 'lost', 'empty', 'numb', 'scar', 'scars'],
+  },
+  {
+    id: 'hype_lit',
+    emoji: '🔥',
+    accentColor: '#FB923C',
+    words: ['lit', 'fever', 'heat', 'crazy', 'wild', 'savage', 'iconic', 'unreal', 'insane', 'alive', 'tonight'],
+  },
+  {
+    id: 'shades_style',
+    emoji: '🕶️',
+    accentColor: '#94A3B8',
+    words: ['shade', 'shades', 'sunglasses', 'switch', 'tinted', 'cool', 'stunt', 'flex'],
+  },
+  {
+    id: 'mask_drama',
+    emoji: '🎭',
+    accentColor: '#C084FC',
+    words: ['lie', 'lies', 'lying', 'lied', 'fake', 'mask', 'masks', 'pretend', 'acting', 'drama', 'twofaced', 'rumor', 'truth'],
+  },
+  {
+    id: 'cosmic_dizzy',
+    emoji: '💭',
+    accentColor: '#C084FC',
+    words: ['dream', 'dreams', 'dreaming', 'dreamt', 'float', 'floating', 'dizzy', 'aura', 'thoughts', 'mind', 'imagine'],
+  },
+  {
+    id: 'eyes_secret',
+    emoji: '👀',
+    accentColor: '#A78BFA',
+    words: ['eyes', 'eye', 'look', 'looking', 'stare', 'staring', 'watch', 'watching', 'see', 'seeing', 'seen', 'hide', 'hiding', 'whisper', 'blind'],
+  },
+  {
+    id: 'rain_weather',
+    emoji: '🌧️',
+    accentColor: '#38BDF8',
+    words: ['rain', 'raining', 'rainy', 'storm', 'storms', 'stormy', 'pouring', 'drizzle', 'wet', 'thunderstorm'],
+  },
+  {
+    id: 'butterfly_freedom',
+    emoji: '🦋',
+    accentColor: '#34D399',
+    words: ['fly', 'flying', 'flew', 'wings', 'wing', 'free', 'freedom', 'butterfly', 'butterflies', 'escape', 'soar', 'soaring', 'high', 'higher'],
+  },
+  {
+    id: 'black_heart',
+    emoji: '🖤',
+    accentColor: '#94A3B8',
+    words: ['dark', 'darkness', 'black', 'shadow', 'shadows', 'midnight', 'demon', 'demons', 'sin', 'void', 'velvet'],
+  },
+  {
+    id: 'music_groove',
+    emoji: '🎵',
+    accentColor: '#F43F5E',
+    words: ['music', 'song', 'songs', 'sing', 'singing', 'sang', 'beat', 'beats', 'rhythm', 'melody', 'chorus', 'radio', 'stereo', 'bass', 'vibe', 'vibes', 'tune'],
   },
 ];
 

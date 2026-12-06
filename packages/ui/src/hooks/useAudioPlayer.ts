@@ -11,6 +11,22 @@ import { create } from 'zustand';
 import { useListenTogetherStore } from '../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
 import { isApplyingRemoteSync } from './useListenTogetherSync';
+import { useUIStore } from '../store/useUIStore';
+import {
+  recordFeedback,
+  recordSessionTrack,
+  recordSessionTransition,
+  normalizeArtistKey,
+} from '../lib/recEngine';
+import {
+  normalizeExternalAddonBaseUrl,
+  resolveExternalLosslessStream,
+  prefetchExternalLosslessStream,
+} from '../lib/externalLosslessAddon';
+import {
+  useDownloadProgressStore,
+  matchLocalFlacEntry,
+} from '../store/useDownloadProgressStore';
 
 // ── Persistent Dual-Audio Nodes & Web Audio Engine ────────────────────────
 let audioA: HTMLAudioElement | null = null;
@@ -88,6 +104,66 @@ export function meloLog(tag: string, detail: any) {
 const recoveryAttemptMap = new Map<string, number>();
 const melostreamRecoveryAttemptMap = new Map<string, number>();
 let lastSessionSaveTime = 0;
+
+let activePlayFeedback: {
+  trackId: string;
+  artistKey: string;
+  title: string;
+  tags: string[];
+  maxTimeSec: number;
+  durationSec: number;
+  completed: boolean;
+} | null = null;
+
+function initActivePlayFeedback(track: Track | null) {
+  if (!track) {
+    activePlayFeedback = null;
+    return;
+  }
+  const trackId = getTrackId(track);
+  if (!trackId) {
+    activePlayFeedback = null;
+    return;
+  }
+  activePlayFeedback = {
+    trackId,
+    artistKey: normalizeArtistKey(track.artist),
+    title: track.title || '',
+    tags: track.album ? [track.album] : [],
+    maxTimeSec: 0,
+    durationSec: Number(track.duration) || 0,
+    completed: false,
+  };
+}
+
+function markActivePlayCompleted(track: Track | null) {
+  if (!track) return;
+  const trackId = getTrackId(track);
+  if (!trackId) return;
+  if (!activePlayFeedback || activePlayFeedback.trackId !== trackId) {
+    initActivePlayFeedback(track);
+  }
+  if (activePlayFeedback && !activePlayFeedback.completed) {
+    activePlayFeedback.completed = true;
+    recordFeedback({
+      trackId: activePlayFeedback.trackId,
+      artistKey: activePlayFeedback.artistKey,
+      title: activePlayFeedback.title,
+      tags: activePlayFeedback.tags,
+      type: 'complete',
+    });
+    recordSessionTrack({
+      id: activePlayFeedback.trackId,
+      title: track.title || activePlayFeedback.title,
+      artist: track.artist || '',
+      album: track.album,
+      duration: Number(track.duration) || activePlayFeedback.durationSec || undefined,
+      bpm: track.bpm,
+      genres: track.genres,
+      skipped: false,
+    });
+  }
+}
 
 function maybeSaveSessionSnapshot(force = false) {
   const now = Date.now();
@@ -203,7 +279,7 @@ function startPlaybackStallWatchdog(track: Track | null) {
 
 function isJamFollowerLocked(): boolean {
   const jam = useListenTogetherStore.getState();
-  return jam.isInRoom && !jam.isHost && !jam.allowGuestControl;
+  return jam.isInRoom && !jam.isHost && !jam.allowGuestControl && jam.controlMode !== 'shared';
 }
 
 async function checkAndPreloadNextTrack() {
@@ -458,11 +534,32 @@ export async function tryResolveJioSaavn(cleanTrack: Track, timeoutMs = 3000): P
 
 const sourceProbeCache = new Map<string, any[]>();
 
+function syncLosslessOptionInSources(sources: any[]) {
+  const { externalLosslessUrl, externalLosslessQuality } = useUIStore.getState();
+  const base = normalizeExternalAddonBaseUrl(externalLosslessUrl);
+  const idx = sources.findIndex((s) => s.id === 'lossless_addon');
+  if (base) {
+    const entry = {
+      id: 'lossless_addon',
+      name: 'Lossless Server',
+      quality: externalLosslessQuality === 'LOSSLESS' ? 'Lossless • FLAC' : 'High • 320 kbps',
+      isAvailable: true,
+      latencyMs: 180,
+    };
+    if (idx >= 0) sources[idx] = entry;
+    else sources.push(entry);
+  } else if (idx >= 0) {
+    sources.splice(idx, 1);
+  }
+}
+
 export async function probeAvailableSources(track: Track): Promise<any[]> {
   const trackId = getTrackId(track);
   if (!trackId) return [];
   if (sourceProbeCache.has(trackId)) {
-    const cached = sourceProbeCache.get(trackId)!;
+    const cached = [...sourceProbeCache.get(trackId)!];
+    syncLosslessOptionInSources(cached);
+    sourceProbeCache.set(trackId, cached);
     usePlayerStore.getState().setAvailableSourcesForCurrentTrack(cached);
     return cached;
   }
@@ -519,6 +616,22 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
       // Check Offline / Local Disk Cache
       if (isTauri) {
         tasks.push((async () => {
+          try {
+            const flacState = useDownloadProgressStore.getState();
+            const entries = flacState.flacIndexLoaded
+              ? flacState.downloadedFlacs
+              : await flacState.refreshFlacIndex();
+            const matchedFlac = matchLocalFlacEntry(track, entries);
+            if (matchedFlac?.local_path) {
+              sources.unshift({
+                id: 'local_flac',
+                name: 'Local FLAC',
+                quality: 'Lossless • Disk',
+                isAvailable: true,
+                latencyMs: 2,
+              });
+            }
+          } catch {}
           try {
             const { invoke } = await import('@tauri-apps/api/core');
             const rawId = track.id || track.providerTrackId || '';
@@ -612,6 +725,7 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
     ]);
   } catch {}
 
+  syncLosslessOptionInSources(sources);
   sourceProbeCache.set(trackId, sources);
   usePlayerStore.getState().setAvailableSourcesForCurrentTrack(sources);
   return sources;
@@ -631,49 +745,83 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
   let newUrl: string | null = null;
   let label = 'YouTube Music';
 
+  const currentTrackId = getTrackId(currentTrack) || currentTrack.id || '';
+
   try {
-    if (sourceId === 'offline') {
-      const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
-      if (isTauri) {
-        const { invoke, convertFileSrc } = await import('@tauri-apps/api/core');
-        const rawId = currentTrack.id || currentTrack.providerTrackId || '';
-        const cleanId = currentTrack.providerTrackId || (rawId.startsWith('yt-') ? rawId.slice(3) : rawId);
-        const diskPath = await invoke<string | null>('get_cached_audio_path', { trackId: cleanId });
-        if (diskPath) newUrl = convertFileSrc(diskPath);
+    if (sourceId === 'lossless_addon') {
+      const hit = await resolveExternalLosslessStream(currentTrack);
+      newUrl = hit?.streamUrl || null;
+      if (newUrl && currentTrackId) {
+        rawExternalLosslessUrls.set(currentTrackId, newUrl);
       }
-      label = 'Saved Offline';
-    } else if (sourceId === 'direct_320k') {
-      const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
-      newUrl = await DirectMusicProvider.resolveDirectAudioUrl(currentTrack);
-      label = 'JioSaavn 320k';
-    } else if (sourceId === 'soundcloud') {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<{ url: string } | null>('resolve_soundcloud_stream', {
-        title: currentTrack.title,
-        artist: currentTrack.artist || '',
-      });
-      newUrl = res?.url || null;
-      label = 'SoundCloud';
-    } else if (sourceId === 'bandcamp') {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<{ url: string } | null>('resolve_bandcamp_stream', {
-        title: currentTrack.title,
-        artist: currentTrack.artist || '',
-      });
-      newUrl = res?.url || null;
-      label = 'Bandcamp';
-    } else if (sourceId === 'archive') {
-      const { invoke } = await import('@tauri-apps/api/core');
-      const res = await invoke<{ url: string } | null>('resolve_archive_stream', {
-        title: currentTrack.title,
-        artist: currentTrack.artist || '',
-      });
-      newUrl = res?.url || null;
-      label = 'Internet Archive';
+      label = hit?.label || 'Lossless Server';
+      losslessAddonSelected = Boolean(newUrl);
+      if (losslessAddonSelected) {
+        const ps = usePlayerStore.getState();
+        const nextTr = ps.queue[ps.currentIndex + 1];
+        if (nextTr) {
+          prefetchExternalLosslessStream(nextTr);
+        }
+      }
     } else {
-      // studio_hd (default YouTube InnerTube)
-      newUrl = await tryResolveYoutube(currentTrack, 4000);
-      label = 'YouTube Music';
+      losslessAddonSelected = false;
+      if (sourceId === 'local_flac') {
+        const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+        if (isTauri) {
+          const { convertFileSrc } = await import('@tauri-apps/api/core');
+          const flacState = useDownloadProgressStore.getState();
+          const entries = flacState.flacIndexLoaded
+            ? flacState.downloadedFlacs
+            : await flacState.refreshFlacIndex();
+          const matchedFlac = matchLocalFlacEntry(currentTrack, entries);
+          if (matchedFlac?.local_path) {
+            newUrl = convertFileSrc(matchedFlac.local_path);
+          }
+        }
+        label = 'Local FLAC';
+      } else if (sourceId === 'offline') {
+        const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+        if (isTauri) {
+          const { invoke, convertFileSrc } = await import('@tauri-apps/api/core');
+          const rawId = currentTrack.id || currentTrack.providerTrackId || '';
+          const cleanId = currentTrack.providerTrackId || (rawId.startsWith('yt-') ? rawId.slice(3) : rawId);
+          const diskPath = await invoke<string | null>('get_cached_audio_path', { trackId: cleanId });
+          if (diskPath) newUrl = convertFileSrc(diskPath);
+        }
+        label = 'Saved Offline';
+      } else if (sourceId === 'direct_320k') {
+        const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
+        newUrl = await DirectMusicProvider.resolveDirectAudioUrl(currentTrack);
+        label = 'JioSaavn 320k';
+      } else if (sourceId === 'soundcloud') {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const res = await invoke<{ url: string } | null>('resolve_soundcloud_stream', {
+          title: currentTrack.title,
+          artist: currentTrack.artist || '',
+        });
+        newUrl = res?.url || null;
+        label = 'SoundCloud';
+      } else if (sourceId === 'bandcamp') {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const res = await invoke<{ url: string } | null>('resolve_bandcamp_stream', {
+          title: currentTrack.title,
+          artist: currentTrack.artist || '',
+        });
+        newUrl = res?.url || null;
+        label = 'Bandcamp';
+      } else if (sourceId === 'archive') {
+        const { invoke } = await import('@tauri-apps/api/core');
+        const res = await invoke<{ url: string } | null>('resolve_archive_stream', {
+          title: currentTrack.title,
+          artist: currentTrack.artist || '',
+        });
+        newUrl = res?.url || null;
+        label = 'Internet Archive';
+      } else {
+        // studio_hd (default YouTube InnerTube)
+        newUrl = await tryResolveYoutube(currentTrack, 4000);
+        label = 'YouTube Music';
+      }
     }
 
     if (!newUrl) {
@@ -702,7 +850,6 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
     };
     active.addEventListener('loadedmetadata', onMetadata, { once: true });
 
-    const currentTrackId = getTrackId(currentTrack) || currentTrack.id || '';
     usePlayerStore.getState().lockActiveStreamSource(currentTrackId, sourceId, label);
     toast.success(`Switched audio to ${label} at ${curTime.toFixed(0)}s`, { id: toastId });
     return true;
@@ -761,6 +908,47 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
   if (cleanTrack.streamUrl && cleanTrack.streamUrl.startsWith('blob:')) {
     syncActiveStreamSourceIfCurrent(cleanTrack, 'local', 'Local');
     return cleanTrack.streamUrl;
+  }
+
+  // 0.05. Downloaded Local FLAC Files (0ms disk playback via convertFileSrc - Priority #1)
+  const currentManualIdentity = usePlayerStore.getState().activeStreamIdentity;
+  const userPinnedAnotherSource = Boolean(
+    currentManualIdentity &&
+      currentManualIdentity.trackId === trackId &&
+      currentManualIdentity.switchGen > 0 &&
+      currentManualIdentity.sourceId !== 'local_flac'
+  );
+
+  if (
+    !userPinnedAnotherSource &&
+    typeof window !== 'undefined' &&
+    Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)
+  ) {
+    try {
+      let flacPath =
+        (cleanTrack.provider === 'local_flac' || (cleanTrack as any).isLocalFlac)
+          ? ((cleanTrack as any).localPath || cleanTrack.audioUrl || cleanTrack.streamUrl)
+          : undefined;
+
+      if (!flacPath) {
+        const flacState = useDownloadProgressStore.getState();
+        const entries = flacState.flacIndexLoaded
+          ? flacState.downloadedFlacs
+          : await Promise.race([
+              flacState.refreshFlacIndex(),
+              new Promise<any[]>((r) => setTimeout(() => r([]), 350)),
+            ]);
+        const matchedFlac = matchLocalFlacEntry(cleanTrack, entries);
+        flacPath = matchedFlac?.local_path;
+      }
+
+      if (flacPath) {
+        const { convertFileSrc } = await import('@tauri-apps/api/core');
+        const assetUrl = convertFileSrc(flacPath);
+        syncActiveStreamSourceIfCurrent(cleanTrack, 'local_flac', 'Local FLAC', 'FLAC');
+        return assetUrl;
+      }
+    } catch {}
   }
   
   // 0.1. Local Offline Music Files (.mp3, .flac, .wav, .m4a)
@@ -832,6 +1020,24 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     }
   } catch {
     offlineMs = Math.round(performance.now() - offlineStart);
+  }
+
+  // Optional External Lossless Server: ONLY resolve when user explicitly selected Lossless Server in Audio Sources
+  if (losslessAddonSelected && normalizeExternalAddonBaseUrl(useUIStore.getState().externalLosslessUrl)) {
+    try {
+      const externalHit = await resolveExternalLosslessStream(cleanTrack);
+      if (externalHit?.streamUrl) {
+        rawExternalLosslessUrls.set(trackId, externalHit.streamUrl);
+        const playableUrl = await ensurePlayableTauriUrl(externalHit.streamUrl);
+        syncActiveStreamSourceIfCurrent(
+          cleanTrack,
+          'lossless_addon',
+          externalHit.label,
+          externalHit.quality === 'LOSSLESS' ? 'Lossless' : 'High Quality'
+        );
+        return playableUrl || externalHit.streamUrl;
+      }
+    } catch {}
   }
 
   // Determine resolution ladder based on user preferredAudioProfile and strictSourceMode
@@ -1198,12 +1404,18 @@ export function resumeAudioContext() {
   }
 }
 
-function prepareAudioElementForStream(el: HTMLAudioElement, url?: string) {
-  // Always set crossOrigin = 'anonymous' in Tauri desktop because all streams
-  // (YouTube, JioSaavn, SoundCloud) are proxied through melostream.localhost
-  // which provides Access-Control-Allow-Origin: *.
-  // This guarantees createMediaElementSource NEVER gets CORS-tainted into silence!
-  el.crossOrigin = 'anonymous';
+const rawExternalLosslessUrls = new Map<string, string>();
+let losslessAddonSelected = false;
+
+function prepareAudioElementForStream(el: HTMLAudioElement, url?: string, skipCors = false) {
+  // Set crossOrigin = 'anonymous' for CORS-enabled proxies/CDNs unless explicitly bypassed
+  // for raw external FLAC streams whose origins omit CORS headers.
+  if (skipCors) {
+    el.removeAttribute('crossOrigin');
+    el.crossOrigin = null;
+  } else {
+    el.crossOrigin = 'anonymous';
+  }
   (el as any).referrerPolicy = 'no-referrer';
   el.setAttribute('referrerpolicy', 'no-referrer');
 }
@@ -1659,12 +1871,12 @@ async function performCrossfade(nextTrack: Track, xfadeSec: number) {
     await startEqualPowerCrossfade(prevActive, standby, nextTrack, liveCrossfadeSec, masterVol, myGen);
   } catch (err) {
     console.warn('[Crossfade] Error starting crossfade:', err);
-    const prevActive = getActiveAudio();
-    if (prevActive?.ended) {
-      usePlayerStore.getState().nextTrack();
-    }
   } finally {
     isStartingCrossfade = false;
+    const outgoing = getActiveAudio();
+    if (!isCrossfading && outgoing?.ended && usePlayerStore.getState().isPlaying && !isJamFollowerLocked()) {
+      usePlayerStore.getState().nextTrack();
+    }
   }
 }
 
@@ -1758,8 +1970,13 @@ function ensureGlobalListeners() {
         );
         if (isAudioEnded || isNearDurationEnd) {
           console.log(`[Watchdog] Track completed naturally (cur: ${cur.toFixed(1)}s / dur: ${elDur.toFixed(1)}s). Advancing track.`);
+          markActivePlayCompleted(usePlayerStore.getState().currentTrack);
           lastTransitionTimestamp = Date.now();
           if (repeatMode === 'one') {
+            if (activePlayFeedback) {
+              activePlayFeedback.completed = false;
+              activePlayFeedback.maxTimeSec = 0;
+            }
             active.currentTime = 0;
             active.play().catch(() => {});
             useAudioStateStore.setState({ currentTime: 0 });
@@ -1769,6 +1986,126 @@ function ensureGlobalListeners() {
         }
       }
     }, 400);
+  }
+
+  // Lightweight Background Playback Watchdog (2.5s poll: re-resolves stream if currentTime freezes >= 7s while playing)
+  if (!(window as any).__meloPlaybackStallWatchdogActive) {
+    (window as any).__meloPlaybackStallWatchdogActive = true;
+    let stallState: {
+      trackId: string;
+      lastTime: number;
+      lastMovedAt: number;
+      recoveries: number;
+      isRecovering: boolean;
+    } | null = null;
+
+    setInterval(() => {
+      const { currentTrack, isPlaying } = usePlayerStore.getState();
+      if (!isPlaying || !currentTrack || isChangingTrack || isCrossfading || isStartingCrossfade) {
+        if (stallState) {
+          stallState.lastMovedAt = Date.now();
+        }
+        return;
+      }
+
+      const isLive = Boolean(
+        (currentTrack as any)?.isLiveRadio || currentTrack.provider === 'radio'
+      );
+      if (isLive) return;
+
+      const active = getActiveAudio();
+      if (!active || active.ended || !active.src) return;
+
+      const now = Date.now();
+      if (active.seeking || now - lastSeekAtRef.current < 2000 || now - lastTransitionTimestamp < 3000) {
+        if (stallState) {
+          stallState.lastTime = active.currentTime || 0;
+          stallState.lastMovedAt = now;
+        }
+        return;
+      }
+
+      const trackId = getTrackId(currentTrack);
+      const cur = active.currentTime || 0;
+      if (!trackId) return;
+
+      if (!stallState || stallState.trackId !== trackId) {
+        stallState = {
+          trackId,
+          lastTime: cur,
+          lastMovedAt: now,
+          recoveries: 0,
+          isRecovering: false,
+        };
+        return;
+      }
+
+      if (stallState.isRecovering) return;
+
+      if (Math.abs(cur - stallState.lastTime) >= 0.25) {
+        stallState.lastTime = cur;
+        stallState.lastMovedAt = now;
+        return;
+      }
+
+      if (now - stallState.lastMovedAt < 7000) {
+        return;
+      }
+
+      if (stallState.recoveries >= 2) {
+        console.warn('[PlaybackWatchdog] Frozen after 2 recovery attempts. Advancing to next track.');
+        stallState = null;
+        if (!isJamFollowerLocked()) {
+          usePlayerStore.getState().nextTrack();
+        }
+        return;
+      }
+
+      stallState.recoveries += 1;
+      stallState.isRecovering = true;
+      stallState.lastMovedAt = now;
+
+      const frozenTime = cur;
+      const myGen = playbackGenRef.current;
+      const targetTrack = currentTrack;
+      const currentTracker = stallState;
+
+      console.warn(
+        `[PlaybackWatchdog] Playback frozen at ${frozenTime.toFixed(1)}s for >=7s (attempt ${currentTracker.recoveries}/2). Re-resolving stream...`
+      );
+
+      YoutubeStreamProvider.invalidateCachedStream(targetTrack);
+      resolveStreamUrl({ ...targetTrack, streamUrl: undefined, audioUrl: undefined })
+        .then((freshUrl) => {
+          const el = getActiveAudio();
+          if (
+            freshUrl &&
+            el &&
+            playbackGenRef.current === myGen &&
+            getTrackId(usePlayerStore.getState().currentTrack) === trackId
+          ) {
+            setAudioSrc(el, freshUrl);
+            el.load();
+            const onRecoveredCanPlay = () => {
+              el.removeEventListener('canplay', onRecoveredCanPlay);
+              try {
+                if (frozenTime > 0 && isFinite(frozenTime)) {
+                  el.currentTime = frozenTime;
+                }
+              } catch {}
+              if (usePlayerStore.getState().isPlaying) {
+                el.play().catch(() => {});
+              }
+            };
+            el.addEventListener('canplay', onRecoveredCanPlay, { once: true });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          currentTracker.isRecovering = false;
+          currentTracker.lastMovedAt = Date.now();
+        });
+    }, 2500);
   }
 
   // Global Spacebar Play/Pause shortcut handler
@@ -1905,9 +2242,23 @@ function ensureGlobalListeners() {
       const { queue, currentIndex, crossfadeDuration, volume, repeatMode, queueSource } = usePlayerStore.getState();
       const xfadeSec = Math.max(0, crossfadeDuration || 0);
 
-      // ── 0. Log Play History (after 30s or 50% of song) ──
+      // ── 0. Log Play History (after 30s or 50% of song) & Taste Completion (>80%) ──
       const currentTrack = usePlayerStore.getState().currentTrack;
       const currentTrackId = currentTrack ? getTrackId(currentTrack) : null;
+      if (currentTrack && currentTrackId) {
+        if (!activePlayFeedback || activePlayFeedback.trackId !== currentTrackId) {
+          initActivePlayFeedback(currentTrack);
+        }
+        if (activePlayFeedback) {
+          activePlayFeedback.maxTimeSec = Math.max(activePlayFeedback.maxTimeSec, cur);
+          if (elDur > 0) {
+            activePlayFeedback.durationSec = Math.max(activePlayFeedback.durationSec, elDur);
+          }
+          if (elDur > 0 && cur >= elDur * 0.8 && !activePlayFeedback.completed) {
+            markActivePlayCompleted(currentTrack);
+          }
+        }
+      }
       if (currentTrackId && currentTrackId !== loggedTrackId) {
         if (elDur > 0 && cur >= Math.min(30, elDur * 0.5)) {
           loggedTrackId = currentTrackId;
@@ -1991,6 +2342,10 @@ function ensureGlobalListeners() {
         ? (cur >= Math.max(20, elDur - 8) || cur >= elDur * 0.85 || cur >= 25)
         : cur >= 25;
 
+      if (isNaturallyFinished) {
+        markActivePlayCompleted(usePlayerStore.getState().currentTrack);
+      }
+
       const isPremature = !isNaturallyFinished && cur < 25;
       if (isPremature) {
         console.warn(`[AudioPlayer] Premature stream cut at ${cur.toFixed(1)}s (dur ~${elDur.toFixed(1)}s). Attempting in-place recovery...`);
@@ -2063,6 +2418,10 @@ function ensureGlobalListeners() {
       // ── Repeat Mode: "one" intercept ──
       const currentRepeatMode = usePlayerStore.getState().repeatMode;
       if (currentRepeatMode === 'one') {
+        if (activePlayFeedback) {
+          activePlayFeedback.completed = false;
+          activePlayFeedback.maxTimeSec = 0;
+        }
         el.currentTime = 0;
         el.play().catch(() => {});
         useAudioStateStore.setState({ currentTime: 0 });
@@ -2101,10 +2460,16 @@ function ensureGlobalListeners() {
       }
 
       lastTransitionTimestamp = Date.now();
-      if (isJamFollowerLocked()) {
-        console.log('[AudioPlayer] Track ended in Host-Only Jam room. Waiting for Host next track.');
-        usePlayerStore.getState().setIsPlaying(false);
-        return;
+      const jamEndState = useListenTogetherStore.getState();
+      if (jamEndState.isInRoom) {
+        if ((jamEndState.isHost || jamEndState.allowGuestControl) && jamEndState.jamQueue.length > 0) {
+          listenTogetherRelay.playNextFromJamQueue();
+          return;
+        }
+        if (isJamFollowerLocked()) {
+          usePlayerStore.getState().setIsPlaying(false);
+          return;
+        }
       }
       console.log('[AudioPlayer] Track ended naturally. Advancing to next track in queue...');
       usePlayerStore.getState().nextTrack();
@@ -2448,6 +2813,7 @@ function ensureGlobalListeners() {
           (el as any).__proxyRetryAttempted = false;
           (el as any).__ytdlpRetryAttempted = false;
           (el as any).__errorRetried = false;
+          (el as any).__losslessNoCorsRetried = false;
           (el as any).__staleStreamRecovered = false;
 
           // If playing in a queue/playlist with multiple tracks, advance to keep listening uninterrupted
@@ -2474,6 +2840,27 @@ function ensureGlobalListeners() {
             } catch {}
           }
         };
+
+        // Retry raw external lossless FLAC stream without crossOrigin before failing over
+        if (
+          usePlayerStore.getState().activeStreamSource === 'lossless_addon' &&
+          !(el as any).__losslessNoCorsRetried
+        ) {
+          (el as any).__losslessNoCorsRetried = true;
+          const retryUrl = (trackId && rawExternalLosslessUrls.get(trackId)) || el.src;
+          if (retryUrl) {
+            console.warn('[AudioPlayer] Retrying external lossless stream without crossOrigin:', retryUrl.slice(0, 80));
+            try {
+              prepareAudioElementForStream(el, retryUrl, true);
+              el.src = retryUrl;
+              el.load();
+              if (usePlayerStore.getState().isPlaying) {
+                el.play().catch(() => {});
+              }
+              return;
+            } catch {}
+          }
+        }
 
         // Fallback 0: Direct Standalone CDN resolution (ensures playback on clean machines without localhost:3001)
         if (!(el as any).__directResolutionAttempted && currentTrack) {
@@ -2652,6 +3039,18 @@ function ensureGlobalListeners() {
       runFallbackChain();
     };
 
+    const onPlaySingleDeckGuard = () => {
+      if (!isCrossfading && !isStartingCrossfade && deck !== activeDeckRef.current) {
+        try {
+          el.pause();
+          el.currentTime = 0;
+          el.removeAttribute('src');
+          el.load();
+        } catch {}
+      }
+    };
+
+    el.addEventListener('play', onPlaySingleDeckGuard);
     el.addEventListener('loadedmetadata', onLoadedMetadata);
     el.addEventListener('durationchange', onDurationChange);
     el.addEventListener('loadeddata', onLoadedData);
@@ -2827,6 +3226,7 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         (audioA as any).__proxyRetryAttempted = false;
         (audioA as any).__ytdlpRetryAttempted = false;
         (audioA as any).__previewBypassAttempted = false;
+        (audioA as any).__losslessNoCorsRetried = false;
       }
       if (audioB) {
         (audioB as any).__prematureRecoverAttempts = 0;
@@ -2836,6 +3236,7 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         (audioB as any).__proxyRetryAttempted = false;
         (audioB as any).__ytdlpRetryAttempted = false;
         (audioB as any).__previewBypassAttempted = false;
+        (audioB as any).__losslessNoCorsRetried = false;
       }
 
       // If track was already loaded and transitioned into, synchronize duration and ensure active is playing
@@ -2963,12 +3364,14 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         standbyPrimedTimestamp = 0;
         preloadedNext = null;
 
-        // When loading a new track, pause outgoing audio immediately so old track does not continue playing
+        // When loading a new track, pause and clear outgoing audio immediately so old track cannot leak
         const activeToReset = getActiveAudio();
         if (activeToReset) {
           try {
             activeToReset.pause();
             activeToReset.currentTime = 0;
+            activeToReset.removeAttribute('src');
+            activeToReset.load();
           } catch {}
         }
 
@@ -3049,9 +3452,15 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         }
       }
 
-      if (myGen !== playbackGenRef.current || myRequestId !== activeStreamRequestId) {
+      if (
+        myGen !== playbackGenRef.current ||
+        myRequestId !== activeStreamRequestId ||
+        fetchSeq !== currentFetchSequenceId ||
+        getTrackId(usePlayerStore.getState().currentTrack) !== trackId
+      ) {
         if (activeLoadingTrackId === trackId) activeLoadingTrackId = null;
         isChangingTrack = false;
+        YoutubeStreamProvider.isWarmupPaused = false;
         return;
       }
 
@@ -3168,6 +3577,17 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
           if (shouldPlayOnSwap) {
             startPlaybackStallWatchdog(currentTrack);
             await ensureWebAudioActiveForPlay(nextActive, 'swap');
+            if (
+              myRequestId !== activeStreamRequestId ||
+              myGen !== playbackGenRef.current ||
+              fetchSeq !== currentFetchSequenceId ||
+              getTrackId(usePlayerStore.getState().currentTrack) !== trackId
+            ) {
+              try {
+                nextActive.pause();
+              } catch {}
+              return;
+            }
             try {
               await nextActive.play();
             } catch (err: any) {
@@ -3278,7 +3698,28 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         if (shouldPlayStandard) {
           startPlaybackStallWatchdog(currentTrack);
           await ensureWebAudioActiveForPlay(active, 'standard');
+          if (
+            myRequestId !== activeStreamRequestId ||
+            myGen !== playbackGenRef.current ||
+            fetchSeq !== currentFetchSequenceId ||
+            getTrackId(usePlayerStore.getState().currentTrack) !== trackId
+          ) {
+            try {
+              active.pause();
+            } catch {}
+            return;
+          }
           active.play().then(() => {
+            if (
+              myRequestId !== activeStreamRequestId ||
+              myGen !== playbackGenRef.current ||
+              getTrackId(usePlayerStore.getState().currentTrack) !== trackId
+            ) {
+              try {
+                active.pause();
+              } catch {}
+              return;
+            }
             active.volume = 1.0;
             active.muted = false;
             if (audioCtx && gainA && gainB) {
@@ -3398,6 +3839,40 @@ function ensureStoreSubscriptions() {
 
     // 3. Track change
     if (state.currentTrack !== prevState.currentTrack) {
+      const prevId = prevState.currentTrack ? getTrackId(prevState.currentTrack) : '';
+      const nextId = state.currentTrack ? getTrackId(state.currentTrack) : '';
+
+      if (prevId && nextId && prevId !== nextId) {
+        const prevDur = activePlayFeedback?.durationSec || Number(prevState.currentTrack?.duration) || 0;
+        const prevElapsed = activePlayFeedback?.maxTimeSec || 0;
+        const wasCompleted = Boolean(activePlayFeedback?.completed);
+
+        if (!wasCompleted && prevDur > 60 && prevElapsed > 0.5 && prevElapsed < 20) {
+          recordFeedback({
+            trackId: prevId,
+            artistKey: normalizeArtistKey(prevState.currentTrack?.artist),
+            title: prevState.currentTrack?.title || '',
+            tags: prevState.currentTrack?.album ? [prevState.currentTrack.album] : [],
+            type: 'skip_early',
+          });
+          recordSessionTrack({
+            id: prevId,
+            title: prevState.currentTrack?.title || '',
+            artist: prevState.currentTrack?.artist || '',
+            album: prevState.currentTrack?.album,
+            duration: prevDur || undefined,
+            bpm: prevState.currentTrack?.bpm,
+            genres: prevState.currentTrack?.genres,
+            skipped: true,
+          });
+        } else if (wasCompleted || prevElapsed >= 20) {
+          recordSessionTransition(prevId, nextId);
+        }
+      }
+      if (nextId !== prevId) {
+        initActivePlayFeedback(state.currentTrack);
+      }
+
       if (isAdvancingViaCrossfade) {
         // Natural crossfade/lookahead handoff is actively blending decks — updating the UI track state must NOT abort the crossfade
         syncSystemMediaSession(state.currentTrack, state.isPlaying);
@@ -3473,7 +3948,7 @@ export function useAudioPlayer() {
     if (!currentTrack) return;
 
     const jamState = useListenTogetherStore.getState();
-    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && !isApplyingRemoteSync()) {
+    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared' && !isApplyingRemoteSync()) {
       import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
       return;
     }
@@ -3482,7 +3957,7 @@ export function useAudioPlayer() {
     setIsPlaying(nextPlaying);
 
     // Instant Listen Together (Jam) PLAY/PAUSE broadcast (guarded by anti-echo lock)
-    if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl) && !isApplyingRemoteSync()) {
+    if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl || jamState.controlMode === 'shared') && !isApplyingRemoteSync()) {
       const liveTime = getCurrentAudioTime();
       listenTogetherRelay.sendAction(nextPlaying ? 'PLAY' : 'PAUSE', {
         currentTime: liveTime,
@@ -3511,7 +3986,7 @@ export function useAudioPlayer() {
 
   const seek = useCallback((time: number) => {
     const jamState = useListenTogetherStore.getState();
-    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && !isApplyingRemoteSync()) {
+    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared' && !isApplyingRemoteSync()) {
       import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
       return;
     }
@@ -3549,7 +4024,7 @@ export function useAudioPlayer() {
 
       // Instant Listen Together (Jam) SEEK broadcast (guarded by anti-echo lock)
       const jamState = useListenTogetherStore.getState();
-      if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl) && !isApplyingRemoteSync()) {
+      if (jamState.isInRoom && (jamState.isHost || jamState.allowGuestControl || jamState.controlMode === 'shared') && !isApplyingRemoteSync()) {
         const curTrack = usePlayerStore.getState().currentTrack;
         listenTogetherRelay.sendAction('SEEK', {
           currentTime: validTime,

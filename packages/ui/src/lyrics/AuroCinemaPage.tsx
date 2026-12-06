@@ -7,7 +7,7 @@ import {
   SkipForward,
   Heart,
   Sparkles,
-  Palette,
+  Image as ImageIcon,
   X,
   Sidebar,
   Music2,
@@ -15,7 +15,7 @@ import {
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { usePlayerStore } from '../store/usePlayerStore';
 import { useAudioPlayer, getCurrentAudioTime } from '../hooks/useAudioPlayer';
-import { useFavorites, useAddFavorite, useRemoveFavorite } from '../hooks/queries';
+import { useFavorites, useAddFavorite, useRemoveFavorite, useLyrics } from '../hooks/queries';
 import { useAuroStore } from '../store/useAuroStore';
 import { useListenTogetherStore } from '../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
@@ -27,7 +27,7 @@ import { useLyricsStyleStore } from './useLyricsStyleStore';
 import { LyricStylePicker } from './LyricStylePicker';
 import { getLyricStyle } from './styles';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
-import { LyricsMeshBackdrop } from './LyricsMeshBackdrop';
+import { getHighResArtworkUrl, getArtworkFallbackUrl, fetchHighResCoverArt } from '../lib/artworkUtils';
 import { AuroEdgeCanvas } from '../components/auro/AuroEdgeCanvas';
 import { LyricTimeline, PlaybackSnapshot } from './types';
 
@@ -49,6 +49,8 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 }) => {
   const [mounted, setMounted] = useState(false);
   const [blackoutMode, setBlackoutMode] = useState(true);
+  const [livingCoverSrc, setLivingCoverSrc] = useState('');
+  const [coverReady, setCoverReady] = useState(false);
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
@@ -113,6 +115,37 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   useEffect(() => {
     setMounted(true);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const instant = getHighResArtworkUrl(currentTrack?.albumArt);
+    setLivingCoverSrc(instant);
+    setCoverReady(Boolean(instant));
+
+    if (currentTrack?.title) {
+      fetchHighResCoverArt(
+        currentTrack.title,
+        currentTrack.artist || '',
+        currentTrack.albumArt
+      )
+        .then((hiRes) => {
+          if (cancelled || !hiRes || hiRes === instant) return;
+          const preload = new Image();
+          preload.onload = () => {
+            if (!cancelled) {
+              setLivingCoverSrc(hiRes);
+              setCoverReady(true);
+            }
+          };
+          preload.src = hiRes;
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [currentTrack?.title, currentTrack?.artist, currentTrack?.albumArt]);
 
   // Enter OS fullscreen on open, exit on close
   useEffect(() => {
@@ -195,10 +228,17 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     getPlaybackSnapshot(propTimeline || { mode: 'unsynced', lines: [], plainLines: [] }, 0, 0)
   );
 
+  const shouldFetchLyrics = cinemaFullscreen && !propLyricsData && !propTimeline && Boolean(currentTrack?.title);
+  const { data: fetchedLyricsData } = useLyrics(
+    shouldFetchLyrics ? currentTrack?.title : undefined,
+    shouldFetchLyrics ? currentTrack?.artist : undefined,
+    shouldFetchLyrics ? currentTrack?.duration : undefined
+  );
+
   const timeline = React.useMemo(() => {
     if (propTimeline) return propTimeline;
-    return parseTimelineFromLrc(propLyricsData);
-  }, [propTimeline, propLyricsData]);
+    return parseTimelineFromLrc(propLyricsData || fetchedLyricsData);
+  }, [propTimeline, propLyricsData, fetchedLyricsData]);
 
   useEffect(() => {
     let animId: number;
@@ -228,21 +268,54 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     return null;
   }
 
+  // Preserve user blackoutMode preference while auto-suspending Living Cover for Web style
+  const effectiveBlackout = blackoutMode || currentStyleId === 'web';
+
   const content = (
     <div
       onMouseMove={handleMouseMove}
-      className={`fixed inset-0 z-[100] bg-black select-none flex flex-col overflow-hidden ${
+      className={`fixed inset-0 z-[100] bg-[#000000] select-none flex flex-col overflow-hidden ${
         controlsVisible ? '' : 'cursor-none'
       }`}
     >
-      {/* 1. Backdrop: Pitch-Black OLED or Subtle Living Album Mesh */}
-      {blackoutMode ? (
+      <style>{`
+        @keyframes meloLivingCoverDrift {
+          0% { transform: scale(1.12) translate3d(-1.5%, -1%, 0); }
+          50% { transform: scale(1.16) translate3d(1.5%, 1.2%, 0); }
+          100% { transform: scale(1.12) translate3d(-1.5%, -1%, 0); }
+        }
+      `}</style>
+
+      {/* 1. Backdrop: Default Pitch OLED Black (#000000) or Full-Bleed Living Cover */}
+      {effectiveBlackout || !livingCoverSrc ? (
         <div className="absolute inset-0 z-0 bg-[#000000] pointer-events-none" />
       ) : (
-        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-          <LyricsMeshBackdrop
-            coverUrl={currentTrack?.albumArt}
-            className="w-full h-full"
+        <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden bg-[#000000]">
+          <img
+            src={livingCoverSrc}
+            alt=""
+            onError={() => {
+              const nextFallback = getArtworkFallbackUrl(livingCoverSrc, currentTrack?.albumArt);
+              if (nextFallback) {
+                setLivingCoverSrc(nextFallback);
+              } else {
+                setLivingCoverSrc('');
+              }
+            }}
+            className={`w-full h-full object-cover will-change-transform transition-opacity duration-500 ${
+              coverReady ? 'opacity-75' : 'opacity-0'
+            }`}
+            style={{
+              animation: 'meloLivingCoverDrift 24s ease-in-out infinite',
+            }}
+          />
+          {/* Soft Dark Edge Vignette + Guaranteed Legibility Center Radial Scrim */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background:
+                'radial-gradient(ellipse at center, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0.18) 65%, rgba(0,0,0,0.45) 100%)',
+            }}
           />
         </div>
       )}
@@ -290,13 +363,19 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
           <span>{styleDef.name}</span>
         </button>
 
-        {/* OLED Pure Black / Album Glow Toggle */}
+        {/* OLED Black / Living Cover Toggle */}
         <button
           onClick={() => setBlackoutMode(!blackoutMode)}
-          className="p-1.5 rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          title={blackoutMode ? 'Switch to Album Glow Backdrop' : 'Switch to OLED Pitch Black'}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+            !effectiveBlackout
+              ? 'bg-white/20 text-white'
+              : 'text-white/75 hover:text-white hover:bg-white/10'
+          }`}
+          aria-label={effectiveBlackout ? 'OLED Black (Switch to Living Cover)' : 'Living Cover (Switch to OLED Black)'}
+          title={effectiveBlackout ? 'OLED Black — Switch to Living Cover' : 'Living Cover — Switch to OLED Black'}
         >
-          <Palette className="w-4 h-4 text-white/80" />
+          <ImageIcon className="w-3.5 h-3.5 text-white/90" />
+          <span>{effectiveBlackout ? 'OLED Black' : 'Living Cover'}</span>
         </button>
 
         {/* Toggle Sidebar (Lyrics-Only Immersion) */}
@@ -336,10 +415,10 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
                   background: `linear-gradient(135deg, ${activeColor1}, ${activeColor2})`,
                 }}
               />
-              {currentTrack?.albumArt ? (
+              {livingCoverSrc || currentTrack?.albumArt ? (
                 <img
-                  src={currentTrack.albumArt}
-                  alt={currentTrack.title}
+                  src={livingCoverSrc || currentTrack?.albumArt}
+                  alt={currentTrack?.title || ''}
                   className="relative z-10 w-52 h-52 sm:w-60 sm:h-60 md:w-68 md:h-68 rounded-2xl object-cover shadow-2xl border border-white/10"
                 />
               ) : (
@@ -454,7 +533,16 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         )}
 
         {/* ── RIGHT MAIN STAGE: Big Animated Lyric Visualizer (~72%) ── */}
-        <div className="flex-1 h-full flex items-center justify-center overflow-hidden p-4">
+        <div
+          className="flex-1 h-full flex items-center justify-center overflow-hidden p-4 relative"
+          style={
+            !blackoutMode
+              ? {
+                  textShadow: '0 4px 28px rgba(0, 0, 0, 0.72)',
+                }
+              : undefined
+          }
+        >
           <StyleComponent
             timeline={timeline}
             currentTimeRef={currentTimeRef}

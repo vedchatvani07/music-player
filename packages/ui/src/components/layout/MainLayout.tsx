@@ -7,11 +7,11 @@ import { PlayerBar } from './PlayerBar';
 import { PlaylistModal } from '../ui/PlaylistModal';
 import { QueueDrawer } from '../ui/QueueDrawer';
 import { SettingsModal } from '../ui/SettingsModal';
-import { SpotlightModal } from '../ui/SpotlightModal';
 import { useUIStore } from '../../store/useUIStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useAutoplayObserver } from '../../hooks/useAutoplay';
 import { useMediaSession } from '../../hooks/useMediaSession';
+import { useSponsorBlock } from '../../hooks/useSponsorBlock';
 import api from '../../lib/api';
 
 import { THEME_PALETTES, colorToRgba } from '../../lib/themePalettes';
@@ -22,15 +22,17 @@ import { FloatingReactionOverlay } from '../sync/FloatingReactionOverlay';
 import { useListenTogetherSync } from '../../hooks/useListenTogetherSync';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
+import { initDownloadProgressListener } from '../../store/useDownloadProgressStore';
 import { useAuroStore } from '../../store/useAuroStore';
 import { useAuroAudioTap } from '../../hooks/useAuroAudioTap';
 import { AuroEdgeCanvas } from '../auro/AuroEdgeCanvas';
+import { AuroCinemaPage } from '../../lyrics/AuroCinemaPage';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
 
 export function MainLayout({ children }: { children?: React.ReactNode }) {
   const { isPlaylistModalOpen, closePlaylistModal, playlistModalTrack, backgroundStyle, themePalette, areAnimationsEnabled } = useUIStore();
-  const { currentTrack, setCurrentTrack, setIsPlaying } = usePlayerStore();
+  const { currentTrack, isPlaying, setCurrentTrack, setIsPlaying } = usePlayerStore();
   const currentPath = useNavigationStore((s) => s.currentPath);
   const isLoginPage = currentPath.startsWith('/login');
 
@@ -111,6 +113,14 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
         if (savedMotion !== null) {
           useUIStore.getState().setAreAnimationsEnabled(savedMotion !== 'false');
         }
+        const savedSponsorBlock = await sqliteGetSetting('melo_sponsorblock_enabled');
+        if (savedSponsorBlock !== null) {
+          useUIStore.getState().setSponsorBlockEnabled(savedSponsorBlock !== 'false');
+        }
+        const savedLosslessUrl = await sqliteGetSetting('melo_external_lossless_url');
+        if (savedLosslessUrl) {
+          useUIStore.getState().setExternalLosslessUrl(savedLosslessUrl);
+        }
       } catch {}
     }
     loadSavedVisualPreferences();
@@ -122,6 +132,9 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
   // Connect Windows 10/11 physical media keys and lockscreen/taskbar flyout
   useMediaSession();
 
+  // Auto-skip non-music intros/skits on YouTube tracks when SponsorBlock is enabled
+  useSponsorBlock();
+
   useEffect(() => {
     if (!currentTrack) {
       api.get('/history').then(res => {
@@ -132,6 +145,25 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       }).catch(() => {});
     }
   }, []);
+
+  useEffect(() => {
+    initDownloadProgressListener();
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const title =
+      currentTrack && isPlaying
+        ? `${currentTrack.title} — ${currentTrack.artist || 'Unknown Artist'} | MELØ`
+        : 'MELØ';
+    document.title = title;
+    const isTauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+    if (isTauri) {
+      import('@tauri-apps/api/window')
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
+        .catch(() => {});
+    }
+  }, [currentTrack?.title, currentTrack?.artist, isPlaying]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -176,9 +208,9 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
   }
 
   return (
-    <div className="h-screen w-full flex bg-background text-foreground overflow-hidden relative">
+    <div className="h-screen w-screen flex bg-background text-foreground overflow-hidden relative">
       <Sidebar />
-      <div className="flex-1 flex flex-col overflow-hidden relative min-w-0 z-10">
+      <div className="flex-1 flex flex-col overflow-hidden relative min-w-0 min-h-0 z-10">
         {backgroundStyle === 'ambient' && (
           <div
             className="absolute top-0 left-1/2 -translate-x-1/2 w-[800px] h-[500px] rounded-full pointer-events-none"
@@ -190,7 +222,10 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
         )}
         
         <Header />
-        <div className="flex-1 overflow-y-auto z-10 min-w-0 transform-gpu will-change-scroll">
+        <div
+          className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 z-10 min-w-0 transform-gpu will-change-scroll"
+          style={{ scrollbarGutter: 'stable' }}
+        >
           {children}
         </div>
         {flyingDisc && (
@@ -221,7 +256,6 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       />
       <QueueDrawer />
       <SettingsModal />
-      <SpotlightModal />
       <ListenTogetherModal />
       <FloatingReactionOverlay />
 
@@ -231,6 +265,9 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
           <AuroEdgeCanvas />
         </div>
       )}
+
+      {/* Global AURØ Cinema Mode Portal */}
+      <AuroCinemaPage />
     </div>
   );
 }

@@ -3,9 +3,12 @@
 import React, { useEffect, useState } from 'react';
 import Link from '../../shims/link';
 import { Play, Pause, Disc3 } from 'lucide-react';
-import { usePlayerStore, Track, QueueSource } from '../../store/usePlayerStore';
+import { usePlayerStore, Track, QueueSource, getTrackId } from '../../store/usePlayerStore';
+import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { TrackMenu } from './TrackMenu';
 import { EqualizerBars } from './EqualizerBars';
+import { DownloadProgressRing } from './DownloadProgressRing';
+import { useDownloadProgressStore } from '../../store/useDownloadProgressStore';
 import { warmupStandbyTrack } from '../../hooks/useAudioPlayer';
 import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
 import { isSameTrack } from '../../lib/trackDeduplication';
@@ -30,6 +33,14 @@ export const TrackCard = React.memo(function TrackCard({
   const isCurrentTrack = usePlayerStore((s) =>
     Boolean(s.currentTrack && isSameTrack(s.currentTrack, track))
   );
+  const trackKey = getTrackId(track) || track.providerTrackId || track.id;
+  const activeDownload = useDownloadProgressStore((s) =>
+    trackKey
+      ? s.activeDownloads[trackKey] ||
+        (track.id ? s.activeDownloads[track.id] : undefined) ||
+        (track.providerTrackId ? s.activeDownloads[track.providerTrackId] : undefined)
+      : undefined
+  );
   const isPlaying = usePlayerStore((s) => (isCurrentTrack ? s.isPlaying : false));
   const setCurrentTrack = usePlayerStore((s) => s.setCurrentTrack);
   const setQueue = usePlayerStore((s) => s.setQueue);
@@ -37,6 +48,12 @@ export const TrackCard = React.memo(function TrackCard({
 
   const handlePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
+
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared') {
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      return;
+    }
 
     // If this track is already loaded as the active track, toggle Play / Pause directly!
     if (isCurrentTrack) {
@@ -123,13 +140,13 @@ export const TrackCard = React.memo(function TrackCard({
       className={`group/album relative flex flex-col w-full cursor-pointer select-none hover:z-30 ${className}`}
     >
       {/* ── 1. The Vinyl Gatefold Stage (LP Jacket + Pull-Out Grooved Vinyl Disc) ── */}
-      <div className="vinyl-stage-3d relative w-full aspect-square flex items-center justify-start overflow-visible">
-        {/* ── 1A. Physical Grooved Vinyl Disc (Slides out on hover / when playing) ── */}
+      <div className="vinyl-stage-3d relative w-full aspect-square flex items-center justify-start overflow-hidden rounded-xl">
+        {/* ── 1A. Physical Grooved Vinyl Disc (Slides smoothly to card edge on hover / when playing) ── */}
         <div
-          className={`absolute top-[4%] bottom-[4%] right-0 w-[92%] aspect-square rounded-full transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] transform-gpu z-10 pointer-events-none ${
+          className={`absolute top-[7%] bottom-[7%] right-0 w-[78%] aspect-square rounded-full transition-[transform,opacity] duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] transform-gpu z-10 pointer-events-none ${
             isCurrentTrack && isPlaying
-              ? 'translate-x-[36%] scale-100 opacity-100 shadow-[0_14px_45px_rgba(0,0,0,0.85),0_0_25px_var(--primary-glow)]'
-              : 'translate-x-[5%] scale-[0.96] opacity-80 group-hover/album:translate-x-[36%] group-hover/album:scale-100 group-hover/album:opacity-100 group-hover/album:shadow-[0_14px_40px_rgba(0,0,0,0.85)]'
+              ? 'translate-x-0 scale-100 opacity-100 shadow-[0_14px_45px_rgba(0,0,0,0.85),0_0_25px_var(--primary-glow)]'
+              : '-translate-x-[18%] scale-[0.94] opacity-80 group-hover/album:translate-x-0 group-hover/album:scale-100 group-hover/album:opacity-100 group-hover/album:shadow-[0_14px_40px_rgba(0,0,0,0.85)]'
           }`}
           style={{
             background:
@@ -179,7 +196,7 @@ export const TrackCard = React.memo(function TrackCard({
 
         {/* ── 1B. Cardboard Gatefold LP Sleeve (Front Layer) ── */}
         <div
-          className={`relative z-20 w-[88%] aspect-square rounded-xl overflow-hidden transition-all duration-300 transform-gpu shadow-xl group-hover/album:shadow-2xl ${
+          className={`relative z-20 w-[80%] aspect-square rounded-xl overflow-hidden transition-all duration-300 transform-gpu shadow-xl group-hover/album:shadow-2xl ${
             isCurrentTrack
               ? 'border-2 border-primary/70 shadow-[0_12px_35px_rgba(0,0,0,0.8),0_0_20px_var(--primary-glow-subtle)]'
               : 'border border-white/12 border-t-white/20 group-hover/album:border-primary/50'
@@ -239,26 +256,35 @@ export const TrackCard = React.memo(function TrackCard({
             <TrackMenu track={track} onRemoveFromPlaylist={onRemoveFromPlaylist} />
           </div>
 
+          {/* ── Live Download Progress Pill (Bottom-Left) ── */}
+          {activeDownload && (
+            <div className="absolute bottom-2 left-2 z-30 pointer-events-none max-w-[calc(100%-3.5rem)]">
+              <DownloadProgressRing progress={activeDownload} compact />
+            </div>
+          )}
+
           {/* ── Tactile Floating Play / Pause Button (Bottom-Right of Sleeve) ── */}
-          <div className="absolute bottom-2.5 right-2.5 z-30 pointer-events-none">
-            <button
-              type="button"
-              aria-label={isCurrentTrack && isPlaying ? 'Pause' : 'Play'}
-              onClick={handlePlay}
-              onPointerDown={(e) => e.stopPropagation()}
-              className={`w-10 h-10 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 flex items-center justify-center shadow-lg transition-all duration-200 pointer-events-auto cursor-pointer active:scale-90 ${
-                isCurrentTrack
-                  ? 'opacity-100 scale-100 ring-2 ring-white/40'
-                  : 'opacity-0 scale-75 group-hover/album:opacity-100 group-hover/album:scale-100 shadow-md hover:scale-110'
-              }`}
-            >
-              {isCurrentTrack && isPlaying ? (
-                <Pause className="w-4 h-4 fill-current text-zinc-950" />
-              ) : (
-                <Play className="w-4 h-4 fill-current ml-0.5 text-zinc-950" />
-              )}
-            </button>
-          </div>
+          {!activeDownload && (
+            <div className="absolute bottom-2.5 right-2.5 z-30 pointer-events-none">
+              <button
+                type="button"
+                aria-label={isCurrentTrack && isPlaying ? 'Pause' : 'Play'}
+                onClick={handlePlay}
+                onPointerDown={(e) => e.stopPropagation()}
+                className={`w-10 h-10 rounded-full bg-white hover:bg-zinc-100 text-zinc-950 flex items-center justify-center shadow-lg transition-all duration-200 pointer-events-auto cursor-pointer active:scale-90 ${
+                  isCurrentTrack
+                    ? 'opacity-100 scale-100 ring-2 ring-white/40'
+                    : 'opacity-0 scale-75 group-hover/album:opacity-100 group-hover/album:scale-100 shadow-md hover:scale-110'
+                }`}
+              >
+                {isCurrentTrack && isPlaying ? (
+                  <Pause className="w-4 h-4 fill-current text-zinc-950" />
+                ) : (
+                  <Play className="w-4 h-4 fill-current ml-0.5 text-zinc-950" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
       </div>
 

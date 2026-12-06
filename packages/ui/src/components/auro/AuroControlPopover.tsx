@@ -7,7 +7,7 @@ import {
   Check,
   Tv,
 } from 'lucide-react';
-import { useAuroStore, AuroStyle, AuroScope, AuroColorMode } from '../../store/useAuroStore';
+import { useAuroStore, AuroScope, AuroColorMode, normalizeAuroStyle } from '../../store/useAuroStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { pushAuroFrameToOverlay, resolveActiveAuroColors } from '../../hooks/useAuroAudioTap';
 
@@ -393,30 +393,34 @@ export const AuroControlPopover: React.FC = () => {
               <label className="text-[11px] font-semibold text-white/60 uppercase tracking-wider block mb-1.5">
                 Style
               </label>
-              <div className="grid grid-cols-3 gap-1 p-1 bg-white/5 rounded-xl border border-white/5">
+              <div className="grid grid-cols-2 gap-1 p-1 bg-white/5 rounded-xl border border-white/5">
                 {(
                   [
-                    { id: 'music_sync', label: 'Music Sync' },
+                    { id: 'cadence', label: 'Cadence' },
+                    { id: 'liquid-edge', label: 'Liquid Edge' },
                     { id: 'smooth_flow', label: 'Smooth Flow' },
                     { id: 'calm', label: 'Calm' },
                   ] as const
-                ).map((s) => (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setStyle(s.id);
-                      pushAuroFrameToOverlay();
-                    }}
-                    className={`py-1.5 px-1 rounded-lg text-xs font-medium text-center transition-all ${
-                      style === s.id
-                        ? 'bg-white/15 text-white shadow-sm font-semibold'
-                        : 'text-white/60 hover:text-white hover:bg-white/5'
-                    }`}
-                  >
-                    {s.label}
-                  </button>
-                ))}
+                ).map((s) => {
+                  const isSelected = normalizeAuroStyle(style) === s.id;
+                  return (
+                    <button
+                      key={s.id}
+                      type="button"
+                      onClick={() => {
+                        setStyle(s.id);
+                        pushAuroFrameToOverlay();
+                      }}
+                      className={`py-1.5 px-1.5 rounded-lg text-xs font-medium text-center transition-all ${
+                        isSelected
+                          ? 'bg-white/15 text-white shadow-sm font-semibold'
+                          : 'text-white/60 hover:text-white hover:bg-white/5'
+                      }`}
+                    >
+                      {s.label}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
