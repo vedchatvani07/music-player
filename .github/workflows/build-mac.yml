@@ -74,7 +74,10 @@ jobs:
           file apps/desktop/src-tauri/binaries/node-*
 
       - name: Install dependencies
-        run: npm install --ignore-scripts
+        run: |
+          npm install --ignore-scripts
+          if [ -f packages/ui/package.json ]; then npm --prefix packages/ui install --ignore-scripts; fi
+          if [ -f apps/desktop/package.json ]; then npm --prefix apps/desktop install --ignore-scripts; fi
 
       - name: Build desktop frontend
         run: npm --workspace=apps/desktop run build
