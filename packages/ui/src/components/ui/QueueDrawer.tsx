@@ -586,19 +586,16 @@ export const QueueDrawer: React.FC = () => {
 
                 {/* JAM COLLABORATIVE QUEUE (ACTIVE SESSION) */}
                 {isJamInRoom && (
-                  <div>
-                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300 mb-3">
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                       <span className="flex items-center gap-1.5">
                         <Radio className="w-3.5 h-3.5" />
                         Jam Queue ({jamQueue.length})
                       </span>
                       {(isJamHost || isJamShared) && jamQueue.length > 0 && (
-                        <button
-                          onClick={() => listenTogetherRelay.playNextFromJamQueue()}
-                          className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 cursor-pointer"
-                        >
-                          Play Next
-                        </button>
+                        <span className="text-[10px] font-medium normal-case text-zinc-400">
+                          Click track to play
+                        </span>
                       )}
                     </div>
 
@@ -611,16 +608,33 @@ export const QueueDrawer: React.FC = () => {
                         {jamQueue.map((item, idx) => (
                           <div
                             key={item.queueItemId}
-                            className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5"
+                            onClick={() => {
+                              if (isJamHost || isJamShared) {
+                                listenTogetherRelay.playFromJamQueue(idx);
+                              }
+                            }}
+                            className={`group flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5 transition-colors ${
+                              isJamHost || isJamShared
+                                ? 'hover:bg-white/[0.08] hover:border-white/15 cursor-pointer'
+                                : ''
+                            }`}
                           >
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-semibold text-white truncate">{item.track.title}</p>
-                              <p className="text-[11px] text-zinc-400 truncate">
-                                {item.track.artist} · Added by {item.addedByName}
-                              </p>
+                            <div className="flex items-center gap-2 min-w-0 flex-1">
+                              {(isJamHost || isJamShared) && (
+                                <Play className="w-3 h-3 text-zinc-400 group-hover:text-white shrink-0 fill-current" />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-semibold text-white truncate">{item.track.title}</p>
+                                <p className="text-[11px] text-zinc-400 truncate">
+                                  {item.track.artist} · Added by {item.addedByName}
+                                </p>
+                              </div>
                             </div>
                             {(isJamHost || isJamShared) && (
-                              <div className="flex items-center gap-1 shrink-0">
+                              <div
+                                className="flex items-center gap-1 shrink-0"
+                                onClick={(e) => e.stopPropagation()}
+                              >
                                 <button
                                   type="button"
                                   disabled={idx === 0}
@@ -653,11 +667,15 @@ export const QueueDrawer: React.FC = () => {
                         ))}
                       </div>
                     )}
+
+                    <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-[11px] text-zinc-400">
+                      Personal queue is paused while listening together. Queuing any song adds it to the shared Jam Queue.
+                    </div>
                   </div>
                 )}
 
                 {/* SECTION 2: UP NEXT (USER-ADDED QUEUE) */}
-                {userQueueItems.length > 0 && (
+                {!isJamInRoom && userQueueItems.length > 0 && (
                   <div>
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
                       <span>Up Next ({userQueueItems.length})</span>
@@ -673,7 +691,7 @@ export const QueueDrawer: React.FC = () => {
                 )}
 
                 {/* SECTION 3: AUTOPLAY (RECOMMENDED RADIO TRACKS) */}
-                {autoplayItems.length > 0 && (
+                {!isJamInRoom && autoplayItems.length > 0 && (
                   <div>
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
                       <div className="flex items-center gap-1.5 text-cyan-400">
@@ -692,7 +710,7 @@ export const QueueDrawer: React.FC = () => {
                 )}
 
                 {/* EMPTY QUEUE STATE */}
-                {userQueueItems.length === 0 && autoplayItems.length === 0 && (
+                {!isJamInRoom && userQueueItems.length === 0 && autoplayItems.length === 0 && (
                   <div className="p-8 rounded-2xl bg-white/[0.03] border border-white/5 text-center flex flex-col items-center">
                     <InfinityIcon className="w-8 h-8 text-cyan-400/50 mb-2" />
                     <p className="text-xs font-medium text-white mb-1">Queue is running low</p>

@@ -4,7 +4,8 @@ import {
   JamTrack,
   useListenTogetherStore,
 } from '../store/useListenTogetherStore';
-import { getTrackId, Track } from '../store/usePlayerStore';
+import { getTrackId, Track, usePlayerStore } from '../store/usePlayerStore';
+import { filterRecommendedTracks } from './recommendationFilter';
 import { useUIStore } from '../store/useUIStore';
 import { toast } from 'sonner';
 
@@ -365,6 +366,9 @@ class ListenTogetherRelay {
         store.setSeqId(incomingSeq);
 
         const canonical = buildCanonicalJamTrack(msg.track);
+        if (canonical?.id) {
+          store.recordJamPlayedTrack(canonical.id);
+        }
         store.setPlaybackState(
           Boolean(msg.isPlaying),
           (Number(msg.positionMs) || 0) / 1000,
@@ -530,6 +534,8 @@ class ListenTogetherRelay {
 
   private lastPlaybackSendKey = '';
   private lastPlaybackSendAt = 0;
+  private lastTrackSendId = '';
+  private lastTrackSendAt = 0;
 
   sendAction(action: JamActionType, payload: any) {
     const store = useListenTogetherStore.getState();
@@ -540,6 +546,13 @@ class ListenTogetherRelay {
     if (action === 'TRACK_CHANGE' && payload?.track) {
       const track = buildCanonicalJamTrack(payload.track);
       if (!track) return;
+      const now = Date.now();
+      if (track.id === this.lastTrackSendId && now - this.lastTrackSendAt < 350) {
+        return;
+      }
+      this.lastTrackSendId = track.id;
+      this.lastTrackSendAt = now;
+      store.recordJamPlayedTrack(track.id);
       this.sendRaw({
         type: 'TRACK_CHANGE',
         track,
@@ -588,34 +601,261 @@ class ListenTogetherRelay {
     });
   }
 
+  private toPlayableTrack(jamTrack: JamTrack): Track {
+    const resolvedId = String(jamTrack.providerTrackId || jamTrack.id || '');
+    const cover = jamTrack.albumArt || jamTrack.coverUrl || jamTrack.thumbnail || '';
+    return {
+      id: resolvedId,
+      providerTrackId: resolvedId,
+      title: jamTrack.title || 'Untitled Track',
+      artist: jamTrack.artist || 'Unknown Artist',
+      album: jamTrack.album || '',
+      albumId: jamTrack.albumId || '',
+      albumArt: cover,
+      duration: Number(jamTrack.duration) || 0,
+      provider: (jamTrack.source || jamTrack.provider || 'youtube') as any,
+      explicit: false,
+      isStreamable: true,
+      audioUrl: jamTrack.audioUrl,
+      streamUrl: jamTrack.streamUrl,
+    };
+  }
+
+  private buildQueueItem(canonical: JamTrack): JamQueueItem {
+    const store = useListenTogetherStore.getState();
+    return {
+      queueItemId: `jam_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      track: canonical,
+      addedByUserId: store.userId,
+      addedByName: store.userName || 'Listener',
+      addedAtMs: Date.now(),
+    };
+  }
+
   addToJamQueue(track: Track | JamTrack): boolean {
     const store = useListenTogetherStore.getState();
     if (!store.isInRoom || !store.roomCode) return false;
-    if (!store.isHost && !store.allowGuestControl) {
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!canControlRoom) {
       toast.info('Host-only control is active in this room.');
       return false;
     }
     const canonical = buildCanonicalJamTrack(track);
     if (!canonical) return false;
-    return this.sendRaw({ type: 'QUEUE_ADD', track: canonical });
+    const item = this.buildQueueItem(canonical);
+    store.setJamQueue([...store.jamQueue, item]);
+    this.sendRaw({ type: 'QUEUE_ADD', track: canonical });
+    return true;
+  }
+
+  playNextInJamQueue(track: Track | JamTrack): boolean {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || !store.roomCode) return false;
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!canControlRoom) {
+      toast.info('Host-only control is active in this room.');
+      return false;
+    }
+    const canonical = buildCanonicalJamTrack(track);
+    if (!canonical) return false;
+    const prevLen = store.jamQueue.length;
+    const item = this.buildQueueItem(canonical);
+    store.setJamQueue([item, ...store.jamQueue]);
+    this.sendRaw({ type: 'QUEUE_ADD', track: canonical });
+    if (prevLen > 0) {
+      this.sendRaw({ type: 'QUEUE_REORDER', fromIndex: prevLen, toIndex: 0 });
+    }
+    return true;
   }
 
   removeFromJamQueue(queueItemId: string): boolean {
     const store = useListenTogetherStore.getState();
-    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
-    return this.sendRaw({ type: 'QUEUE_REMOVE', queueItemId });
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!store.isInRoom || !canControlRoom) return false;
+    store.setJamQueue(store.jamQueue.filter((item) => item.queueItemId !== queueItemId));
+    this.sendRaw({ type: 'QUEUE_REMOVE', queueItemId });
+    return true;
   }
 
   reorderJamQueue(fromIndex: number, toIndex: number): boolean {
     const store = useListenTogetherStore.getState();
-    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
-    return this.sendRaw({ type: 'QUEUE_REORDER', fromIndex, toIndex });
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!store.isInRoom || !canControlRoom) return false;
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= store.jamQueue.length ||
+      toIndex >= store.jamQueue.length ||
+      fromIndex === toIndex
+    ) {
+      return false;
+    }
+    const nextQueue = [...store.jamQueue];
+    const [moved] = nextQueue.splice(fromIndex, 1);
+    nextQueue.splice(toIndex, 0, moved);
+    store.setJamQueue(nextQueue);
+    this.sendRaw({ type: 'QUEUE_REORDER', fromIndex, toIndex });
+    return true;
+  }
+
+  playFromJamQueue(index = 0): boolean {
+    const store = useListenTogetherStore.getState();
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!store.isInRoom || !canControlRoom) return false;
+    if (index < 0 || index >= store.jamQueue.length) return false;
+
+    const targetItem = store.jamQueue[index];
+    const remaining = store.jamQueue.filter((_, i) => i !== index);
+    store.setJamQueue(remaining);
+    this.sendRaw({ type: 'QUEUE_REMOVE', queueItemId: targetItem.queueItemId });
+
+    const canonical = buildCanonicalJamTrack(targetItem.track) || targetItem.track;
+    store.recordJamPlayedTrack(canonical.id);
+    store.setPlaybackState(true, 0, canonical);
+
+    const playable = this.toPlayableTrack(canonical);
+    const player = usePlayerStore.getState();
+    player.setCurrentTrack(playable);
+    player.setIsPlaying(true);
+
+    this.sendAction('TRACK_CHANGE', {
+      track: canonical,
+      isPlaying: true,
+      position: 0,
+    });
+    return true;
   }
 
   playNextFromJamQueue(): boolean {
+    return this.playFromJamQueue(0);
+  }
+
+  async triggerSmartJamAutoplay(
+    seedTrack?: Track | JamTrack | null,
+    fetcherOverride?: (seed: Track) => Promise<Track[]>
+  ): Promise<boolean> {
     const store = useListenTogetherStore.getState();
-    if (!store.isInRoom || (!store.isHost && !store.allowGuestControl)) return false;
-    return this.sendRaw({ type: 'QUEUE_NEXT' });
+    if (!store.isInRoom || !store.jamAutoplay) return false;
+
+    const rawSeed = seedTrack || store.currentTrack || usePlayerStore.getState().currentTrack;
+    if (!rawSeed) {
+      usePlayerStore.getState().setIsPlaying(false);
+      store.setPlaybackState(false, 0);
+      return false;
+    }
+
+    const seed = 'provider' in rawSeed ? (rawSeed as Track) : this.toPlayableTrack(rawSeed as JamTrack);
+    const seedId = getTrackId(seed);
+    if (seedId) {
+      store.recordJamPlayedTrack(seedId);
+    }
+
+    const freshStore = useListenTogetherStore.getState();
+    const excludedIds = new Set<string>([
+      ...(seedId ? [seedId] : []),
+      ...freshStore.jamHistoryIds,
+      ...freshStore.jamQueue.map((q) => String(q.track.providerTrackId || q.track.id || '')).filter(Boolean),
+    ]);
+
+    let candidates: Track[] = [];
+    try {
+      if (fetcherOverride) {
+        candidates = await fetcherOverride(seed);
+      } else {
+        try {
+          const { YtMusicProvider } = await import('./providers/YtMusicProvider');
+          candidates = await YtMusicProvider.getUpNext(seed, 25);
+        } catch {}
+
+        if ((!candidates || candidates.length === 0) && seed.title) {
+          try {
+            const { sqliteFetchSimilarTracks } = await import('./sqliteBridge');
+            candidates = await sqliteFetchSimilarTracks(seed.title, seed.artist || '', 12);
+          } catch {}
+        }
+
+        if ((!candidates || candidates.length === 0) && seedId) {
+          try {
+            const { default: api } = await import('./api');
+            const res = await api.get(`/recommendations/related?trackId=${encodeURIComponent(seedId)}`);
+            if (Array.isArray(res.data)) candidates = res.data;
+          } catch {}
+        }
+      }
+    } catch {
+      candidates = [];
+    }
+
+    const unseen = (candidates || []).filter((t) => {
+      const id = getTrackId(t);
+      return Boolean(id) && !excludedIds.has(id);
+    });
+    const filtered = filterRecommendedTracks(unseen, { maxPerArtist: 2, maxPerArtwork: 1 });
+    const picked = filtered[0] || unseen[0] || null;
+
+    const latestJam = useListenTogetherStore.getState();
+    if (!latestJam.isInRoom || !latestJam.jamAutoplay) {
+      return false;
+    }
+
+    if (!picked) {
+      usePlayerStore.getState().setIsPlaying(false);
+      latestJam.setPlaybackState(false, 0);
+      return false;
+    }
+
+    const canonical = buildCanonicalJamTrack(picked);
+    if (!canonical) {
+      usePlayerStore.getState().setIsPlaying(false);
+      latestJam.setPlaybackState(false, 0);
+      return false;
+    }
+
+    latestJam.recordJamPlayedTrack(canonical.id);
+    latestJam.setPlaybackState(true, 0, canonical);
+
+    const playable = this.toPlayableTrack(canonical);
+    const player = usePlayerStore.getState();
+    player.setCurrentTrack(playable);
+    player.setIsPlaying(true);
+
+    this.sendAction('TRACK_CHANGE', {
+      track: canonical,
+      isPlaying: true,
+      position: 0,
+    });
+    return true;
+  }
+
+  async handleJamTrackEnded(
+    fetcherOverride?: (seed: Track) => Promise<Track[]>
+  ): Promise<boolean> {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom) return false;
+
+    const finishedTrack = store.currentTrack || usePlayerStore.getState().currentTrack;
+    const finishedId = finishedTrack ? getTrackId(finishedTrack as any) : '';
+    if (finishedId) {
+      store.recordJamPlayedTrack(finishedId);
+    }
+
+    // Guests never independently advance personal queue or pop Jam Queue; wait for Host sync event
+    if (!store.isHost) {
+      usePlayerStore.getState().setIsPlaying(false);
+      return true;
+    }
+
+    if (store.jamQueue.length > 0) {
+      return this.playFromJamQueue(0);
+    }
+
+    if (store.jamAutoplay) {
+      return this.triggerSmartJamAutoplay(finishedTrack, fetcherOverride);
+    }
+
+    usePlayerStore.getState().setIsPlaying(false);
+    store.setPlaybackState(false, 0);
+    return true;
   }
 
   sendReaction(emoji: string) {

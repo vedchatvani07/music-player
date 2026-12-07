@@ -369,4 +369,259 @@ describe('Listen Together & Jam Session Store', () => {
     );
     expect(toastSpy).toHaveBeenCalledWith('Resumed by Maya');
   });
+
+  it('routes addToQueue and playNext to jamQueue while isolating personal queue in a Jam Room', () => {
+    const personalTrack1 = {
+      id: 'personal-1',
+      providerTrackId: 'personal-1',
+      title: 'Personal Song 1',
+      artist: 'Solo Artist',
+      duration: 200,
+      provider: 'youtube',
+    } as any;
+    const personalTrack2 = {
+      id: 'personal-2',
+      providerTrackId: 'personal-2',
+      title: 'Personal Song 2',
+      artist: 'Solo Artist',
+      duration: 210,
+      provider: 'youtube',
+    } as any;
+    usePlayerStore.setState({
+      queue: [personalTrack1, personalTrack2],
+      originalQueue: [personalTrack1, personalTrack2],
+      currentIndex: 0,
+      currentTrack: personalTrack1,
+      isPlaying: true,
+    });
+
+    useListenTogetherStore.getState().setRoomData({
+      roomCode: 'JAM111',
+      isHost: true,
+      hostName: 'Alex Host',
+      hostId: 'test_user_alex',
+      allowGuestControl: true,
+      jamQueue: [],
+    });
+
+    const queuedTrack = {
+      id: 'jam-q-1',
+      providerTrackId: 'jam-q-1',
+      title: 'Starboy',
+      artist: 'The Weeknd',
+      duration: 230,
+      provider: 'youtube',
+    } as any;
+    const priorityTrack = {
+      id: 'jam-q-next',
+      providerTrackId: 'jam-q-next',
+      title: 'Blinding Lights',
+      artist: 'The Weeknd',
+      duration: 200,
+      provider: 'youtube',
+    } as any;
+
+    usePlayerStore.getState().addToQueue(queuedTrack);
+    usePlayerStore.getState().playNext(priorityTrack);
+
+    // Personal queue remains untouched
+    expect(usePlayerStore.getState().queue).toHaveLength(2);
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['personal-1', 'personal-2']);
+
+    // Jam queue receives Play Next at index 0 and Add to Queue after it
+    const jamQueue = useListenTogetherStore.getState().jamQueue;
+    expect(jamQueue).toHaveLength(2);
+    expect(jamQueue[0].track.title).toBe('Blinding Lights');
+    expect(jamQueue[1].track.title).toBe('Starboy');
+  });
+
+  it('auto-advances Host by popping jamQueue[0] on track ended without falling back to personal queue', async () => {
+    const personalNext = {
+      id: 'personal-next',
+      providerTrackId: 'personal-next',
+      title: 'Should Never Play In Jam',
+      artist: 'Private Artist',
+      duration: 180,
+      provider: 'youtube',
+    } as any;
+    const currentJamSong = {
+      id: 'jam-cur',
+      providerTrackId: 'jam-cur',
+      title: 'After Hours',
+      artist: 'The Weeknd',
+      duration: 360,
+      provider: 'youtube',
+    } as any;
+
+    usePlayerStore.setState({
+      queue: [currentJamSong, personalNext],
+      originalQueue: [currentJamSong, personalNext],
+      currentIndex: 0,
+      currentTrack: currentJamSong,
+      isPlaying: true,
+    });
+
+    useListenTogetherStore.getState().setRoomData({
+      roomCode: 'JAM222',
+      isHost: true,
+      hostName: 'Alex Host',
+      hostId: 'test_user_alex',
+      currentTrack: currentJamSong,
+      isPlaying: true,
+      jamQueue: [
+        {
+          queueItemId: 'item-1',
+          track: { id: 'jam-pop-1', providerTrackId: 'jam-pop-1', title: 'Midnight City', artist: 'M83', duration: 243 },
+          addedByUserId: 'guest-1',
+          addedByName: 'Sam',
+          addedAtMs: 1000,
+        },
+        {
+          queueItemId: 'item-2',
+          track: { id: 'jam-pop-2', providerTrackId: 'jam-pop-2', title: 'Resonance', artist: 'HOME', duration: 212 },
+          addedByUserId: 'guest-2',
+          addedByName: 'Maya',
+          addedAtMs: 2000,
+        },
+      ],
+    });
+
+    const handled = await listenTogetherRelay.handleJamTrackEnded();
+    expect(handled).toBe(true);
+
+    // Popped index 0, remaining jamQueue has only item-2
+    expect(useListenTogetherStore.getState().jamQueue).toHaveLength(1);
+    expect(useListenTogetherStore.getState().jamQueue[0].queueItemId).toBe('item-2');
+    expect(usePlayerStore.getState().currentTrack?.title).toBe('Midnight City');
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+    // Personal queue was never mutated or traversed
+    expect(usePlayerStore.getState().queue.map((t) => t.id)).toEqual(['jam-cur', 'personal-next']);
+  });
+
+  it('triggers Smart Jam Autoplay when jamQueue is empty and jamAutoplay is true, and pauses when false', async () => {
+    const personalFallback = {
+      id: 'personal-fallback',
+      providerTrackId: 'personal-fallback',
+      title: 'Forbidden Personal Track',
+      artist: 'Solo',
+      duration: 180,
+      provider: 'youtube',
+    } as any;
+    const finishedTrack = {
+      id: 'jam-last',
+      providerTrackId: 'jam-last',
+      title: 'Less Than Zero',
+      artist: 'The Weeknd',
+      duration: 210,
+      provider: 'youtube',
+    } as any;
+
+    usePlayerStore.setState({
+      queue: [finishedTrack, personalFallback],
+      originalQueue: [finishedTrack, personalFallback],
+      currentIndex: 0,
+      currentTrack: finishedTrack,
+      isPlaying: true,
+    });
+
+    useListenTogetherStore.getState().setRoomData({
+      roomCode: 'JAM333',
+      isHost: true,
+      hostName: 'Alex Host',
+      hostId: 'test_user_alex',
+      currentTrack: finishedTrack,
+      isPlaying: true,
+      jamQueue: [],
+    });
+    useListenTogetherStore.getState().recordJamPlayedTrack('jam-already-played');
+    useListenTogetherStore.getState().setJamAutoplay(true);
+
+    const mockFetcher = vi.fn().mockResolvedValue([
+      {
+        id: 'jam-already-played',
+        providerTrackId: 'jam-already-played',
+        title: 'Duplicate Song',
+        artist: 'Dup Artist',
+        duration: 190,
+        provider: 'youtube',
+      },
+      {
+        id: 'jam-smart-pick',
+        providerTrackId: 'jam-smart-pick',
+        title: 'Take My Breath',
+        artist: 'The Weeknd',
+        duration: 220,
+        provider: 'youtube',
+      },
+    ]);
+
+    await listenTogetherRelay.handleJamTrackEnded(mockFetcher);
+    expect(mockFetcher).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().currentTrack?.id).toBe('jam-smart-pick');
+    expect(usePlayerStore.getState().isPlaying).toBe(true);
+
+    // Now disable jamAutoplay and simulate track end: must pause cleanly, never playing personalFallback
+    useListenTogetherStore.getState().setJamAutoplay(false);
+    await listenTogetherRelay.handleJamTrackEnded(mockFetcher);
+    expect(mockFetcher).toHaveBeenCalledTimes(1);
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+    expect(usePlayerStore.getState().currentTrack?.id).toBe('jam-smart-pick');
+  });
+
+  it('prevents Guests from advancing personal queue or popping Jam Queue on track ended', async () => {
+    const guestPersonalNext = {
+      id: 'guest-priv',
+      providerTrackId: 'guest-priv',
+      title: 'Guest Personal Track',
+      artist: 'Private',
+      duration: 200,
+      provider: 'youtube',
+    } as any;
+    const sharedTrack = {
+      id: 'shared-1',
+      providerTrackId: 'shared-1',
+      title: 'Shared Song',
+      artist: 'Host Artist',
+      duration: 200,
+      provider: 'youtube',
+    } as any;
+
+    usePlayerStore.setState({
+      queue: [sharedTrack, guestPersonalNext],
+      originalQueue: [sharedTrack, guestPersonalNext],
+      currentIndex: 0,
+      currentTrack: sharedTrack,
+      isPlaying: true,
+    });
+
+    useListenTogetherStore.getState().setRoomData({
+      roomCode: 'JAM444',
+      isHost: false,
+      hostName: 'Alex Host',
+      hostId: 'host_id',
+      allowGuestControl: false,
+      controlMode: 'host-only',
+      currentTrack: sharedTrack,
+      isPlaying: true,
+      jamQueue: [
+        {
+          queueItemId: 'host-queued-1',
+          track: { id: 'next-shared', providerTrackId: 'next-shared', title: 'Host Up Next', artist: 'Artist', duration: 180 },
+          addedByUserId: 'host_id',
+          addedByName: 'Alex Host',
+          addedAtMs: 1000,
+        },
+      ],
+    });
+
+    const spyFetcher = vi.fn();
+    await listenTogetherRelay.handleJamTrackEnded(spyFetcher);
+    usePlayerStore.getState().nextTrack();
+
+    expect(spyFetcher).not.toHaveBeenCalled();
+    // Guest did NOT pop Host's jamQueue or advance to guestPersonalNext
+    expect(useListenTogetherStore.getState().jamQueue).toHaveLength(1);
+    expect(usePlayerStore.getState().currentTrack?.id).toBe('shared-1');
+    expect(usePlayerStore.getState().isPlaying).toBe(false);
+  });
 });

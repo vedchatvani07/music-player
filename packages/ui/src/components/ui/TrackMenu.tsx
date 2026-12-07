@@ -14,7 +14,6 @@ import {
   Download,
   DownloadCloud,
   Disc,
-  Radio,
 } from 'lucide-react';
 import { usePlayerStore, getTrackId, Track } from '../../store/usePlayerStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
@@ -25,7 +24,6 @@ import {
   formatDownloadMegabytes,
 } from '../../store/useDownloadProgressStore';
 import { downloadTrackAsFlac, normalizeExternalAddonBaseUrl } from '../../lib/externalLosslessAddon';
-import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 import { useFavorites, useAddFavorite, useRemoveFavorite } from '../../hooks/queries';
 import { useUIStore } from '../../store/useUIStore';
 import { useEqualizerStore } from '../../store/useEqualizerStore';
@@ -98,6 +96,7 @@ function TrackMenuPortal({
   const addToQueue = usePlayerStore((s) => s.addToQueue);
   const { isInRoom: isJamInRoom, isHost: isJamHost, allowGuestControl: isJamShared } =
     useListenTogetherStore();
+  const canModifyJamQueue = !isJamInRoom || isJamHost || isJamShared;
   const { data: favorites } = useFavorites();
   const addFavorite = useAddFavorite();
   const removeFavorite = useRemoveFavorite();
@@ -206,13 +205,15 @@ function TrackMenuPortal({
           e.stopPropagation();
           triggerFly(e);
           playNext(track);
-          toast.success('Playing next');
+          if (canModifyJamQueue) {
+            toast.success(isJamInRoom ? 'Playing next in Jam Queue' : 'Playing next');
+          }
           onClose();
         }}
         className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group cursor-pointer"
       >
         <CornerDownRight className="w-3.5 h-3.5 text-primary" />
-        <span>Play Next</span>
+        <span>{isJamInRoom ? 'Play Next in Jam' : 'Play Next'}</span>
       </button>
 
       <button
@@ -220,31 +221,16 @@ function TrackMenuPortal({
           e.stopPropagation();
           triggerFly(e);
           addToQueue(track);
-          toast.success('Added to queue');
+          if (canModifyJamQueue) {
+            toast.success(isJamInRoom ? 'Added to Jam Queue' : 'Added to queue');
+          }
           onClose();
         }}
         className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
       >
         <ListPlus className="w-3.5 h-3.5 text-zinc-400" />
-        <span>Add to Queue</span>
+        <span>{isJamInRoom ? 'Add to Jam Queue' : 'Add to Queue'}</span>
       </button>
-
-      {isJamInRoom && (isJamHost || isJamShared) && (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            triggerFly(e);
-            if (listenTogetherRelay.addToJamQueue(track)) {
-              toast.success('Added to Jam Queue');
-            }
-            onClose();
-          }}
-          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 hover:bg-emerald-500/10 transition-colors text-left cursor-pointer"
-        >
-          <Radio className="w-3.5 h-3.5 text-emerald-400" />
-          <span>Add to Jam Queue</span>
-        </button>
-      )}
 
       {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
         <button

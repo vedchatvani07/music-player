@@ -24,7 +24,6 @@ import {
   Key,
   Globe,
   FolderOpen,
-  Clock,
 } from 'lucide-react';
 import { useUIStore, ThemePalette, BackgroundStyle } from '../../store/useUIStore';
 import { DEFAULT_EXTERNAL_LOSSLESS_URL } from '../../lib/externalLosslessAddon';
@@ -112,8 +111,6 @@ export function SettingsModal() {
     setExternalLosslessQuality,
     flacDownloadPath,
     setFlacDownloadPath,
-    cinemaClockEnabled,
-    setCinemaClockEnabled,
     idleScreensaverMinutes,
     setIdleScreensaverMinutes,
   } = useUIStore();
@@ -1089,35 +1086,8 @@ export function SettingsModal() {
               </div>
 
               <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-4 text-xs">
-                {/* Cinema Clock Toggle */}
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-zinc-300 font-medium flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-purple-300" />
-                      <span>Lock-Screen Cinema Clock</span>
-                    </div>
-                    <p className="text-[10px] text-zinc-400 mt-0.5">
-                      Display live clock &amp; date overlay in full-screen Cinema mode
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCinemaClockEnabled(!cinemaClockEnabled)}
-                    className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer shrink-0 ${
-                      cinemaClockEnabled ? 'bg-purple-500' : 'bg-white/15'
-                    }`}
-                    aria-label="Toggle Lock-Screen Cinema Clock"
-                  >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                        cinemaClockEnabled ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
                 {/* Auto-Idle Cinema Screensaver */}
-                <div className="flex flex-col gap-2 pt-3 border-t border-white/10">
+                <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
                     <span className="text-zinc-300 font-medium">Auto-Idle Cinema Screensaver</span>
                     <span className="text-[10px] text-zinc-400">
@@ -1171,35 +1141,8 @@ export function SettingsModal() {
               </div>
 
               <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-4 text-xs">
-                {/* Cinema Clock Toggle */}
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-zinc-300 font-medium flex items-center gap-1.5">
-                      <Clock className="w-3.5 h-3.5 text-purple-300" />
-                      <span>Lock-Screen Cinema Clock</span>
-                    </div>
-                    <p className="text-[10px] text-zinc-400 mt-0.5">
-                      Display live clock &amp; date overlay in full-screen Cinema mode
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCinemaClockEnabled(!cinemaClockEnabled)}
-                    className={`relative w-10 h-5 rounded-full transition-colors cursor-pointer shrink-0 ${
-                      cinemaClockEnabled ? 'bg-purple-500' : 'bg-white/15'
-                    }`}
-                    aria-label="Toggle Lock-Screen Cinema Clock"
-                  >
-                    <span
-                      className={`absolute top-0.5 left-0.5 w-4 h-4 rounded-full bg-white transition-transform ${
-                        cinemaClockEnabled ? 'translate-x-5' : 'translate-x-0'
-                      }`}
-                    />
-                  </button>
-                </div>
-
                 {/* Auto-Idle Cinema Screensaver */}
-                <div className="flex flex-col gap-2 pt-3 border-t border-white/10">
+                <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between">
                     <span className="text-zinc-300 font-medium">Auto-Idle Cinema Screensaver</span>
                     <span className="text-[10px] text-zinc-400">

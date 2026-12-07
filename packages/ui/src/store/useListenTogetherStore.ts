@@ -55,6 +55,8 @@ interface ListenTogetherState {
   hostId: string;
   controlMode: JamControlMode;
   allowGuestControl: boolean;
+  jamAutoplay: boolean;
+  jamHistoryIds: string[];
   members: JamMember[];
   jamQueue: JamQueueItem[];
   currentTrack: JamTrack | null;
@@ -88,6 +90,8 @@ interface ListenTogetherState {
   }) => void;
   setAllowGuestControl: (allow: boolean) => void;
   setControlMode: (mode: JamControlMode) => void;
+  setJamAutoplay: (enabled: boolean) => void;
+  recordJamPlayedTrack: (trackId: string) => void;
   setMembers: (members: JamMember[]) => void;
   setJamQueue: (queue: JamQueueItem[]) => void;
   addMember: (member: JamMember) => void;
@@ -125,6 +129,8 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
       hostId: '',
       controlMode: 'shared',
       allowGuestControl: true,
+      jamAutoplay: true,
+      jamHistoryIds: [],
       members: [],
       jamQueue: [],
       currentTrack: null,
@@ -184,6 +190,13 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
           controlMode,
           allowGuestControl: controlMode === 'shared',
         }),
+      setJamAutoplay: (jamAutoplay) => set({ jamAutoplay }),
+      recordJamPlayedTrack: (trackId) =>
+        set((state) => {
+          const cleanId = String(trackId || '').trim();
+          if (!cleanId || state.jamHistoryIds.includes(cleanId)) return state;
+          return { jamHistoryIds: [...state.jamHistoryIds.slice(-99), cleanId] };
+        }),
       setMembers: (members) => set({ members }),
       setJamQueue: (jamQueue) => set({ jamQueue }),
 
@@ -229,6 +242,8 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
           hostId: '',
           controlMode: 'shared',
           allowGuestControl: true,
+          jamAutoplay: true,
+          jamHistoryIds: [],
           members: [],
           jamQueue: [],
           reactions: [],

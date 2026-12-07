@@ -56,6 +56,8 @@ export function ListenTogetherModal() {
     setUserName,
     members,
     jamQueue,
+    jamAutoplay,
+    setJamAutoplay,
     allowGuestControl,
     controlMode,
     setAllowGuestControl,
@@ -606,36 +608,52 @@ export function ListenTogetherModal() {
                     <ListMusic className="w-3.5 h-3.5" style={{ color: themeAccent }} />
                     Jam Queue ({jamQueue.length})
                   </span>
-                  {canControlRoom && jamQueue.length > 0 && (
-                    <button
-                      onClick={() => listenTogetherRelay.playNextFromJamQueue()}
-                      className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/15 text-white flex items-center gap-1 transition-colors cursor-pointer"
-                    >
-                      <Play className="w-2.5 h-2.5 fill-current" />
-                      Play Next
-                    </button>
-                  )}
+                  <span className="text-[10px] font-medium text-zinc-400">
+                    {jamQueue.length > 0
+                      ? canControlRoom
+                        ? 'Click track to play now'
+                        : 'Auto-advances in sync'
+                      : 'Personal queue paused'}
+                  </span>
                 </div>
 
                 {jamQueue.length === 0 ? (
                   <div className="p-2.5 rounded-xl bg-zinc-900/50 border border-white/5 text-[11px] text-zinc-400 text-center">
-                    No songs queued yet. Add any track to play next.
+                    No songs queued yet. Add any song from MELØ or let Jam Autoplay pick next.
                   </div>
                 ) : (
                   <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
                     {jamQueue.map((item, idx) => (
                       <div
                         key={item.queueItemId}
-                        className="flex items-center justify-between gap-2 p-2 rounded-lg bg-zinc-900/60 border border-white/5 text-xs"
+                        onClick={() => {
+                          if (canControlRoom) {
+                            listenTogetherRelay.playFromJamQueue(idx);
+                          }
+                        }}
+                        className={`group flex items-center justify-between gap-2 p-2 rounded-lg bg-zinc-900/60 border border-white/5 text-xs transition-colors ${
+                          canControlRoom
+                            ? 'hover:bg-white/[0.08] hover:border-white/15 cursor-pointer'
+                            : ''
+                        }`}
+                        title={canControlRoom ? `Play "${item.track.title}" now` : undefined}
                       >
-                        <div className="min-w-0 flex-1">
-                          <p className="font-semibold text-white truncate">{item.track.title}</p>
-                          <p className="text-[10px] text-zinc-400 truncate">
-                            {item.track.artist} · Added by {item.addedByName}
-                          </p>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {canControlRoom && (
+                            <Play className="w-3 h-3 text-zinc-400 group-hover:text-white shrink-0 fill-current transition-colors" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <p className="font-semibold text-white truncate">{item.track.title}</p>
+                            <p className="text-[10px] text-zinc-400 truncate">
+                              {item.track.artist} · Added by {item.addedByName}
+                            </p>
+                          </div>
                         </div>
                         {canControlRoom && (
-                          <div className="flex items-center gap-0.5 shrink-0">
+                          <div
+                            className="flex items-center gap-0.5 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <button
                               type="button"
                               disabled={idx === 0}
@@ -667,6 +685,49 @@ export function ListenTogetherModal() {
                       </div>
                     ))}
                   </div>
+                )}
+              </div>
+
+              {/* Jam Smart Autoplay Toggle */}
+              <div className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-900/70 border border-white/5">
+                <div className="space-y-0.5 pr-3">
+                  <div className="text-xs font-semibold text-white flex items-center gap-1.5">
+                    <Radio className="w-3.5 h-3.5" style={{ color: themeAccent }} />
+                    Jam Autoplay
+                  </div>
+                  <p className="text-[11px] text-zinc-400">
+                    {jamAutoplay
+                      ? 'Automatically queue & play similar tracks when Jam Queue empties'
+                      : 'Pause cleanly at the end of the Jam Queue'}
+                  </p>
+                </div>
+                {isHost ? (
+                  <label className="relative inline-flex items-center cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={jamAutoplay}
+                      onChange={(e) => setJamAutoplay(e.target.checked)}
+                      className="sr-only peer"
+                    />
+                    <div
+                      className="w-9 h-5 bg-zinc-800 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all"
+                      style={
+                        jamAutoplay
+                          ? { backgroundColor: isMatte ? '#f4f4f5' : themeAccent }
+                          : {}
+                      }
+                    />
+                  </label>
+                ) : (
+                  <span
+                    className={`text-[10px] font-bold px-2 py-1 rounded-md border shrink-0 ${
+                      jamAutoplay
+                        ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+                        : 'bg-zinc-800 text-zinc-400 border-white/10'
+                    }`}
+                  >
+                    {jamAutoplay ? 'Autoplay ON' : 'Autoplay OFF'}
+                  </span>
                 )}
               </div>
 

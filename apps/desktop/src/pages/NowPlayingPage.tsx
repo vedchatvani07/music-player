@@ -1004,19 +1004,16 @@ export function NowPlayingPage() {
 
             {/* Collaborative Jam Queue (Visible During Active Jam) */}
             {isJamInRoom && (
-              <div>
-                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300 mb-2.5">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   <span className="flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5" />
                     Jam Queue ({jamQueue.length})
                   </span>
                   {(isJamHost || isJamShared) && jamQueue.length > 0 && (
-                    <button
-                      onClick={() => listenTogetherRelay.playNextFromJamQueue()}
-                      className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 cursor-pointer"
-                    >
-                      Play Next
-                    </button>
+                    <span className="text-[10px] font-medium normal-case text-zinc-400">
+                      Click track to play
+                    </span>
                   )}
                 </div>
 
@@ -1029,16 +1026,33 @@ export function NowPlayingPage() {
                     {jamQueue.map((item, idx) => (
                       <div
                         key={item.queueItemId}
-                        className="flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5"
+                        onClick={() => {
+                          if (isJamHost || isJamShared) {
+                            listenTogetherRelay.playFromJamQueue(idx);
+                          }
+                        }}
+                        className={`group flex items-center justify-between gap-2.5 p-2 rounded-xl bg-white/[0.04] border border-white/5 transition-colors ${
+                          isJamHost || isJamShared
+                            ? 'hover:bg-white/[0.08] hover:border-white/15 cursor-pointer'
+                            : ''
+                        }`}
                       >
-                        <div className="min-w-0 flex-1">
-                          <h5 className="text-xs font-semibold text-white truncate">{item.track.title}</h5>
-                          <p className="text-[11px] text-zinc-400 truncate">
-                            {item.track.artist} · Added by {item.addedByName}
-                          </p>
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
+                          {(isJamHost || isJamShared) && (
+                            <Play className="w-3 h-3 text-zinc-400 group-hover:text-white shrink-0 fill-current" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <h5 className="text-xs font-semibold text-white truncate">{item.track.title}</h5>
+                            <p className="text-[11px] text-zinc-400 truncate">
+                              {item.track.artist} · Added by {item.addedByName}
+                            </p>
+                          </div>
                         </div>
                         {(isJamHost || isJamShared) && (
-                          <div className="flex items-center gap-1 shrink-0">
+                          <div
+                            className="flex items-center gap-1 shrink-0"
+                            onClick={(e) => e.stopPropagation()}
+                          >
                             <button
                               type="button"
                               disabled={idx === 0}
@@ -1071,11 +1085,15 @@ export function NowPlayingPage() {
                     ))}
                   </div>
                 )}
+
+                <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-[11px] text-zinc-400">
+                  Personal queue is paused while listening together. Queuing any song adds it to the shared Jam Queue.
+                </div>
               </div>
             )}
 
             {/* 2. Up Next Section (Album / Playlist / Favorites / User Queue) */}
-            {userQueueItems.length > 0 ? (
+            {isJamInRoom ? null : userQueueItems.length > 0 ? (
               <div>
                 <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-400 mb-2.5">
                   <span>Up Next ({userQueueItems.length})</span>
@@ -1187,7 +1205,7 @@ export function NowPlayingPage() {
             )}
 
             {/* 3. Autoplay Section (Infinite Recommendations) */}
-            {autoplayItems.length > 0 && (
+            {!isJamInRoom && autoplayItems.length > 0 && (
               <div>
                 <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-primary mb-2.5">
                   <div className="flex items-center gap-1.5">

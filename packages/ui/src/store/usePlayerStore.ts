@@ -3,6 +3,8 @@ import { persist } from 'zustand/middleware';
 import { getCachedArtwork, prefetchQueueArtwork } from '../lib/itunes';
 import { filterRecommendedTracks } from '../lib/recommendationFilter';
 import { recordFeedback, normalizeArtistKey } from '../lib/recEngine';
+import { useListenTogetherStore } from './useListenTogetherStore';
+import { listenTogetherRelay } from '../lib/listenTogetherRelay';
 
 export interface Track {
   provider: string;
@@ -293,6 +295,24 @@ export const usePlayerStore = create<PlayerState>()(
         }
       : {};
 
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom) {
+      if (trackId) {
+        jamState.recordJamPlayedTrack(trackId);
+      }
+      set({
+        ...baseReset,
+        currentTrack: cleanTrack,
+        isPlaying: true,
+        queueSource: resolvedSource,
+      });
+      saveLastSessionSnapshot({
+        currentTrack: cleanTrack,
+        currentTime: 0,
+      });
+      return;
+    }
+
     if (existingIndex !== -1) {
       set({
         ...baseReset,
@@ -384,7 +404,14 @@ export const usePlayerStore = create<PlayerState>()(
       return;
     }
 
-    // 2. If called with a track: Insert immediately after currentTrack as "Play Next"
+    // 2. If called with a track while in a Jam Room: route directly to shared Jam Queue (isolate personal queue)
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom) {
+      listenTogetherRelay.playNextInJamQueue(track);
+      return;
+    }
+
+    // 3. If called with a track: Insert immediately after currentTrack as "Play Next"
     const { queue, originalQueue, currentIndex, currentTrack } = get();
     const cleanTrack = { ...track, isAutoplay: false };
     const queuedTrackId = getTrackId(cleanTrack);
@@ -424,6 +451,12 @@ export const usePlayerStore = create<PlayerState>()(
   },
 
   addToQueue: (track: Track) => {
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom) {
+      listenTogetherRelay.addToJamQueue(track);
+      return;
+    }
+
     const { queue, originalQueue, currentIndex, currentTrack } = get();
     const cleanTrack = { ...track, isAutoplay: false };
     const queuedTrackId = getTrackId(cleanTrack);
@@ -471,6 +504,9 @@ export const usePlayerStore = create<PlayerState>()(
   },
 
   advanceToPreloadedTrack: (nextTrack: Track) => {
+    if (useListenTogetherStore.getState().isInRoom) {
+      return;
+    }
     const { queue, currentIndex } = get();
     const trackId = getTrackId(nextTrack);
     let nextIndex = queue.findIndex((t, idx) => idx > currentIndex && getTrackId(t) === trackId);
@@ -498,6 +534,25 @@ export const usePlayerStore = create<PlayerState>()(
   },
 
   nextTrack: () => {
+    const jamState = useListenTogetherStore.getState();
+    if (jamState.isInRoom) {
+      const canControlRoom =
+        jamState.isHost || jamState.allowGuestControl || jamState.controlMode === 'shared';
+      if (!canControlRoom) {
+        return;
+      }
+      if (jamState.jamQueue.length > 0) {
+        listenTogetherRelay.playFromJamQueue(0);
+        return;
+      }
+      if (jamState.jamAutoplay) {
+        void listenTogetherRelay.triggerSmartJamAutoplay(jamState.currentTrack || get().currentTrack);
+        return;
+      }
+      set({ isPlaying: false });
+      return;
+    }
+
     const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks, repeatMode } = get();
     if (currentIndex < queue.length - 1) {
       const nextIndex = currentIndex + 1;

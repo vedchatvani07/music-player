@@ -1942,9 +1942,11 @@ function ensureGlobalListeners() {
       const isQueueLoopable = repeatMode === 'all' || queueSource?.type === 'favorites' || queueSource?.type === 'playlist';
       const nextTrack = queue[currentIndex + 1] || (isQueueLoopable && queue.length > 0 ? queue[0] : null);
 
-      // 1. Crossfade trigger check in watchdog
+      // 1. Crossfade trigger check in watchdog (disabled while in Jam Room)
+      const isInJamRoom = useListenTogetherStore.getState().isInRoom;
       const isSeeking = active.seeking || (Date.now() - lastSeekAtRef.current < 800);
       const canTriggerWatchdogXfade =
+        !isInJamRoom &&
         !isSeeking &&
         repeatMode !== 'one' &&
         xfadeSec > 0 &&
@@ -1972,6 +1974,10 @@ function ensureGlobalListeners() {
           console.log(`[Watchdog] Track completed naturally (cur: ${cur.toFixed(1)}s / dur: ${elDur.toFixed(1)}s). Advancing track.`);
           markActivePlayCompleted(usePlayerStore.getState().currentTrack);
           lastTransitionTimestamp = Date.now();
+          if (isInJamRoom) {
+            void listenTogetherRelay.handleJamTrackEnded();
+            return;
+          }
           if (repeatMode === 'one') {
             if (activePlayFeedback) {
               activePlayFeedback.completed = false;
@@ -2415,6 +2421,13 @@ function ensureGlobalListeners() {
         return;
       }
 
+      // ── Jam Room Intercept: isolate personal queue & defer to Host Jam queue / Smart Autoplay ──
+      if (useListenTogetherStore.getState().isInRoom) {
+        lastTransitionTimestamp = Date.now();
+        void listenTogetherRelay.handleJamTrackEnded();
+        return;
+      }
+
       // ── Repeat Mode: "one" intercept ──
       const currentRepeatMode = usePlayerStore.getState().repeatMode;
       if (currentRepeatMode === 'one') {
@@ -2460,17 +2473,6 @@ function ensureGlobalListeners() {
       }
 
       lastTransitionTimestamp = Date.now();
-      const jamEndState = useListenTogetherStore.getState();
-      if (jamEndState.isInRoom) {
-        if ((jamEndState.isHost || jamEndState.allowGuestControl) && jamEndState.jamQueue.length > 0) {
-          listenTogetherRelay.playNextFromJamQueue();
-          return;
-        }
-        if (isJamFollowerLocked()) {
-          usePlayerStore.getState().setIsPlaying(false);
-          return;
-        }
-      }
       console.log('[AudioPlayer] Track ended naturally. Advancing to next track in queue...');
       usePlayerStore.getState().nextTrack();
     };
@@ -2498,8 +2500,8 @@ function ensureGlobalListeners() {
       const isQueueLoopable = repeatMode === 'all' || queueSource?.type === 'favorites' || queueSource?.type === 'playlist';
       const nextTrack = queue[currentIndex + 1] || (isQueueLoopable && queue.length > 0 ? queue[0] : null);
 
-      // If stream stalled within crossfade window and crossfade is enabled, let Osmosis crossfade smoothly!
-      if (xfadeSec > 0 && !isCrossfading && !isStartingCrossfade && nextTrack && elDur >= (xfadeSec + 2) && cur >= elDur - xfadeSec) {
+      // If stream stalled within crossfade window and crossfade is enabled, let Osmosis crossfade smoothly! (Disabled in Jam Room)
+      if (!useListenTogetherStore.getState().isInRoom && xfadeSec > 0 && !isCrossfading && !isStartingCrossfade && nextTrack && elDur >= (xfadeSec + 2) && cur >= elDur - xfadeSec) {
         console.log(`[AudioPlayer] Stream waiting near end with crossfade enabled. Triggering Osmosis (${xfadeSec}s)...`);
         performCrossfade(nextTrack, xfadeSec);
         return;
@@ -2507,7 +2509,10 @@ function ensureGlobalListeners() {
 
       // Stalled-near-end check: ONLY apply when crossfade is disabled (0s) and song reached final 1.2s!
       if (xfadeSec === 0 && cur >= 30 && elDur >= 35 && cur >= elDur * 0.95 && (elDur - cur) <= 1.2 && !isCrossfading && !isStartingCrossfade) {
-        if (isJamFollowerLocked()) return;
+        if (useListenTogetherStore.getState().isInRoom) {
+          void listenTogetherRelay.handleJamTrackEnded();
+          return;
+        }
         console.warn(`[AudioPlayer] Stream stalled near the end (${cur.toFixed(1)}s / ${elDur}s). Advancing track.`);
         usePlayerStore.getState().nextTrack();
       }
@@ -2780,7 +2785,11 @@ function ensureGlobalListeners() {
           : (usePlayerStore.getState().currentTrack?.duration || 0);
         if (curPos > 0 && elDur > 0 && (elDur - curPos) <= 5) {
           console.log('[AudioPlayer] Stream error near track end. Advancing to next track.');
-          usePlayerStore.getState().nextTrack();
+          if (useListenTogetherStore.getState().isInRoom) {
+            void listenTogetherRelay.handleJamTrackEnded();
+          } else {
+            usePlayerStore.getState().nextTrack();
+          }
           return;
         }
 

@@ -11,7 +11,6 @@ import {
   X,
   Sidebar,
   Music2,
-  Clock,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { usePlayerStore } from '../store/usePlayerStore';
@@ -57,14 +56,11 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
-  const [nowTick, setNowTick] = useState(() => new Date());
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const idleActivatedAtRef = useRef<number>(0);
   const idleAnchorRef = useRef<{ x: number; y: number } | null>(null);
 
   const {
-    cinemaClockEnabled,
-    setCinemaClockEnabled,
     isIdleScreensaverActive,
     setIsIdleScreensaverActive,
   } = useUIStore();
@@ -211,13 +207,6 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   }, [setCinemaFullscreen, setIsIdleScreensaverActive]);
 
   useEffect(() => {
-    if (!cinemaFullscreen) return;
-    setNowTick(new Date());
-    const id = setInterval(() => setNowTick(new Date()), 15000);
-    return () => clearInterval(id);
-  }, [cinemaFullscreen]);
-
-  useEffect(() => {
     if (isIdleScreensaverActive) {
       idleActivatedAtRef.current = performance.now();
       idleAnchorRef.current = null;
@@ -310,8 +299,6 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
   // Preserve user blackoutMode preference while auto-suspending Living Cover for Web style (unless in idle screensaver)
   const effectiveBlackout = !isIdleScreensaverActive && (blackoutMode || currentStyleId === 'web');
-  const formattedTime = nowTick.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-  const formattedDate = nowTick.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 
   const content = (
     <div
@@ -355,20 +342,6 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
           )}
         </div>
       )}
-
-      {/* 1b. Lock-Screen-Style Clock & Date Overlay */}
-      <div
-        className={`absolute top-7 left-1/2 -translate-x-1/2 z-[114] flex flex-col items-center text-center pointer-events-none select-none transition-opacity duration-500 ${
-          cinemaClockEnabled ? 'opacity-100' : 'opacity-0'
-        }`}
-      >
-        <span className="text-[11px] font-semibold uppercase tracking-[0.26em] text-white/60 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
-          {formattedDate}
-        </span>
-        <span className="text-5xl md:text-6xl font-extralight tracking-tight tabular-nums text-white/92 leading-none mt-1 drop-shadow-[0_4px_24px_rgba(0,0,0,0.75)]">
-          {formattedTime}
-        </span>
-      </div>
 
       {/* 2. Neon AURØ Perimeter Glow framing all 4 screen edges */}
       <div className="absolute inset-0 z-[110] pointer-events-none">
@@ -426,21 +399,6 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         >
           <ImageIcon className="w-3.5 h-3.5 text-white/90" />
           <span>{effectiveBlackout ? 'OLED Black' : 'Living Cover'}</span>
-        </button>
-
-        {/* Lock-Screen Clock Toggle */}
-        <button
-          onClick={() => setCinemaClockEnabled(!cinemaClockEnabled)}
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
-            cinemaClockEnabled
-              ? 'bg-white/15 text-white'
-              : 'text-white/70 hover:text-white hover:bg-white/10'
-          }`}
-          aria-label="Toggle Cinema Clock Overlay"
-          title={cinemaClockEnabled ? 'Hide Lock-Screen Clock' : 'Show Lock-Screen Clock'}
-        >
-          <Clock className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Clock</span>
         </button>
 
         {/* Toggle Sidebar (Lyrics-Only Immersion) */}

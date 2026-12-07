@@ -10,7 +10,7 @@
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #000000;
+      background: #040406;
       color: #ffffff;
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
       user-select: none;
@@ -196,8 +196,12 @@
         isPlaying: false,
         currentLyric: '',
         nextLyric: '',
-        c1: [0.44, 0.26, 0.88],
-        c2: [0.14, 0.54, 0.90],
+        targetPrimary: [0.76, 0.15, 0.25],
+        targetAccent: [0.16, 0.56, 0.92],
+        targetDeep: [0.22, 0.04, 0.08],
+        curPrimary: [0.76, 0.15, 0.25],
+        curAccent: [0.16, 0.56, 0.92],
+        curDeep: [0.22, 0.04, 0.08],
         hasTexture: false,
         texSize: [1, 1],
         fallbackImg: null,
@@ -220,19 +224,87 @@
       updateClock();
       setInterval(updateClock, 5000);
 
-      // WebGL2 Setup with automatic Canvas2D fallback
-      let gl = null;
-      let program = null;
-      let vao = null;
-      let texture = null;
-      let uniforms = {};
-      let ctx2d = null;
+      function rgbToHsl(r, g, b) {
+        const max = Math.max(r, g, b), min = Math.min(r, g, b);
+        const l = (max + min) * 0.5;
+        if (max === min) return [0, 0, l];
+        const d = max - min;
+        const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+        let h = 0;
+        if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+        else if (max === g) h = (b - r) / d + 2;
+        else h = (r - g) / d + 4;
+        return [h / 6, s, l];
+      }
 
+      function hslToRgb(h, s, l) {
+        const hue = ((h % 1) + 1) % 1;
+        const sat = Math.max(0, Math.min(1, s));
+        const lum = Math.max(0, Math.min(1, l));
+        if (sat === 0) return [lum, lum, lum];
+        const q = lum < 0.5 ? lum * (1 + sat) : lum + sat - lum * sat;
+        const p = 2 * lum - q;
+        const h2r = function (t) {
+          const tt = ((t % 1) + 1) % 1;
+          if (tt < 1 / 6) return p + (q - p) * 6 * tt;
+          if (tt < 0.5) return q;
+          if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
+          return p;
+        };
+        return [h2r(hue + 1 / 3), h2r(hue), h2r(hue - 1 / 3)];
+      }
+
+      function sampleRichPalette(img) {
+        try {
+          const probe = document.createElement('canvas');
+          probe.width = 48;
+          probe.height = 48;
+          const pctx = probe.getContext('2d', { willReadFrequently: true });
+          pctx.drawImage(img, 0, 0, 48, 48);
+          const pixels = pctx.getImageData(0, 0, 48, 48).data;
+          const BINS = 24;
+          const bw = new Float32Array(BINS), br = new Float32Array(BINS), bg = new Float32Array(BINS), bb = new Float32Array(BINS);
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (pixels[i + 3] < 128) continue;
+            const r = pixels[i] / 255, g = pixels[i + 1] / 255, b = pixels[i + 2] / 255;
+            const hsl = rgbToHsl(r, g, b);
+            if (hsl[1] < 0.22 || hsl[2] < 0.08 || hsl[2] > 0.88) continue;
+            const bal = 1.0 - Math.abs(hsl[2] - 0.48) * 1.35;
+            if (bal <= 0.1) continue;
+            const w = Math.pow(hsl[1], 1.35) * bal;
+            const bin = Math.min(BINS - 1, Math.floor(hsl[0] * BINS));
+            bw[bin] += w; br[bin] += r * w; bg[bin] += g * w; bb[bin] += b * w;
+          }
+          let best = -1, bestScore = 0;
+          for (let b = 0; b < BINS; b++) {
+            if (bw[b] > bestScore) { bestScore = bw[b]; best = b; }
+          }
+          if (best === -1) return;
+          const phsl = rgbToHsl(br[best] / bw[best], bg[best] / bw[best], bb[best] / bw[best]);
+          const primary = hslToRgb(phsl[0], Math.min(0.98, Math.max(0.42, phsl[1] * 1.22)), Math.max(0.30, Math.min(0.56, phsl[2])));
+          let abin = -1, ascore = 0;
+          for (let b = 0; b < BINS; b++) {
+            const dist = Math.min(Math.abs(b - best), BINS - Math.abs(b - best));
+            if (dist >= 4 && bw[b] > ascore) { ascore = bw[b]; abin = b; }
+          }
+          let accent;
+          if (abin !== -1 && ascore > bestScore * 0.08) {
+            const ahsl = rgbToHsl(br[abin] / bw[abin], bg[abin] / bw[abin], bb[abin] / bw[abin]);
+            accent = hslToRgb(ahsl[0], Math.min(0.98, Math.max(0.42, ahsl[1] * 1.24)), Math.max(0.34, Math.min(0.60, ahsl[2])));
+          } else {
+            accent = hslToRgb(phsl[0] + 0.16, Math.min(0.95, phsl[1] * 1.15), Math.min(0.62, phsl[2] + 0.08));
+          }
+          const deep = hslToRgb(phsl[0], Math.min(0.95, Math.max(0.45, phsl[1] * 1.25)), 0.14);
+          state.targetPrimary = primary;
+          state.targetAccent = accent;
+          state.targetDeep = deep;
+        } catch (_) {}
+      }
+
+      let gl = null, program = null, vao = null, texture = null, uniforms = {}, ctx2d = null;
       try {
         gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
-      } catch (_) {
-        gl = null;
-      }
+      } catch (_) { gl = null; }
 
       if (gl) {
         const vsSrc = `#version 300 es
@@ -251,13 +323,36 @@
         uniform vec2 uTexSize;
         uniform float uTime;
         uniform float uMotion;
-        uniform vec3 uC1;
-        uniform vec3 uC2;
+        uniform vec3 uPrimary;
+        uniform vec3 uAccent;
+        uniform vec3 uDeep;
 
         float hash21(vec2 p) {
           p = fract(p * vec2(123.34, 456.21));
           p += dot(p, p + 45.32);
           return fract(p.x * p.y);
+        }
+
+        float valueNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash21(i), hash21(i + vec2(1.0, 0.0)), u.x),
+            mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+
+        float fbm(vec2 p) {
+          float v = 0.0, a = 0.52;
+          mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+          for (int i = 0; i < 3; i++) {
+            v += a * valueNoise(p);
+            p = rot * p * 2.02 + vec2(17.1, 31.7);
+            a *= 0.5;
+          }
+          return v;
         }
 
         vec2 coverUv(vec2 uv, vec2 res, vec2 tex, float zoom, vec2 pan) {
@@ -267,66 +362,75 @@
           return ((uv - 0.5) * sc) / zoom + 0.5 + pan;
         }
 
+        vec3 blurredCover(vec2 suv, float r) {
+          vec3 c = texture(uTex, clamp(suv, 0.002, 0.998)).rgb * 0.28;
+          for (int i = 0; i < 6; i++) {
+            float a = float(i) * 1.04719755;
+            c += texture(uTex, clamp(suv + vec2(cos(a), sin(a)) * r, 0.002, 0.998)).rgb * 0.12;
+          }
+          return c;
+        }
+
+        vec3 aces(vec3 x) {
+          return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+        }
+
         void main() {
           vec2 uv = vUv;
           vec2 auv = vec2((uv.x - 0.5) * (uRes.x / max(uRes.y, 1.0)), uv.y - 0.5);
-          float zoom = 1.12 + 0.07 * sin(uMotion * 0.16);
-          vec2 pan = vec2(0.028 * sin(uMotion * 0.12), 0.022 * cos(uMotion * 0.09));
+          float baseFlow = fbm(auv * 1.45 + vec2(uMotion * 0.035, -uMotion * 0.028));
+          vec3 scene = vec3(0.015, 0.015, 0.022) + uDeep * (0.28 + 0.36 * baseFlow);
 
-          vec2 b1 = auv - vec2(0.32 * sin(uTime * 0.18), 0.25 * cos(uTime * 0.15));
-          vec2 b2 = auv + vec2(0.34 * cos(uTime * 0.16), 0.27 * sin(uTime * 0.12));
-          vec3 ambient = uC1 * exp(-dot(b1, b1) * 2.5) * 0.5 + uC2 * exp(-dot(b2, b2) * 2.3) * 0.45;
+          vec2 warp = vec2(fbm(auv * 1.8 + vec2(uMotion * 0.06, 0.0)), fbm(auv * 1.8 + vec2(4.2, -uMotion * 0.055))) - 0.5;
+          vec2 wuv = auv + warp * 0.28;
 
-          vec3 base = ambient * 0.55;
+          vec2 z1 = vec2(0.42 * sin(uMotion * 0.17 + 0.4), 0.24 * cos(uMotion * 0.13));
+          vec2 z2 = vec2(0.46 * cos(uMotion * 0.14 + 2.1), -0.25 * sin(uMotion * 0.16 + 1.0));
+          vec2 z3 = vec2(-0.36 * sin(uMotion * 0.11 + 4.3), 0.27 * sin(uMotion * 0.19 + 0.7));
+          vec2 z4 = vec2(0.28 * cos(uMotion * 0.12 + 5.2), 0.21 * cos(uMotion * 0.15 + 3.1));
+
+          float f1 = exp(-dot(wuv - z1, wuv - z1) * 3.0);
+          float f2 = exp(-dot(wuv - z2, wuv - z2) * 3.2);
+          float f3 = exp(-dot(wuv - z3, wuv - z3) * 3.6);
+          float f4 = exp(-dot(wuv - z4, wuv - z4) * 3.8);
+          float revealMask = smoothstep(0.24, 0.92, f1 * 0.85 + f2 * 0.85 + f3 * 0.65 + f4 * 0.55 + (baseFlow - 0.45) * 0.22);
+
           if (uHasTex > 0.5) {
+            float zoom = 1.18 + 0.07 * sin(uMotion * 0.14);
+            vec2 pan = vec2(0.032 * sin(uMotion * 0.11), 0.025 * cos(uMotion * 0.09));
             vec2 suv = coverUv(uv, uRes, uTexSize, zoom, pan);
-            vec2 dir = (suv - 0.5) * 0.012;
-            vec3 acc = texture(uTex, clamp(suv, 0.001, 0.999)).rgb * 0.44
-              + texture(uTex, clamp(suv - dir, 0.001, 0.999)).rgb * 0.28
-              + texture(uTex, clamp(suv + dir, 0.001, 0.999)).rgb * 0.28;
-            base = acc * 0.55 + ambient * 0.42;
+            vec3 art = blurredCover(suv, mix(0.024, 0.011, revealMask));
+            vec3 tinted = mix(art, art * mix(uPrimary, vec3(1.0), 0.52), 0.30);
+            scene = mix(scene, tinted * 0.86, revealMask * 0.78);
           }
 
-          float sweepCoord = auv.x * 0.72 + auv.y * 0.48 - mod(uMotion * 0.09, 2.8) + 1.4;
-          base += mix(uC1, vec3(1.0), 0.4) * exp(-sweepCoord * sweepCoord * 16.0) * 0.11;
+          scene += uPrimary * (f1 * 0.9 + f3 * 0.55) * 0.40;
+          scene += uAccent * (f2 * 0.9 + f4 * 0.55) * 0.36;
 
-          float embers = 0.0;
-          for (int i = 0; i < 12; i++) {
-            float fi = float(i);
-            vec2 sd = vec2(fi * 1.37, fi * 2.91);
-            float px = (hash21(sd) - 0.5) * 1.9 + 0.08 * sin(uTime * 0.4 + fi);
-            float py = fract(hash21(sd + 7.1) + uMotion * (0.02 + 0.018 * hash21(sd + 3.1))) - 0.5;
-            embers += smoothstep(0.012, 0.0, length(auv - vec2(px, py))) * 0.35;
-          }
-          base += mix(uC2, vec3(1.0, 0.94, 0.85), 0.5) * embers * 0.45;
+          float sA = auv.x * 0.68 + auv.y * 0.46 - mod(uMotion * 0.085, 3.2) + 1.6;
+          scene += mix(uPrimary, vec3(1.0), 0.25) * exp(-sA * sA * 9.5) * 0.18 * (0.35 + 0.65 * revealMask);
+          float sB = -auv.x * 0.54 + auv.y * 0.62 - mod(uMotion * 0.062 + 1.1, 3.4) + 1.7;
+          scene += mix(uAccent, vec3(1.0), 0.22) * exp(-sB * sB * 11.0) * 0.14;
 
-          float dist = length(auv * vec2(0.84, 1.0));
-          base *= mix(0.20, 0.78, 1.0 - smoothstep(0.22, 1.08, dist));
-          float grain = (hash21(uv * uRes + fract(uTime * 17.3)) - 0.5) * 0.02;
-          fragColor = vec4(clamp(base + grain, 0.0, 1.0), 1.0);
+          scene = aces(scene * 1.18);
+          float dist = length(auv * vec2(0.76, 0.96));
+          scene *= mix(0.24, 0.92, 1.0 - smoothstep(0.18, 1.06, dist));
+          float grain = (hash21(uv * uRes + fract(uTime * 19.7)) - 0.5) * 0.015;
+          fragColor = vec4(clamp(scene + grain, 0.0, 1.0), 1.0);
         }`;
 
         function compile(type, src) {
           const s = gl.createShader(type);
           gl.shaderSource(s, src);
           gl.compileShader(s);
-          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-            gl.deleteShader(s);
-            return null;
-          }
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) { gl.deleteShader(s); return null; }
           return s;
         }
-        const vs = compile(gl.VERTEX_SHADER, vsSrc);
-        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        const vs = compile(gl.VERTEX_SHADER, vsSrc), fs = compile(gl.FRAGMENT_SHADER, fsSrc);
         if (vs && fs) {
           program = gl.createProgram();
-          gl.attachShader(program, vs);
-          gl.attachShader(program, fs);
-          gl.linkProgram(program);
-          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            gl.deleteProgram(program);
-            program = null;
-          }
+          gl.attachShader(program, vs); gl.attachShader(program, fs); gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) { gl.deleteProgram(program); program = null; }
         }
         if (vs) gl.deleteShader(vs);
         if (fs) gl.deleteShader(fs);
@@ -343,6 +447,7 @@
 
           texture = gl.createTexture();
           gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
           gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -356,32 +461,12 @@
             uTexSize: gl.getUniformLocation(program, 'uTexSize'),
             uTime: gl.getUniformLocation(program, 'uTime'),
             uMotion: gl.getUniformLocation(program, 'uMotion'),
-            uC1: gl.getUniformLocation(program, 'uC1'),
-            uC2: gl.getUniformLocation(program, 'uC2'),
+            uPrimary: gl.getUniformLocation(program, 'uPrimary'),
+            uAccent: gl.getUniformLocation(program, 'uAccent'),
+            uDeep: gl.getUniformLocation(program, 'uDeep'),
           };
-        } else {
-          state.force2d = true;
-        }
-      } else {
-        state.force2d = true;
-      }
-
-      function samplePaletteFromImage(img) {
-        try {
-          const probe = document.createElement('canvas');
-          probe.width = 8;
-          probe.height = 8;
-          const pctx = probe.getContext('2d');
-          pctx.drawImage(img, 0, 0, 8, 8);
-          const data = pctx.getImageData(0, 0, 8, 8).data;
-          const p1 = [data[0] / 255, data[1] / 255, data[2] / 255];
-          const p2 = [data[180] / 255, data[181] / 255, data[182] / 255];
-          state.c1 = p1;
-          state.c2 = p2;
-        } catch (_) {
-          // CORS-tainted image: keep moody palette
-        }
-      }
+        } else { state.force2d = true; }
+      } else { state.force2d = true; }
 
       let currentArtLoaded = '';
       function loadCover(url) {
@@ -390,8 +475,9 @@
         if (!url) {
           state.hasTexture = false;
           state.fallbackImg = null;
-          state.c1 = [0.44, 0.26, 0.88];
-          state.c2 = [0.14, 0.54, 0.90];
+          state.targetPrimary = [0.76, 0.15, 0.25];
+          state.targetAccent = [0.16, 0.56, 0.92];
+          state.targetDeep = [0.22, 0.04, 0.08];
           return;
         }
         const img = new Image();
@@ -399,17 +485,16 @@
         img.onload = function () {
           state.fallbackImg = img;
           state.texSize = [img.naturalWidth || 1, img.naturalHeight || 1];
-          samplePaletteFromImage(img);
+          sampleRichPalette(img);
           if (gl && !state.force2d && texture) {
             try {
               gl.bindTexture(gl.TEXTURE_2D, texture);
+              gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
               gl.generateMipmap(gl.TEXTURE_2D);
               state.hasTexture = true;
               return;
-            } catch (_) {
-              state.force2d = true;
-            }
+            } catch (_) { state.force2d = true; }
           }
           state.hasTexture = true;
         };
@@ -439,9 +524,7 @@
           if (hasTrack) {
             titleEl.textContent = data.title || '';
             artistEl.textContent = data.artist || 'Unknown Artist';
-            if (data.albumArt && thumbEl.src !== data.albumArt) {
-              thumbEl.src = data.albumArt;
-            }
+            if (data.albumArt && thumbEl.src !== data.albumArt) thumbEl.src = data.albumArt;
             thumbEl.style.display = data.albumArt ? 'block' : 'none';
             pillEl.classList.remove('hidden');
             idleBadgeEl.classList.add('hidden');
@@ -475,16 +558,23 @@
       resize();
       window.addEventListener('resize', resize);
 
-      let motion = 0;
-      let last = performance.now();
+      function lerpVec(c, t, a) { c[0] += (t[0] - c[0]) * a; c[1] += (t[1] - c[1]) * a; c[2] += (t[2] - c[2]) * a; }
+      function toHex(c) {
+        return '#' + c.map(v => Math.max(0, Math.min(255, Math.round(v * 255))).toString(16).padStart(2, '0')).join('');
+      }
+
+      let motion = 0, last = performance.now();
       function frame(now) {
         const dt = Math.min(0.064, (now - last) / 1000);
         last = now;
         if (!paused) {
           motion += dt * (state.isPlaying ? 1.0 : 0.25);
-          const t = now * 0.001;
-          const w = canvas.width;
-          const h = canvas.height;
+          const a = Math.min(1, 1 - Math.exp(-dt / 0.38));
+          lerpVec(state.curPrimary, state.targetPrimary, a);
+          lerpVec(state.curAccent, state.targetAccent, a);
+          lerpVec(state.curDeep, state.targetDeep, a);
+
+          const t = now * 0.001, w = canvas.width, h = canvas.height;
           if (gl && program && !state.force2d) {
             gl.viewport(0, 0, w, h);
             gl.useProgram(program);
@@ -497,34 +587,38 @@
             gl.uniform2f(uniforms.uTexSize, state.texSize[0], state.texSize[1]);
             gl.uniform1f(uniforms.uTime, t);
             gl.uniform1f(uniforms.uMotion, motion);
-            gl.uniform3f(uniforms.uC1, state.c1[0], state.c1[1], state.c1[2]);
-            gl.uniform3f(uniforms.uC2, state.c2[0], state.c2[1], state.c2[2]);
+            gl.uniform3f(uniforms.uPrimary, state.curPrimary[0], state.curPrimary[1], state.curPrimary[2]);
+            gl.uniform3f(uniforms.uAccent, state.curAccent[0], state.curAccent[1], state.curAccent[2]);
+            gl.uniform3f(uniforms.uDeep, state.curDeep[0], state.curDeep[1], state.curDeep[2]);
             gl.drawArrays(gl.TRIANGLES, 0, 6);
           } else {
             if (!ctx2d) ctx2d = canvas.getContext('2d');
             if (ctx2d) {
-              ctx2d.fillStyle = '#030306';
+              ctx2d.fillStyle = '#040406';
               ctx2d.fillRect(0, 0, w, h);
+              ctx2d.save();
+              ctx2d.globalAlpha = 0.42;
+              ctx2d.fillStyle = toHex(state.curDeep);
+              ctx2d.fillRect(0, 0, w, h);
+              ctx2d.restore();
               if (state.fallbackImg && state.fallbackImg.complete && state.fallbackImg.naturalWidth > 0) {
-                const zoom = 1.12 + 0.06 * Math.sin(motion * 0.15);
+                const zoom = 1.18 + 0.07 * Math.sin(motion * 0.14);
                 const scale = Math.max(w / state.fallbackImg.naturalWidth, h / state.fallbackImg.naturalHeight) * zoom;
-                const dw = state.fallbackImg.naturalWidth * scale;
-                const dh = state.fallbackImg.naturalHeight * scale;
+                const dw = state.fallbackImg.naturalWidth * scale, dh = state.fallbackImg.naturalHeight * scale;
+                const dx = (w - dw) * 0.5 + 0.03 * Math.sin(motion * 0.11) * w;
+                const dy = (h - dh) * 0.5 + 0.024 * Math.cos(motion * 0.09) * h;
                 ctx2d.save();
-                ctx2d.globalAlpha = 0.5;
-                ctx2d.filter = 'blur(20px) saturate(1.25)';
-                ctx2d.drawImage(
-                  state.fallbackImg,
-                  (w - dw) * 0.5 + 0.02 * Math.sin(motion * 0.12) * w,
-                  (h - dh) * 0.5 + 0.02 * Math.cos(motion * 0.09) * h,
-                  dw,
-                  dh
-                );
+                ctx2d.beginPath();
+                ctx2d.arc(w * (0.5 + 0.28 * Math.sin(motion * 0.17 + 0.4)), h * (0.5 + 0.22 * Math.cos(motion * 0.13)), Math.max(w, h) * 0.34, 0, Math.PI * 2);
+                ctx2d.clip();
+                ctx2d.globalAlpha = 0.45;
+                ctx2d.filter = 'blur(22px) saturate(1.25)';
+                ctx2d.drawImage(state.fallbackImg, dx, dy, dw, dh);
                 ctx2d.restore();
               }
-              const vig = ctx2d.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.15, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
-              vig.addColorStop(0, 'rgba(0,0,0,0.22)');
-              vig.addColorStop(1, 'rgba(0,0,0,0.84)');
+              const vig = ctx2d.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.12, w * 0.5, h * 0.5, Math.max(w, h) * 0.72);
+              vig.addColorStop(0, 'rgba(4,4,6,0.18)');
+              vig.addColorStop(1, 'rgba(4,4,6,0.88)');
               ctx2d.fillStyle = vig;
               ctx2d.fillRect(0, 0, w, h);
             }
