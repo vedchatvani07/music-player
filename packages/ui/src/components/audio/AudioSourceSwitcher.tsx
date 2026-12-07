@@ -47,6 +47,10 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [isOpen]);
 
+  useEffect(() => {
+    setFlacStatus('idle');
+  }, [currentTrack?.id, currentTrack?.title]);
+
   if (!currentTrack) return null;
 
   const isLiveRadio = Boolean((currentTrack as any).isLiveRadio || currentTrack.provider === 'radio');
@@ -73,10 +77,6 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     setIsOpen(false);
     await switchCurrentTrackSource(sourceId);
   };
-
-  useEffect(() => {
-    setFlacStatus('idle');
-  }, [currentTrack?.id, currentTrack?.title]);
 
   const handleDownloadFlac = async (e: React.MouseEvent) => {
     e.stopPropagation();

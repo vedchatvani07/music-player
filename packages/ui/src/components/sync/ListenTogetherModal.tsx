@@ -25,7 +25,12 @@ import {
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
-import { useAudioPlayer, useAudioStateStore } from '../../hooks/useAudioPlayer';
+import {
+  useAudioPlayer,
+  useAudioStateStore,
+  getCurrentAudioTime,
+  getAudioDuration,
+} from '../../hooks/useAudioPlayer';
 import { THEME_PALETTES, colorToRgba } from '../../lib/themePalettes';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
@@ -55,11 +60,13 @@ export function ListenTogetherModal() {
     controlMode,
     setAllowGuestControl,
     isConnecting,
+    currentTime: remoteRoomTime,
+    currentTrack: remoteJamTrack,
   } = useListenTogetherStore();
 
   const { currentTrack, isPlaying, nextTrack, playPrevious } = usePlayerStore();
   const { togglePlay, seek } = useAudioPlayer();
-  const currentTime = useAudioStateStore((s) => s.currentTime);
+  const storeCurrentTime = useAudioStateStore((s) => s.currentTime);
   const audioDuration = useAudioStateStore((s) => s.duration);
   const { themePalette, backgroundStyle } = useUIStore();
 
@@ -78,6 +85,8 @@ export function ListenTogetherModal() {
   const [inputCode, setInputCode] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [liveAudioTime, setLiveAudioTime] = useState(0);
+  const [liveAudioDuration, setLiveAudioDuration] = useState(0);
   const joinCodeInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -89,11 +98,37 @@ export function ListenTogetherModal() {
     }
   }, [isOpen, isInRoom, activeTab]);
 
+  useEffect(() => {
+    if (!isOpen || !isInRoom) {
+      return;
+    }
+
+    const sampleProgress = () => {
+      const liveTime = getCurrentAudioTime();
+      const liveDur = getAudioDuration();
+      setLiveAudioTime(Number.isFinite(liveTime) && liveTime >= 0 ? liveTime : 0);
+      if (Number.isFinite(liveDur) && liveDur > 0) {
+        setLiveAudioDuration(liveDur);
+      }
+    };
+
+    sampleProgress();
+    const timer = setInterval(sampleProgress, 250);
+    return () => clearInterval(timer);
+  }, [isOpen, isInRoom, currentTrack?.providerTrackId, currentTrack?.id]);
+
   if (!isOpen) return null;
 
-  const durationSec = audioDuration > 0 ? audioDuration : currentTrack?.duration || 0;
+  const localTime = liveAudioTime > 0 ? liveAudioTime : storeCurrentTime;
+  const displayCurrentTime = localTime > 0 ? localTime : remoteRoomTime || 0;
+  const durationSec =
+    liveAudioDuration > 0
+      ? liveAudioDuration
+      : audioDuration > 0
+      ? audioDuration
+      : currentTrack?.duration || remoteJamTrack?.duration || 0;
   const progressPct =
-    durationSec > 0 ? Math.min(100, Math.max(0, (currentTime / durationSec) * 100)) : 0;
+    durationSec > 0 ? Math.min(100, Math.max(0, (displayCurrentTime / durationSec) * 100)) : 0;
 
   const handleCreate = async () => {
     setIsProcessing(true);
@@ -162,10 +197,12 @@ export function ListenTogetherModal() {
   };
 
   const handleSeekClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!canControlRoom || !currentTrack || durationSec <= 0) return;
+    if (!canControlRoom || (!currentTrack && !remoteJamTrack) || durationSec <= 0) return;
     const rect = e.currentTarget.getBoundingClientRect();
     const ratio = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
-    seek(ratio * durationSec);
+    const targetSec = ratio * durationSec;
+    setLiveAudioTime(targetSec);
+    seek(targetSec);
   };
 
   return (
@@ -550,7 +587,7 @@ export function ListenTogetherModal() {
                         />
                       </div>
                       <div className="flex items-center justify-between text-[10px] font-mono text-zinc-500">
-                        <span>{formatClock(currentTime)}</span>
+                        <span>{formatClock(displayCurrentTime)}</span>
                         <span>{formatClock(durationSec)}</span>
                       </div>
                     </div>
