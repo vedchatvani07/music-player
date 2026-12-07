@@ -94,3 +94,18 @@ jobs:
           name: MELO-macOS-Universal
           path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+      - name: Build macOS Screensaver (.saver)
+        run: |
+          chmod +x ./apps/screensaver-mac/build-saver.sh
+          ./apps/screensaver-mac/build-saver.sh
+          cd apps/screensaver-mac/dist
+          zip -r MELO-macOS-Screensaver.zip MELO.saver
+          ls -la
+
+      - name: Upload macOS Screensaver Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MELO-macOS-Screensaver
+          path: apps/screensaver-mac/dist/MELO-macOS-Screensaver.zip
+          if-no-files-found: error

@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MELO Living Cover Screensaver</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000000;
+      color: #ffffff;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+    }
+    canvas#bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    .clock-wrap {
+      position: absolute;
+      top: 5.5vh;
+      left: 50%;
+      transform: translateX(-50%);
+      text-align: center;
+      z-index: 5;
+      text-shadow: 0 6px 32px rgba(0, 0, 0, 0.78);
+    }
+    .clock-date {
+      font-size: clamp(12px, 1.35vw, 18px);
+      font-weight: 600;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      color: rgba(255, 255, 255, 0.65);
+    }
+    .clock-time {
+      margin-top: 4px;
+      font-size: clamp(56px, 8.2vw, 128px);
+      font-weight: 200;
+      letter-spacing: -0.025em;
+      line-height: 0.98;
+      font-variant-numeric: tabular-nums;
+      color: rgba(255, 255, 255, 0.93);
+    }
+    .lyrics-wrap {
+      position: absolute;
+      left: 8vw;
+      right: 8vw;
+      top: 54%;
+      transform: translateY(-50%);
+      text-align: center;
+      z-index: 4;
+      pointer-events: none;
+      transition: opacity 0.5s ease;
+    }
+    .lyric-current {
+      font-size: clamp(22px, 3.1vw, 44px);
+      font-weight: 700;
+      line-height: 1.24;
+      color: rgba(255, 255, 255, 0.95);
+      text-shadow: 0 4px 28px rgba(0, 0, 0, 0.85);
+    }
+    .lyric-next {
+      margin-top: 12px;
+      font-size: clamp(15px, 1.8vw, 24px);
+      font-weight: 500;
+      line-height: 1.3;
+      color: rgba(255, 255, 255, 0.45);
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.75);
+    }
+    .now-playing-pill {
+      position: absolute;
+      left: 4.5vw;
+      bottom: 5.5vh;
+      z-index: 6;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      padding: 12px 20px 12px 12px;
+      border-radius: 22px;
+      background: rgba(12, 12, 16, 0.56);
+      backdrop-filter: blur(22px);
+      -webkit-backdrop-filter: blur(22px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65);
+      max-width: min(460px, 84vw);
+      transition: opacity 0.6s ease, transform 0.6s ease;
+    }
+    .now-playing-pill.hidden {
+      opacity: 0;
+      transform: translateY(10px);
+    }
+    .cover-thumb {
+      width: 58px;
+      height: 58px;
+      border-radius: 14px;
+      object-fit: cover;
+      background: rgba(255, 255, 255, 0.08);
+      flex-shrink: 0;
+    }
+    .meta {
+      min-width: 0;
+    }
+    .meta-title {
+      font-size: 16px;
+      font-weight: 700;
+      color: #ffffff;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .meta-artist {
+      margin-top: 2px;
+      font-size: 13px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.64);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .idle-badge {
+      position: absolute;
+      bottom: 5.5vh;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 6;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.36em;
+      color: rgba(255, 255, 255, 0.34);
+      text-transform: uppercase;
+      transition: opacity 0.6s ease;
+    }
+    .idle-badge.hidden { opacity: 0; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <canvas id="bg"></canvas>
+
+    <div class="clock-wrap">
+      <div class="clock-date" id="clockDate">MON, DEC 7</div>
+      <div class="clock-time" id="clockTime">00:00</div>
+    </div>
+
+    <div class="lyrics-wrap" id="lyricsWrap">
+      <div class="lyric-current" id="lyricCurrent"></div>
+      <div class="lyric-next" id="lyricNext"></div>
+    </div>
+
+    <div class="now-playing-pill hidden" id="nowPlayingPill">
+      <img class="cover-thumb" id="coverThumb" alt="" />
+      <div class="meta">
+        <div class="meta-title" id="trackTitle"></div>
+        <div class="meta-artist" id="trackArtist"></div>
+      </div>
+    </div>
+
+    <div class="idle-badge" id="idleBadge">MELO</div>
+  </div>
+
+  <script>
+    (function () {
+      const BRIDGE_URL = 'http://127.0.0.1:47890/now-playing';
+      const canvas = document.getElementById('bg');
+      const clockDateEl = document.getElementById('clockDate');
+      const clockTimeEl = document.getElementById('clockTime');
+      const lyricCurrentEl = document.getElementById('lyricCurrent');
+      const lyricNextEl = document.getElementById('lyricNext');
+      const pillEl = document.getElementById('nowPlayingPill');
+      const thumbEl = document.getElementById('coverThumb');
+      const titleEl = document.getElementById('trackTitle');
+      const artistEl = document.getElementById('trackArtist');
+      const idleBadgeEl = document.getElementById('idleBadge');
+
+      let paused = false;
+      window.__meloPause = function () { paused = true; };
+      window.__meloResume = function () { paused = false; };
+
+      const state = {
+        title: '',
+        artist: '',
+        albumArt: '',
+        isPlaying: false,
+        currentLyric: '',
+        nextLyric: '',
+        c1: [0.44, 0.26, 0.88],
+        c2: [0.14, 0.54, 0.90],
+        hasTexture: false,
+        texSize: [1, 1],
+        fallbackImg: null,
+        force2d: false,
+      };
+
+      function updateClock() {
+        const now = new Date();
+        clockTimeEl.textContent = now.toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          hour12: false,
+        });
+        clockDateEl.textContent = now.toLocaleDateString([], {
+          weekday: 'short',
+          month: 'short',
+          day: 'numeric',
+        });
+      }
+      updateClock();
+      setInterval(updateClock, 5000);
+
+      // WebGL2 Setup with automatic Canvas2D fallback
+      let gl = null;
+      let program = null;
+      let vao = null;
+      let texture = null;
+      let uniforms = {};
+      let ctx2d = null;
+
+      try {
+        gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'low-power' });
+      } catch (_) {
+        gl = null;
+      }
+
+      if (gl) {
+        const vsSrc = `#version 300 es
+        precision highp float;
+        in vec2 aPos;
+        out vec2 vUv;
+        void main() { vUv = aPos * 0.5 + 0.5; gl_Position = vec4(aPos, 0.0, 1.0); }`;
+
+        const fsSrc = `#version 300 es
+        precision highp float;
+        in vec2 vUv;
+        out vec4 fragColor;
+        uniform sampler2D uTex;
+        uniform float uHasTex;
+        uniform vec2 uRes;
+        uniform vec2 uTexSize;
+        uniform float uTime;
+        uniform float uMotion;
+        uniform vec3 uC1;
+        uniform vec3 uC2;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        vec2 coverUv(vec2 uv, vec2 res, vec2 tex, float zoom, vec2 pan) {
+          float ra = res.x / max(res.y, 1.0);
+          float ta = tex.x / max(tex.y, 1.0);
+          vec2 sc = ra > ta ? vec2(1.0, ta / ra) : vec2(ra / ta, 1.0);
+          return ((uv - 0.5) * sc) / zoom + 0.5 + pan;
+        }
+
+        void main() {
+          vec2 uv = vUv;
+          vec2 auv = vec2((uv.x - 0.5) * (uRes.x / max(uRes.y, 1.0)), uv.y - 0.5);
+          float zoom = 1.12 + 0.07 * sin(uMotion * 0.16);
+          vec2 pan = vec2(0.028 * sin(uMotion * 0.12), 0.022 * cos(uMotion * 0.09));
+
+          vec2 b1 = auv - vec2(0.32 * sin(uTime * 0.18), 0.25 * cos(uTime * 0.15));
+          vec2 b2 = auv + vec2(0.34 * cos(uTime * 0.16), 0.27 * sin(uTime * 0.12));
+          vec3 ambient = uC1 * exp(-dot(b1, b1) * 2.5) * 0.5 + uC2 * exp(-dot(b2, b2) * 2.3) * 0.45;
+
+          vec3 base = ambient * 0.55;
+          if (uHasTex > 0.5) {
+            vec2 suv = coverUv(uv, uRes, uTexSize, zoom, pan);
+            vec2 dir = (suv - 0.5) * 0.012;
+            vec3 acc = texture(uTex, clamp(suv, 0.001, 0.999)).rgb * 0.44
+              + texture(uTex, clamp(suv - dir, 0.001, 0.999)).rgb * 0.28
+              + texture(uTex, clamp(suv + dir, 0.001, 0.999)).rgb * 0.28;
+            base = acc * 0.55 + ambient * 0.42;
+          }
+
+          float sweepCoord = auv.x * 0.72 + auv.y * 0.48 - mod(uMotion * 0.09, 2.8) + 1.4;
+          base += mix(uC1, vec3(1.0), 0.4) * exp(-sweepCoord * sweepCoord * 16.0) * 0.11;
+
+          float embers = 0.0;
+          for (int i = 0; i < 12; i++) {
+            float fi = float(i);
+            vec2 sd = vec2(fi * 1.37, fi * 2.91);
+            float px = (hash21(sd) - 0.5) * 1.9 + 0.08 * sin(uTime * 0.4 + fi);
+            float py = fract(hash21(sd + 7.1) + uMotion * (0.02 + 0.018 * hash21(sd + 3.1))) - 0.5;
+            embers += smoothstep(0.012, 0.0, length(auv - vec2(px, py))) * 0.35;
+          }
+          base += mix(uC2, vec3(1.0, 0.94, 0.85), 0.5) * embers * 0.45;
+
+          float dist = length(auv * vec2(0.84, 1.0));
+          base *= mix(0.20, 0.78, 1.0 - smoothstep(0.22, 1.08, dist));
+          float grain = (hash21(uv * uRes + fract(uTime * 17.3)) - 0.5) * 0.02;
+          fragColor = vec4(clamp(base + grain, 0.0, 1.0), 1.0);
+        }`;
+
+        function compile(type, src) {
+          const s = gl.createShader(type);
+          gl.shaderSource(s, src);
+          gl.compileShader(s);
+          if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+            gl.deleteShader(s);
+            return null;
+          }
+          return s;
+        }
+        const vs = compile(gl.VERTEX_SHADER, vsSrc);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        if (vs && fs) {
+          program = gl.createProgram();
+          gl.attachShader(program, vs);
+          gl.attachShader(program, fs);
+          gl.linkProgram(program);
+          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+            gl.deleteProgram(program);
+            program = null;
+          }
+        }
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+
+        if (program) {
+          vao = gl.createVertexArray();
+          const vbo = gl.createBuffer();
+          gl.bindVertexArray(vao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+          gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+          const loc = gl.getAttribLocation(program, 'aPos');
+          gl.enableVertexAttribArray(loc);
+          gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+
+          texture = gl.createTexture();
+          gl.bindTexture(gl.TEXTURE_2D, texture);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+
+          uniforms = {
+            uTex: gl.getUniformLocation(program, 'uTex'),
+            uHasTex: gl.getUniformLocation(program, 'uHasTex'),
+            uRes: gl.getUniformLocation(program, 'uRes'),
+            uTexSize: gl.getUniformLocation(program, 'uTexSize'),
+            uTime: gl.getUniformLocation(program, 'uTime'),
+            uMotion: gl.getUniformLocation(program, 'uMotion'),
+            uC1: gl.getUniformLocation(program, 'uC1'),
+            uC2: gl.getUniformLocation(program, 'uC2'),
+          };
+        } else {
+          state.force2d = true;
+        }
+      } else {
+        state.force2d = true;
+      }
+
+      function samplePaletteFromImage(img) {
+        try {
+          const probe = document.createElement('canvas');
+          probe.width = 8;
+          probe.height = 8;
+          const pctx = probe.getContext('2d');
+          pctx.drawImage(img, 0, 0, 8, 8);
+          const data = pctx.getImageData(0, 0, 8, 8).data;
+          const p1 = [data[0] / 255, data[1] / 255, data[2] / 255];
+          const p2 = [data[180] / 255, data[181] / 255, data[182] / 255];
+          state.c1 = p1;
+          state.c2 = p2;
+        } catch (_) {
+          // CORS-tainted image: keep moody palette
+        }
+      }
+
+      let currentArtLoaded = '';
+      function loadCover(url) {
+        if (url === currentArtLoaded) return;
+        currentArtLoaded = url;
+        if (!url) {
+          state.hasTexture = false;
+          state.fallbackImg = null;
+          state.c1 = [0.44, 0.26, 0.88];
+          state.c2 = [0.14, 0.54, 0.90];
+          return;
+        }
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = function () {
+          state.fallbackImg = img;
+          state.texSize = [img.naturalWidth || 1, img.naturalHeight || 1];
+          samplePaletteFromImage(img);
+          if (gl && !state.force2d && texture) {
+            try {
+              gl.bindTexture(gl.TEXTURE_2D, texture);
+              gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+              gl.generateMipmap(gl.TEXTURE_2D);
+              state.hasTexture = true;
+              return;
+            } catch (_) {
+              state.force2d = true;
+            }
+          }
+          state.hasTexture = true;
+        };
+        img.onerror = function () {
+          const raw = new Image();
+          raw.onload = function () {
+            state.force2d = true;
+            state.fallbackImg = raw;
+            state.texSize = [raw.naturalWidth || 1, raw.naturalHeight || 1];
+            state.hasTexture = true;
+          };
+          raw.src = url;
+        };
+        img.src = url;
+      }
+
+      async function pollBridge() {
+        try {
+          const ctrl = new AbortController();
+          const tid = setTimeout(() => ctrl.abort(), 800);
+          const res = await fetch(BRIDGE_URL, { signal: ctrl.signal, cache: 'no-store' });
+          clearTimeout(tid);
+          if (!res.ok) throw new Error('bad status');
+          const data = await res.json();
+          const hasTrack = Boolean(data && data.title);
+          state.isPlaying = Boolean(data && data.isPlaying);
+          if (hasTrack) {
+            titleEl.textContent = data.title || '';
+            artistEl.textContent = data.artist || 'Unknown Artist';
+            if (data.albumArt && thumbEl.src !== data.albumArt) {
+              thumbEl.src = data.albumArt;
+            }
+            thumbEl.style.display = data.albumArt ? 'block' : 'none';
+            pillEl.classList.remove('hidden');
+            idleBadgeEl.classList.add('hidden');
+            lyricCurrentEl.textContent = data.currentLyric || '';
+            lyricNextEl.textContent = data.nextLyric || '';
+            loadCover(data.albumArt || '');
+          } else {
+            pillEl.classList.add('hidden');
+            idleBadgeEl.classList.remove('hidden');
+            lyricCurrentEl.textContent = '';
+            lyricNextEl.textContent = '';
+            loadCover('');
+          }
+        } catch (_) {
+          state.isPlaying = false;
+          pillEl.classList.add('hidden');
+          idleBadgeEl.classList.remove('hidden');
+          lyricCurrentEl.textContent = '';
+          lyricNextEl.textContent = '';
+          loadCover('');
+        }
+      }
+      pollBridge();
+      setInterval(pollBridge, 1000);
+
+      function resize() {
+        const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+        canvas.width = Math.max(2, Math.floor(window.innerWidth * dpr));
+        canvas.height = Math.max(2, Math.floor(window.innerHeight * dpr));
+      }
+      resize();
+      window.addEventListener('resize', resize);
+
+      let motion = 0;
+      let last = performance.now();
+      function frame(now) {
+        const dt = Math.min(0.064, (now - last) / 1000);
+        last = now;
+        if (!paused) {
+          motion += dt * (state.isPlaying ? 1.0 : 0.25);
+          const t = now * 0.001;
+          const w = canvas.width;
+          const h = canvas.height;
+          if (gl && program && !state.force2d) {
+            gl.viewport(0, 0, w, h);
+            gl.useProgram(program);
+            gl.bindVertexArray(vao);
+            gl.activeTexture(gl.TEXTURE0);
+            gl.bindTexture(gl.TEXTURE_2D, texture);
+            gl.uniform1i(uniforms.uTex, 0);
+            gl.uniform1f(uniforms.uHasTex, state.hasTexture ? 1.0 : 0.0);
+            gl.uniform2f(uniforms.uRes, w, h);
+            gl.uniform2f(uniforms.uTexSize, state.texSize[0], state.texSize[1]);
+            gl.uniform1f(uniforms.uTime, t);
+            gl.uniform1f(uniforms.uMotion, motion);
+            gl.uniform3f(uniforms.uC1, state.c1[0], state.c1[1], state.c1[2]);
+            gl.uniform3f(uniforms.uC2, state.c2[0], state.c2[1], state.c2[2]);
+            gl.drawArrays(gl.TRIANGLES, 0, 6);
+          } else {
+            if (!ctx2d) ctx2d = canvas.getContext('2d');
+            if (ctx2d) {
+              ctx2d.fillStyle = '#030306';
+              ctx2d.fillRect(0, 0, w, h);
+              if (state.fallbackImg && state.fallbackImg.complete && state.fallbackImg.naturalWidth > 0) {
+                const zoom = 1.12 + 0.06 * Math.sin(motion * 0.15);
+                const scale = Math.max(w / state.fallbackImg.naturalWidth, h / state.fallbackImg.naturalHeight) * zoom;
+                const dw = state.fallbackImg.naturalWidth * scale;
+                const dh = state.fallbackImg.naturalHeight * scale;
+                ctx2d.save();
+                ctx2d.globalAlpha = 0.5;
+                ctx2d.filter = 'blur(20px) saturate(1.25)';
+                ctx2d.drawImage(
+                  state.fallbackImg,
+                  (w - dw) * 0.5 + 0.02 * Math.sin(motion * 0.12) * w,
+                  (h - dh) * 0.5 + 0.02 * Math.cos(motion * 0.09) * h,
+                  dw,
+                  dh
+                );
+                ctx2d.restore();
+              }
+              const vig = ctx2d.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.15, w * 0.5, h * 0.5, Math.max(w, h) * 0.75);
+              vig.addColorStop(0, 'rgba(0,0,0,0.22)');
+              vig.addColorStop(1, 'rgba(0,0,0,0.84)');
+              ctx2d.fillStyle = vig;
+              ctx2d.fillRect(0, 0, w, h);
+            }
+          }
+        }
+        requestAnimationFrame(frame);
+      }
+      requestAnimationFrame(frame);
+    })();
+  </script>
+</body>
+</html>

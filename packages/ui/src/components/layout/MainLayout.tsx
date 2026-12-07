@@ -27,14 +27,30 @@ import { useAuroStore } from '../../store/useAuroStore';
 import { useAuroAudioTap } from '../../hooks/useAuroAudioTap';
 import { AuroEdgeCanvas } from '../auro/AuroEdgeCanvas';
 import { AuroCinemaPage } from '../../lyrics/AuroCinemaPage';
+import { useLyricsStyleStore } from '../../lyrics/useLyricsStyleStore';
+import { useScreensaverBridgeSync } from '../../hooks/useScreensaverBridgeSync';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
 
 export function MainLayout({ children }: { children?: React.ReactNode }) {
-  const { isPlaylistModalOpen, closePlaylistModal, playlistModalTrack, backgroundStyle, themePalette, areAnimationsEnabled } = useUIStore();
+  const {
+    isPlaylistModalOpen,
+    closePlaylistModal,
+    playlistModalTrack,
+    backgroundStyle,
+    themePalette,
+    areAnimationsEnabled,
+    idleScreensaverMinutes,
+    setIsIdleScreensaverActive,
+  } = useUIStore();
   const { currentTrack, isPlaying, setCurrentTrack, setIsPlaying } = usePlayerStore();
+  const cinemaFullscreen = useLyricsStyleStore((s) => s.cinemaFullscreen);
+  const setCinemaFullscreen = useLyricsStyleStore((s) => s.setCinemaFullscreen);
   const currentPath = useNavigationStore((s) => s.currentPath);
   const isLoginPage = currentPath.startsWith('/login');
+
+  // Sync live playback + synced lyrics to localhost-only screensaver bridge
+  useScreensaverBridgeSync();
 
   // Activate real-time synced playback for Listen Together / Jam sessions
   useListenTogetherSync();
@@ -187,6 +203,34 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
     window.addEventListener('melo_fly_to_queue', onFly);
     return () => window.removeEventListener('melo_fly_to_queue', onFly);
   }, []);
+
+  // Auto-Idle Cinema Screensaver Detector
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    if (!idleScreensaverMinutes || idleScreensaverMinutes <= 0 || !isPlaying || cinemaFullscreen || isLoginPage) {
+      return;
+    }
+
+    const delayMs = idleScreensaverMinutes * 60_000;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const resetIdleTimer = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        setIsIdleScreensaverActive(true);
+        setCinemaFullscreen(true);
+      }, delayMs);
+    };
+
+    const events: (keyof WindowEventMap)[] = ['mousemove', 'mousedown', 'keydown', 'wheel', 'touchstart'];
+    events.forEach((ev) => window.addEventListener(ev, resetIdleTimer, { passive: true }));
+    resetIdleTimer();
+
+    return () => {
+      if (timer) clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdleTimer));
+    };
+  }, [idleScreensaverMinutes, isPlaying, cinemaFullscreen, isLoginPage, setIsIdleScreensaverActive, setCinemaFullscreen]);
 
   if (isLoginPage) {
     return (

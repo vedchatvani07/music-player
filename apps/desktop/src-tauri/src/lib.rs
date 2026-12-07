@@ -116,6 +116,7 @@ pub mod stream_proxy;
 pub mod auro_overlay;
 pub mod flac_download;
 pub mod rec_candidates;
+pub mod screensaver_bridge;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct EngineState {
@@ -2997,6 +2998,11 @@ pub fn run() {
                 }
             });
 
+            // Start Localhost-Only Screensaver Now-Playing Bridge on 127.0.0.1:47890
+            tauri::async_runtime::spawn(async {
+                screensaver_bridge::start_screensaver_bridge().await;
+            });
+
             // One-time cache migration: purge corrupted/truncated audio files from previous versions
             if let Ok(app_data) = app.path().app_data_dir() {
                 let cache_dir = app_data.join("audio_cache");
@@ -3279,6 +3285,7 @@ pub fn run() {
             flac_download::open_flac_folder,
             rec_candidates::fetch_clean_rec_candidates,
             rec_candidates::fetch_similar_tracks,
+            screensaver_bridge::update_screensaver_state,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

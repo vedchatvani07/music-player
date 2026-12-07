@@ -62,6 +62,9 @@ interface UIState {
   flacDownloadPath: string | null;
   jamServerUrl: string;
   moodDial: MoodDial;
+  cinemaClockEnabled: boolean;
+  idleScreensaverMinutes: 0 | 2 | 5;
+  isIdleScreensaverActive: boolean;
 
   // Pinned Quick-Access & Saved Queue Snapshots
   pinnedItems: PinnedSidebarItem[];
@@ -95,6 +98,9 @@ interface UIState {
   setFlacDownloadPath: (path: string | null) => void;
   setJamServerUrl: (url: string) => void;
   setMoodDial: (mood: MoodDial) => void;
+  setCinemaClockEnabled: (enabled: boolean) => void;
+  setIdleScreensaverMinutes: (minutes: 0 | 2 | 5) => void;
+  setIsIdleScreensaverActive: (active: boolean) => void;
   togglePinItem: (item: PinnedSidebarItem) => void;
   isItemPinned: (id: string) => boolean;
   saveQueueSession: (name: string, tracks: any[], currentIndex: number, progressSeconds: number) => void;
@@ -240,6 +246,22 @@ const getInitialSavedAlbums = (): SavedAlbumItem[] => {
   return [];
 };
 
+const getInitialCinemaClockEnabled = (): boolean => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_cinema_clock_enabled');
+    if (saved === 'false') return false;
+  }
+  return true;
+};
+
+const getInitialIdleScreensaverMinutes = (): 0 | 2 | 5 => {
+  if (typeof window !== 'undefined') {
+    const saved = Number(localStorage.getItem('melo_idle_screensaver_minutes'));
+    if (saved === 2 || saved === 5) return saved;
+  }
+  return 0;
+};
+
 export const useUIStore = create<UIState>((set, get) => ({
   isPlaylistModalOpen: false,
   playlistModalTrack: null,
@@ -260,6 +282,9 @@ export const useUIStore = create<UIState>((set, get) => ({
   flacDownloadPath: getInitialFlacDownloadPath(),
   jamServerUrl: getInitialJamServerUrl(),
   moodDial: getInitialMoodDial(),
+  cinemaClockEnabled: getInitialCinemaClockEnabled(),
+  idleScreensaverMinutes: getInitialIdleScreensaverMinutes(),
+  isIdleScreensaverActive: false,
 
   pinnedItems: getInitialPinnedItems(),
   savedSessions: getInitialSavedSessions(),
@@ -377,6 +402,24 @@ export const useUIStore = create<UIState>((set, get) => ({
       localStorage.setItem('melo_mood_dial', mood);
     }
     set({ moodDial: mood });
+  },
+
+  setCinemaClockEnabled: (enabled: boolean) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_cinema_clock_enabled', String(enabled));
+    }
+    set({ cinemaClockEnabled: enabled });
+  },
+
+  setIdleScreensaverMinutes: (minutes: 0 | 2 | 5) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_idle_screensaver_minutes', String(minutes));
+    }
+    set({ idleScreensaverMinutes: minutes });
+  },
+
+  setIsIdleScreensaverActive: (active: boolean) => {
+    set({ isIdleScreensaverActive: active });
   },
 
   togglePinItem: (item: PinnedSidebarItem) =>

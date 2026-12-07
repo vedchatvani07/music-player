@@ -46,6 +46,7 @@ export * from './components/visualizer/AudioVisualizerModal';
 export * from './components/visualizer/MusicReactiveOrbVisualizer';
 export * from './components/visualizer/FluidMeshBackground';
 export * from './components/visualizer/TurntableVisualizer';
+export * from './components/visualizer/LivingCoverCanvas';
 export * from './store/usePlayerStore';
 export * from './store/useAuthStore';
 export * from './store/useUIStore';

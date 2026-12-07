@@ -11,9 +11,12 @@ import {
   X,
   Sidebar,
   Music2,
+  Clock,
 } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { usePlayerStore } from '../store/usePlayerStore';
+import { useUIStore } from '../store/useUIStore';
+import { LivingCoverCanvas } from '../components/visualizer/LivingCoverCanvas';
 import { useAudioPlayer, getCurrentAudioTime } from '../hooks/useAudioPlayer';
 import { useFavorites, useAddFavorite, useRemoveFavorite, useLyrics } from '../hooks/queries';
 import { useAuroStore } from '../store/useAuroStore';
@@ -54,7 +57,17 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   const [sidebarVisible, setSidebarVisible] = useState(true);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
+  const [nowTick, setNowTick] = useState(() => new Date());
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const idleActivatedAtRef = useRef<number>(0);
+  const idleAnchorRef = useRef<{ x: number; y: number } | null>(null);
+
+  const {
+    cinemaClockEnabled,
+    setCinemaClockEnabled,
+    isIdleScreensaverActive,
+    setIsIdleScreensaverActive,
+  } = useUIStore();
 
   const {
     isInRoom: isJamInRoom,
@@ -185,6 +198,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   }, [cinemaFullscreen]);
 
   const handleExitCinema = useCallback(async () => {
+    setIsIdleScreensaverActive(false);
     setCinemaFullscreen(false);
     try {
       const win = getCurrentWindow();
@@ -194,10 +208,36 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         document.exitFullscreen().catch(() => {});
       }
     }
-  }, [setCinemaFullscreen]);
+  }, [setCinemaFullscreen, setIsIdleScreensaverActive]);
+
+  useEffect(() => {
+    if (!cinemaFullscreen) return;
+    setNowTick(new Date());
+    const id = setInterval(() => setNowTick(new Date()), 15000);
+    return () => clearInterval(id);
+  }, [cinemaFullscreen]);
+
+  useEffect(() => {
+    if (isIdleScreensaverActive) {
+      idleActivatedAtRef.current = performance.now();
+      idleAnchorRef.current = null;
+    }
+  }, [isIdleScreensaverActive]);
 
   // Auto-hide controls and cursor after 2.0s of idle
-  const handleMouseMove = useCallback(() => {
+  const handleMouseMove = useCallback((e?: React.MouseEvent<HTMLDivElement>) => {
+    if (isIdleScreensaverActive && e && performance.now() - idleActivatedAtRef.current > 600) {
+      if (!idleAnchorRef.current) {
+        idleAnchorRef.current = { x: e.clientX, y: e.clientY };
+      } else {
+        const dx = e.clientX - idleAnchorRef.current.x;
+        const dy = e.clientY - idleAnchorRef.current.y;
+        if (Math.hypot(dx, dy) >= 8) {
+          handleExitCinema();
+          return;
+        }
+      }
+    }
     setControlsVisible(true);
     if (controlsTimeoutRef.current) {
       clearTimeout(controlsTimeoutRef.current);
@@ -205,7 +245,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     controlsTimeoutRef.current = setTimeout(() => {
       setControlsVisible(false);
     }, 2000);
-  }, []);
+  }, [isIdleScreensaverActive, handleExitCinema]);
 
   const trackId = currentTrack?.id || 'default';
   const timingOffset = timingOffsets[trackId] || 0;
@@ -268,57 +308,67 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     return null;
   }
 
-  // Preserve user blackoutMode preference while auto-suspending Living Cover for Web style
-  const effectiveBlackout = blackoutMode || currentStyleId === 'web';
+  // Preserve user blackoutMode preference while auto-suspending Living Cover for Web style (unless in idle screensaver)
+  const effectiveBlackout = !isIdleScreensaverActive && (blackoutMode || currentStyleId === 'web');
+  const formattedTime = nowTick.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
+  const formattedDate = nowTick.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 
   const content = (
     <div
       onMouseMove={handleMouseMove}
+      onMouseDown={() => {
+        if (isIdleScreensaverActive && performance.now() - idleActivatedAtRef.current > 600) {
+          handleExitCinema();
+        }
+      }}
       className={`fixed inset-0 z-[100] bg-[#000000] select-none flex flex-col overflow-hidden ${
         controlsVisible ? '' : 'cursor-none'
       }`}
     >
-      <style>{`
-        @keyframes meloLivingCoverDrift {
-          0% { transform: scale(1.12) translate3d(-1.5%, -1%, 0); }
-          50% { transform: scale(1.16) translate3d(1.5%, 1.2%, 0); }
-          100% { transform: scale(1.12) translate3d(-1.5%, -1%, 0); }
-        }
-      `}</style>
 
-      {/* 1. Backdrop: Default Pitch OLED Black (#000000) or Full-Bleed Living Cover */}
-      {effectiveBlackout || !livingCoverSrc ? (
+      {/* 1. Backdrop: Default Pitch OLED Black (#000000) or GPU-Driven Living Cover */}
+      {effectiveBlackout ? (
         <div className="absolute inset-0 z-0 bg-[#000000] pointer-events-none" />
       ) : (
         <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden bg-[#000000]">
-          <img
-            src={livingCoverSrc}
-            alt=""
-            onError={() => {
-              const nextFallback = getArtworkFallbackUrl(livingCoverSrc, currentTrack?.albumArt);
-              if (nextFallback) {
-                setLivingCoverSrc(nextFallback);
-              } else {
-                setLivingCoverSrc('');
-              }
-            }}
-            className={`w-full h-full object-cover will-change-transform transition-opacity duration-500 ${
-              coverReady ? 'opacity-75' : 'opacity-0'
-            }`}
-            style={{
-              animation: 'meloLivingCoverDrift 24s ease-in-out infinite',
-            }}
+          <LivingCoverCanvas
+            albumArtUrl={livingCoverSrc || currentTrack?.albumArt}
+            isPlaying={isPlaying}
+            accentPrimary={activeColor1}
+            accentSecondary={activeColor2}
+            className="w-full h-full"
           />
-          {/* Soft Dark Edge Vignette + Guaranteed Legibility Center Radial Scrim */}
-          <div
-            className="absolute inset-0 pointer-events-none"
-            style={{
-              background:
-                'radial-gradient(ellipse at center, rgba(0,0,0,0.48) 0%, rgba(0,0,0,0.18) 65%, rgba(0,0,0,0.45) 100%)',
-            }}
-          />
+          {livingCoverSrc && (
+            <img
+              src={livingCoverSrc}
+              alt=""
+              className="hidden"
+              onError={() => {
+                const nextFallback = getArtworkFallbackUrl(livingCoverSrc, currentTrack?.albumArt);
+                if (nextFallback) {
+                  setLivingCoverSrc(nextFallback);
+                } else {
+                  setLivingCoverSrc('');
+                }
+              }}
+            />
+          )}
         </div>
       )}
+
+      {/* 1b. Lock-Screen-Style Clock & Date Overlay */}
+      <div
+        className={`absolute top-7 left-1/2 -translate-x-1/2 z-[114] flex flex-col items-center text-center pointer-events-none select-none transition-opacity duration-500 ${
+          cinemaClockEnabled ? 'opacity-100' : 'opacity-0'
+        }`}
+      >
+        <span className="text-[11px] font-semibold uppercase tracking-[0.26em] text-white/60 drop-shadow-[0_2px_10px_rgba(0,0,0,0.85)]">
+          {formattedDate}
+        </span>
+        <span className="text-5xl md:text-6xl font-extralight tracking-tight tabular-nums text-white/92 leading-none mt-1 drop-shadow-[0_4px_24px_rgba(0,0,0,0.75)]">
+          {formattedTime}
+        </span>
+      </div>
 
       {/* 2. Neon AURØ Perimeter Glow framing all 4 screen edges */}
       <div className="absolute inset-0 z-[110] pointer-events-none">
@@ -376,6 +426,21 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         >
           <ImageIcon className="w-3.5 h-3.5 text-white/90" />
           <span>{effectiveBlackout ? 'OLED Black' : 'Living Cover'}</span>
+        </button>
+
+        {/* Lock-Screen Clock Toggle */}
+        <button
+          onClick={() => setCinemaClockEnabled(!cinemaClockEnabled)}
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-medium transition-colors cursor-pointer ${
+            cinemaClockEnabled
+              ? 'bg-white/15 text-white'
+              : 'text-white/70 hover:text-white hover:bg-white/10'
+          }`}
+          aria-label="Toggle Cinema Clock Overlay"
+          title={cinemaClockEnabled ? 'Hide Lock-Screen Clock' : 'Show Lock-Screen Clock'}
+        >
+          <Clock className="w-3.5 h-3.5" />
+          <span className="hidden sm:inline">Clock</span>
         </button>
 
         {/* Toggle Sidebar (Lyrics-Only Immersion) */}

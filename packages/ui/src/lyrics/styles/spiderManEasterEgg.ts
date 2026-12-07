@@ -88,6 +88,8 @@ const MCU_RULES: TrackRule[] = [
   { title: 'bongo cha cha cha', artists: ['caterina valente'] },
   { title: 'town called malice', artists: ['the jam', 'jam'] },
   { title: 'vacation', artists: ['go gos', 'gogos'] },
+  { title: 'oh yeah', artists: ['steve lacy'] },
+  { title: 'loser', artists: ['tame impala'] },
 ];
 
 const RAIMI_RULES: TrackRule[] = [
