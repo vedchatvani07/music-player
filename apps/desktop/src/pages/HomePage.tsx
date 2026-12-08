@@ -9,6 +9,7 @@ import {
   useUIStore,
   Track, 
   TrackCard, 
+  TopPicksShelf,
   CarouselShelf, 
   useCategorizedSearch,
   useHomeShelves,
@@ -26,6 +27,13 @@ import {
   seedTasteFromOnboarding,
   getSeedArtistsForColdStart,
   rankRecommendations,
+  getTrackId,
+  buildTopPicksMix,
+  fetchTopPicksDiscovery,
+  readTopPicksCache,
+  writeTopPicksCache,
+  clearTopPicksCache,
+  type TopPickItem,
   type MoodDial,
 } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
@@ -200,9 +208,26 @@ export function HomePage() {
   const [cleanDeezerTracks, setCleanDeezerTracks] = useState<Track[]>([]);
   const moodDial = useUIStore((s) => s.moodDial);
   const setMoodDial = useUIStore((s) => s.setMoodDial);
+  const pinnedItems = useUIStore((s) => s.pinnedItems);
   const queryClient = useQueryClient();
   const { data: favoritesList } = useFavorites();
   const { data: userPlaylists } = usePlaylists();
+
+  const [topPicksItems, setTopPicksItems] = useState<TopPickItem[]>(() => {
+    return (
+      readTopPicksCache(moodDial) ||
+      buildTopPicksMix({
+        history: [],
+        discoveryCandidates: [],
+        fallbackTracks: CURATED_TRENDING,
+        mood: moodDial,
+        limit: 16,
+      })
+    );
+  });
+  const [isRefreshingTopPicks, setIsRefreshingTopPicks] = useState(false);
+  const [topPicksRefreshNonce, setTopPicksRefreshNonce] = useState(0);
+  const [topPicksRemotePool, setTopPicksRemotePool] = useState<Track[]>([]);
 
   // Load preferences from SQLite / localStorage
   const refreshPreferences = async () => {
@@ -462,6 +487,104 @@ export function HomePage() {
     setQueue(tracks, 0, title ? { type: 'custom', name: title } : undefined);
   };
 
+  // Top Picks 4-hour cached smart mix (hydrates instantly, refreshes cleanly in background or on manual Refresh / moodDial change)
+  useEffect(() => {
+    const cached = topPicksRefreshNonce === 0 ? readTopPicksCache(moodDial) : null;
+    if (cached && cached.length > 0) {
+      setTopPicksItems(cached);
+      return;
+    }
+
+    let cancelled = false;
+    const preferredArtists = userPreferences.favoriteArtists?.map((a) => a.name) || [];
+    const fallbackPool = [...CURATED_TRENDING, ...CURATED_HINDI_TRENDING, ...CURATED_PUNJABI_TRENDING];
+
+    const buildAndCommit = (remotePool: Track[], persistCache: boolean) => {
+      if (cancelled) return;
+      const combinedDiscovery = [...remotePool, ...cleanDeezerTracks];
+      const offset =
+        topPicksRefreshNonce > 0 && combinedDiscovery.length > 3
+          ? (topPicksRefreshNonce * 4) % combinedDiscovery.length
+          : 0;
+      const rotatedDiscovery =
+        offset > 0
+          ? [...combinedDiscovery.slice(offset), ...combinedDiscovery.slice(0, offset)]
+          : combinedDiscovery;
+
+      const built = buildTopPicksMix({
+        history: localHistory,
+        favorites: favoritesList || [],
+        playlists: (userPlaylists as any[]) || [],
+        pinnedItems,
+        discoveryCandidates: rotatedDiscovery,
+        fallbackTracks: fallbackPool,
+        profile: loadTasteProfile(),
+        mood: moodDial,
+        limit: 16,
+      });
+
+      setTopPicksItems(built);
+      if (persistCache && (localHistory.length > 0 || remotePool.length > 0)) {
+        writeTopPicksCache(built, moodDial, `${seedArtistsKey}:${localHistory.length}`);
+      }
+    };
+
+    // Instant local/offline render before async network discovery finishes
+    buildAndCommit(topPicksRemotePool, false);
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setIsRefreshingTopPicks(false);
+      return;
+    }
+
+    fetchTopPicksDiscovery({
+      history: localHistory,
+      favorites: favoritesList || [],
+      preferredArtists,
+      profile: loadTasteProfile(),
+    })
+      .then((freshDiscovery) => {
+        if (cancelled) return;
+        if (freshDiscovery.length > 0) {
+          setTopPicksRemotePool(freshDiscovery);
+          buildAndCommit(freshDiscovery, true);
+        } else {
+          buildAndCommit(topPicksRemotePool, localHistory.length > 0);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) {
+          setIsRefreshingTopPicks(false);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    moodDial,
+    topPicksRefreshNonce,
+    localHistory,
+    favoritesList,
+    userPlaylists,
+    pinnedItems,
+    cleanDeezerTracks,
+    seedArtistsKey,
+  ]);
+
+  const handleRefreshTopPicks = () => {
+    clearTopPicksCache();
+    setIsRefreshingTopPicks(true);
+    setTopPicksRefreshNonce((n) => n + 1);
+  };
+
+  const handlePlayTopPickTrack = (track: Track, queue: Track[]) => {
+    const clickedId = getTrackId(track);
+    const idx = queue.findIndex((t) => getTrackId(t) === clickedId);
+    setQueue(queue, idx >= 0 ? idx : 0, { type: 'custom', name: 'Top Picks' });
+  };
+
   return (
     <motion.div 
       initial={{ opacity: 0, y: 10 }}
@@ -549,6 +672,16 @@ export function HomePage() {
           </button>
         </div>
       )}
+
+      {/* ── Section: Top Picks (YouTube Music Style 4-Row Mix) ────────── */}
+      <TopPicksShelf
+        items={topPicksItems}
+        isRefreshing={isRefreshingTopPicks}
+        onRefresh={handleRefreshTopPicks}
+        onPlayAll={(tracks) => handlePlayAll(tracks, 'Top Picks')}
+        onPlayTrack={handlePlayTopPickTrack}
+        onNavigate={(path) => router.push(path)}
+      />
 
       {/* ── Section: Recently Played (SQLite Local SSD) ──────────────────── */}
       {localHistory.length > 0 && (

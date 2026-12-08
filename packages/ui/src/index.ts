@@ -28,6 +28,8 @@ export * from './components/ui/SettingsModal';
 export * from './components/ui/QueueDrawer';
 export * from './components/ui/TrackCard';
 export * from './components/ui/TrackMenu';
+export * from './components/ui/TopPicksShelf';
+export * from './lib/topPicks';
 export * from './components/ui/ZigzagProgressBar';
 export * from './components/ui/FluidWavyProgressBar';
 export * from './components/ui/CollectionToolbar';

@@ -360,11 +360,11 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 90, opacity: 0, scale: 0.98 }}
             transition={{ type: 'spring', stiffness: 320, damping: 28, mass: 0.75 }}
-            className="relative px-3 pb-2.5 pt-0"
+            className="relative px-4 pb-4 pt-0"
           >
             {/* ── Apple iOS Liquid Glass Ambient Backdrop (Directly behind the Music Bar) ── */}
       {resolvedCover && !coverFailed ? (
-        <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
+        <div className="absolute inset-x-4 bottom-4 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
           <div
             className="absolute -inset-10 bg-cover bg-center filter blur-[20px] opacity-90 scale-110 transition-all duration-700 transform-gpu will-change-transform"
             style={{ backgroundImage: `url(${resolvedCover})` }}
@@ -373,15 +373,15 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
           <div className="absolute inset-0 bg-black/20" />
         </div>
       ) : (
-        <div className="absolute inset-x-3 bottom-2.5 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
+        <div className="absolute inset-x-4 bottom-4 top-0 rounded-2xl overflow-hidden pointer-events-none z-0">
           <div className="absolute -inset-10 bg-zinc-900/20 blur-[20px]" />
           <div className="absolute inset-0 bg-zinc-950/40" />
         </div>
       )}
 
-      {/* Refined Dock with Liquid Glass Optics (Height reduced by 20% to 76px) */}
+      {/* Refined Dock with Liquid Glass Optics */}
       <div
-        className={`relative z-10 h-[76px] liquid-glass-dock rounded-2xl flex items-center justify-between px-3 sm:px-5 transition-all duration-300 transform-gpu will-change-transform ${
+        className={`relative z-10 min-h-[86px] py-3 liquid-glass-dock rounded-2xl flex items-center justify-between px-4 sm:px-6 transition-all duration-300 transform-gpu will-change-transform ${
           cinemaMode ? 'bg-black/60 border border-white/10' : ''
         } ${
           isSpiderMan
@@ -629,7 +629,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
         </div>
 
         {/* ── Center Section: Controls & Aesthetic Zigzag Progress Bar ── */}
-        <div className="flex flex-col items-center justify-center flex-1 min-w-0 max-w-lg px-2 sm:px-4 gap-0.5 overflow-hidden">
+        <div className="flex flex-col items-center justify-center flex-1 min-w-0 max-w-2xl px-3 sm:px-6 gap-2 overflow-hidden">
           {/* Playback Button Row */}
           <div className="flex items-center gap-2 sm:gap-3.5 shrink-0">
             {/* Shuffle */}
@@ -737,7 +737,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
             <FluidWavyProgressBar
               onSeek={seek}
               isPlaying={isPlaying}
-              height={26}
+              height={24}
               compact={true}
               adaptiveColors={isSpiderMan ? ['#E11D48', '#2563EB'] : dominantColors}
             />
@@ -745,7 +745,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
         </div>
 
         {/* ── Right Section: Audio Tools & Utilities ────────────── */}
-        <div className="flex items-center justify-end gap-1 sm:gap-2 min-w-0 shrink-0">
+        <div className="flex items-center justify-end gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
           {/* Audio Visualizer Button - Always 1-click accessible! */}
           <button
             onClick={() => {

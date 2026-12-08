@@ -270,7 +270,9 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
           className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 z-10 min-w-0 transform-gpu will-change-scroll"
           style={{ scrollbarGutter: 'stable' }}
         >
-          {children}
+          <div className="pb-32 min-h-full">
+            {children}
+          </div>
         </div>
         {flyingDisc && (
           <div
