@@ -84,9 +84,9 @@ jobs:
 
       - name: Run typechecks and unit tests
         run: |
-          npx tsc -p packages/ui/tsconfig.json --noEmit
-          npx tsc -p apps/desktop/tsconfig.json --noEmit
-          npx vitest run
+          npm --workspace=apps/desktop exec -- tsc -p ../../packages/ui/tsconfig.json --noEmit
+          npm --workspace=apps/desktop exec -- tsc -p tsconfig.json --noEmit
+          npm run test:ui
 
       - name: Build desktop frontend
         run: npm --workspace=apps/desktop run build
