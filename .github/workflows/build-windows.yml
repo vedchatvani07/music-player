@@ -13,7 +13,9 @@ jobs:
   build-windows-nsis:
     name: Build Windows x64 NSIS Installer
     runs-on: windows-latest
-    shell: pwsh
+    defaults:
+      run:
+        shell: pwsh
 
     steps:
       - name: Checkout repository
@@ -50,11 +52,17 @@ jobs:
       - name: Run 6-Check Desktop Verification Gate
         run: |
           npx vitest run
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx tsc -p packages/ui/tsconfig.json --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx tsc -p apps/desktop/tsconfig.json --noEmit
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm --workspace=apps/desktop run build
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml --jobs 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --jobs 1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Compile static-CRT Windows binary
         env:
@@ -71,7 +79,7 @@ jobs:
 
       - name: Verify static-CRT binary & NSIS output
         run: |
-          python -c "
+          @'
           import pathlib, struct
           exe = pathlib.Path('apps/desktop/src-tauri/target/release/appsdesktop.exe')
           data = exe.read_bytes()
@@ -80,25 +88,28 @@ jobs:
           opt_sz = struct.unpack_from('<H', data, pe + 20)[0]
           opt = pe + 24
           irva, _ = struct.unpack_from('<II', data, opt + 120)
-          secs = [struct.unpack_from('<IIII', data, opt + opt_sz + i*40 + 8) for i in range(nsec)]
+          secs = [struct.unpack_from('<IIII', data, opt + opt_sz + i * 40 + 8) for i in range(nsec)]
           def r2o(r):
               for vs, va, rs, rp in secs:
-                  if va <= r < va + max(vs, rs): return r - va + rp
+                  if va <= r < va + max(vs, rs):
+                      return r - va + rp
               return None
           dlls, off = [], r2o(irva)
           while off is not None:
               _, _, _, nr, _ = struct.unpack_from('<IIIII', data, off)
-              if nr == 0: break
+              if nr == 0:
+                  break
               no = r2o(nr)
               dlls.append(data[no:data.index(b'\x00', no)].decode('ascii', 'ignore'))
               off += 20
           assert not any('VCRUNTIME' in d.upper() or 'MSVCP' in d.upper() for d in dlls), dlls
           nsis = list(pathlib.Path('apps/desktop/src-tauri/target/release/bundle/nsis').glob('*setup.exe'))
-          assert len(nsis) == 1
+          assert len(nsis) == 1, nsis
           raw = nsis[0].read_bytes()
           assert raw[:2] == b'MZ' and b'NullsoftInst' in raw
           print('Verified', nsis[0].name, nsis[0].stat().st_size, 'bytes')
-          "
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Upload Windows NSIS Installer Artifact
         uses: actions/upload-artifact@v4
