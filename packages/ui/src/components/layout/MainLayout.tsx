@@ -32,6 +32,15 @@ import { useScreensaverBridgeSync } from '../../hooks/useScreensaverBridgeSync';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
 
+export function shouldApplyFloatingPlayerBarClearance(currentPath: string): boolean {
+  const cleanPath = (currentPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
+  return (
+    cleanPath !== '/now-playing' &&
+    !cleanPath.startsWith('/now-playing/') &&
+    !cleanPath.startsWith('/login')
+  );
+}
+
 export function MainLayout({ children }: { children?: React.ReactNode }) {
   const {
     isPlaylistModalOpen,
@@ -48,6 +57,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
   const setCinemaFullscreen = useLyricsStyleStore((s) => s.setCinemaFullscreen);
   const currentPath = useNavigationStore((s) => s.currentPath);
   const isLoginPage = currentPath.startsWith('/login');
+  const hasFloatingPlayerBarClearance = shouldApplyFloatingPlayerBarClearance(currentPath);
 
   // Sync live playback + synced lyrics to localhost-only screensaver bridge
   useScreensaverBridgeSync();
@@ -270,7 +280,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
           className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 z-10 min-w-0 transform-gpu will-change-scroll"
           style={{ scrollbarGutter: 'stable' }}
         >
-          <div className="pb-32 min-h-full">
+          <div className={hasFloatingPlayerBarClearance ? 'pb-32 min-h-full' : 'h-full'}>
             {children}
           </div>
         </div>
