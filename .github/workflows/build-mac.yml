@@ -2,13 +2,19 @@ name: Build macOS Universal .dmg
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
 
 jobs:
   build-macos-universal:
     name: Build macOS Universal DMG
     runs-on: macos-latest
     permissions:
-      contents: read
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -76,6 +82,12 @@ jobs:
       - name: Install dependencies
         run: npm install --workspaces --include-workspace-root --ignore-scripts
 
+      - name: Run typechecks and unit tests
+        run: |
+          npx tsc -p packages/ui/tsconfig.json --noEmit
+          npx tsc -p apps/desktop/tsconfig.json --noEmit
+          npx vitest run
+
       - name: Build desktop frontend
         run: npm --workspace=apps/desktop run build
 
@@ -109,3 +121,11 @@ jobs:
           name: MELO-macOS-Screensaver
           path: apps/screensaver-mac/dist/MELO-macOS-Screensaver.zip
           if-no-files-found: error
+
+      - name: Upload macOS artifacts to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+            apps/screensaver-mac/dist/MELO-macOS-Screensaver.zip

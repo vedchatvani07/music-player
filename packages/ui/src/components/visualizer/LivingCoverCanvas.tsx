@@ -71,16 +71,51 @@ interface RevealPocketState {
   peakOpacity: number;
   px: number;
   py: number;
+  driftTime: number;
+  driftPhaseX: number;
+  driftPhaseY: number;
+  driftAmpX: number;
+  driftAmpY: number;
 }
 
-const FALLBACK_PALETTE: Palette5 = {
-  accent: [198, 42, 68],
-  c1: [165, 28, 52],
-  c2: [52, 42, 138],
-  c3: [196, 122, 34],
-  c4: [108, 22, 54],
-  c5: [224, 96, 72],
+export const NEUTRAL_DARK_PALETTE: Palette5 = {
+  accent: [10, 10, 12],
+  c1: [0, 0, 0],
+  c2: [10, 10, 12],
+  c3: [0, 0, 0],
+  c4: [10, 10, 12],
+  c5: [0, 0, 0],
 };
+
+export const WHITE_SILVER_PALETTE: Palette5 = {
+  accent: [248, 250, 252],
+  c1: [160, 168, 180],
+  c2: [226, 232, 240],
+  c3: [248, 250, 252],
+  c4: [196, 203, 214],
+  c5: [255, 255, 255],
+};
+
+const extractedPalette5Cache = new Map<string, Palette5>();
+
+export function seedLivingCoverPaletteCache(url: string, palette: Palette5): void {
+  if (!url) return;
+  if (extractedPalette5Cache.size > 150) {
+    const firstKey = extractedPalette5Cache.keys().next().value;
+    if (firstKey) extractedPalette5Cache.delete(firstKey);
+  }
+  extractedPalette5Cache.set(url, clonePalette(palette));
+}
+
+export function clearLivingCoverPaletteCacheForTest(): void {
+  extractedPalette5Cache.clear();
+}
+
+function isNeutralWhiteSilverPair(primary?: string, secondary?: string): boolean {
+  const p = (primary || '').trim().toUpperCase();
+  const s = (secondary || '').trim().toUpperCase();
+  return p === '#FFFFFF' && (!s || s === '#CBD5E1');
+}
 
 // Generated once with mid-gray-centered noise (128 ± 70, alpha 255) for color-neutral overlay blend
 function createNeutralGrainTileDataUrl(): string {
@@ -148,7 +183,7 @@ function hslToRgb255(h: number, s: number, l: number): RgbVec {
   ];
 }
 
-function hexToRgb255(hex?: string, fallback: RgbVec = [180, 40, 64]): RgbVec {
+function hexToRgb255(hex?: string, fallback: RgbVec = [10, 10, 12]): RgbVec {
   if (!hex) return fallback;
   const cleaned = hex.trim().replace('#', '');
   if (cleaned.length === 3) {
@@ -174,20 +209,58 @@ function hexToRgb255(hex?: string, fallback: RgbVec = [180, 40, 64]): RgbVec {
   return fallback;
 }
 
-function buildPaletteVariants(base: RgbVec, secondary?: RgbVec): Palette5 {
+function rgbChroma(rgb: RgbVec): number {
+  return (Math.max(rgb[0], rgb[1], rgb[2]) - Math.min(rgb[0], rgb[1], rgb[2])) / 255;
+}
+
+export function buildPaletteVariants(base: RgbVec, secondary?: RgbVec): Palette5 {
+  const baseChroma = rgbChroma(base);
+  const secChroma = secondary ? rgbChroma(secondary) : 0;
+  if (baseChroma < 0.14 && (!secondary || secChroma < 0.14)) {
+    return clonePalette(WHITE_SILVER_PALETTE);
+  }
+
   const [h, s, l] = rgbToHsl(base[0], base[1], base[2]);
-  const [h2, s2, l2] = secondary
-    ? rgbToHsl(secondary[0], secondary[1], secondary[2])
-    : [(h + 0.42) % 1, Math.max(0.45, s), Math.min(0.55, Math.max(0.28, l))];
+  const secHsl = secondary ? rgbToHsl(secondary[0], secondary[1], secondary[2]) : null;
+  const effectiveSecChromatic = Boolean(secHsl && secChroma >= 0.14);
+
+  const [h2, s2, l2] = effectiveSecChromatic && secHsl
+    ? [secHsl[0], Math.max(0.32, secHsl[1]), secHsl[2]]
+    : [(h + 0.08) % 1, Math.max(0.45, s), Math.min(0.58, Math.max(0.28, l))];
   const accent = hslToRgb255(h, Math.max(0.55, s), Math.min(0.62, Math.max(0.36, l)));
   return {
     accent,
     c1: hslToRgb255(h, Math.max(0.45, s), Math.max(0.20, l * 0.65)),
     c2: hslToRgb255(h2, Math.max(0.45, s2), Math.max(0.26, l2 * 0.85)),
     c3: hslToRgb255(h, Math.max(0.50, s), Math.min(0.56, l * 1.1)),
-    c4: hslToRgb255((h + 0.14) % 1, Math.max(0.42, s * 0.9), Math.max(0.22, l * 0.72)),
+    c4: hslToRgb255((h + 0.92) % 1, Math.max(0.42, s * 0.9), Math.max(0.22, l * 0.72)),
     c5: hslToRgb255(h, Math.max(0.50, s * 0.95), Math.min(0.72, l * 1.32)),
   };
+}
+
+export function resolveInitialLivingCoverState(params: {
+  albumArtUrl?: string | null;
+  accentPrimary?: string;
+  accentSecondary?: string;
+}): { palette: Palette5; ready: boolean } {
+  const { albumArtUrl, accentPrimary, accentSecondary } = params;
+  if (albumArtUrl) {
+    const cached = extractedPalette5Cache.get(albumArtUrl);
+    if (cached) {
+      return { palette: clonePalette(cached), ready: true };
+    }
+  }
+
+  if (accentPrimary || accentSecondary) {
+    if (albumArtUrl && isNeutralWhiteSilverPair(accentPrimary, accentSecondary)) {
+      return { palette: clonePalette(NEUTRAL_DARK_PALETTE), ready: false };
+    }
+    const base = hexToRgb255(accentPrimary, NEUTRAL_DARK_PALETTE.accent);
+    const sec = accentSecondary ? hexToRgb255(accentSecondary, NEUTRAL_DARK_PALETTE.c2) : undefined;
+    return { palette: buildPaletteVariants(base, sec), ready: true };
+  }
+
+  return { palette: clonePalette(NEUTRAL_DARK_PALETTE), ready: false };
 }
 
 function extractPalette40x40(img: HTMLImageElement): Palette5 | null {
@@ -208,13 +281,19 @@ function extractPalette40x40(img: HTMLImageElement): Palette5 | null {
     const gSums = new Float32Array(BUCKETS);
     const bSums = new Float32Array(BUCKETS);
 
+    let validPixels = 0;
+    let chromaticPixels = 0;
+
     for (let i = 0; i < data.length; i += 4) {
       if (data[i + 3] < 128) continue;
       const r = data[i];
       const g = data[i + 1];
       const b = data[i + 2];
       const [h, s, l] = rgbToHsl(r, g, b);
-      if (l < 0.12 || l > 0.92) continue;
+      if (l < 0.08 || l > 0.94) continue;
+      validPixels += 1;
+      if (s < 0.14) continue;
+      chromaticPixels += 1;
 
       const bucket = Math.min(BUCKETS - 1, Math.floor(h * BUCKETS));
       counts[bucket] += 1;
@@ -222,6 +301,10 @@ function extractPalette40x40(img: HTMLImageElement): Palette5 | null {
       rSums[bucket] += r;
       gSums[bucket] += g;
       bSums[bucket] += b;
+    }
+
+    if (validPixels > 0 && chromaticPixels / validPixels < 0.08) {
+      return clonePalette(WHITE_SILVER_PALETTE);
     }
 
     const scored: { color: RgbVec; score: number; sat: number; lum: number }[] = [];
@@ -316,14 +399,58 @@ function easeInOutSmooth(p: number): number {
   return c * c * (3 - 2 * c);
 }
 
-function randomizeFocusPocket(p: RevealPocketState) {
+const MIN_POCKET_DISTANCE = 28;
+
+function pickRandomFocusPocket(
+  p: RevealPocketState,
+  allPockets: RevealPocketState[] = [],
+  selfIndex: number = -1
+) {
   const fadeSpan = Math.max(0.1, SETTINGS.fadeMax - SETTINGS.fadeMin);
-  p.px = 20 + Math.random() * 60; // 20%..80% X
-  p.py = 20 + Math.random() * 60; // 20%..80% Y
+  const activePeers = allPockets.filter(
+    (other, idx) => idx !== selfIndex && other.phase !== 'rest'
+  );
+
+  let bestX = 15 + Math.random() * 70; // 15%..85% X
+  let bestY = 15 + Math.random() * 65; // 15%..80% Y
+  let bestMinDist = -1;
+
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const cx = 15 + Math.random() * 70;
+    const cy = 15 + Math.random() * 65;
+    if (activePeers.length === 0) {
+      bestX = cx;
+      bestY = cy;
+      break;
+    }
+    let minDist = Infinity;
+    for (const peer of activePeers) {
+      const dist = Math.hypot(cx - peer.px, cy - peer.py);
+      if (dist < minDist) minDist = dist;
+    }
+    if (minDist >= MIN_POCKET_DISTANCE) {
+      bestX = cx;
+      bestY = cy;
+      break;
+    }
+    if (minDist > bestMinDist) {
+      bestMinDist = minDist;
+      bestX = cx;
+      bestY = cy;
+    }
+  }
+
+  p.px = bestX;
+  p.py = bestY;
+  p.driftTime = 0;
+  p.driftPhaseX = Math.random() * Math.PI * 2;
+  p.driftPhaseY = Math.random() * Math.PI * 2;
+  p.driftAmpX = 1.6 + Math.random() * 1.4;
+  p.driftAmpY = 1.2 + Math.random() * 1.2;
   p.fadeInDur = SETTINGS.fadeMin + Math.random() * fadeSpan;
-  p.holdDur = 1.2 + Math.random() * 1.4;
+  p.holdDur = 1.4 + Math.random() * 1.5;
   p.fadeOutDur = SETTINGS.fadeMin + Math.random() * fadeSpan;
-  p.restDur = 0.8 + Math.random() * 1.7;
+  p.restDur = 0.7 + Math.random() * 1.5;
   p.peakOpacity = Math.min(
     SETTINGS.pocketOpacityMax,
     0.65 + Math.random() * Math.max(0.05, SETTINGS.pocketOpacityMax - 0.65)
@@ -368,6 +495,13 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
   propsRef.current = { isPlaying, intensity, hasArt: Boolean(albumArtUrl) };
 
   const activeLayerRef = useRef<'A' | 'B'>('A');
+  const blobsContainerRef = useRef<HTMLDivElement | null>(null);
+  const initialState = resolveInitialLivingCoverState({
+    albumArtUrl,
+    accentPrimary,
+    accentSecondary,
+  });
+  const blobsReadyRef = useRef<boolean>(initialState.ready);
   const paletteAnimRef = useRef<{
     from: Palette5;
     current: Palette5;
@@ -375,15 +509,41 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
     progress: number;
     corsExtracted: boolean;
   }>({
-    from: clonePalette(FALLBACK_PALETTE),
-    current: clonePalette(FALLBACK_PALETTE),
-    target: clonePalette(FALLBACK_PALETTE),
+    from: clonePalette(initialState.palette),
+    current: clonePalette(initialState.palette),
+    target: clonePalette(initialState.palette),
     progress: 1,
-    corsExtracted: false,
+    corsExtracted: Boolean(albumArtUrl && initialState.ready),
   });
 
-  const setTargetPalette = (next: Palette5) => {
+  const applyPaletteToDom = (p: Palette5) => {
+    const root = rootRef.current;
+    if (!root) return;
+    root.style.setProperty('--accent', rgbCss(p.accent));
+    root.style.setProperty('--c1', rgbCss(p.c1));
+    root.style.setProperty('--c2', rgbCss(p.c2));
+    root.style.setProperty('--c3', rgbCss(p.c3));
+    root.style.setProperty('--c4', rgbCss(p.c4));
+    root.style.setProperty('--c5', rgbCss(p.c5));
+  };
+
+  const commitExtractedPalette = (next: Palette5, cacheUrl?: string | null) => {
+    if (cacheUrl) {
+      seedLivingCoverPaletteCache(cacheUrl, next);
+    }
     const st = paletteAnimRef.current;
+    if (!blobsReadyRef.current) {
+      blobsReadyRef.current = true;
+      st.from = clonePalette(next);
+      st.current = clonePalette(next);
+      st.target = clonePalette(next);
+      st.progress = 1;
+      applyPaletteToDom(next);
+      if (blobsContainerRef.current) {
+        blobsContainerRef.current.style.opacity = String(SETTINGS.glowIntensity);
+      }
+      return;
+    }
     st.from = clonePalette(st.current);
     st.target = clonePalette(next);
     st.progress = 0;
@@ -402,28 +562,33 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
     }
   }, []);
 
-  // Palette fallback when CDN lacks CORS headers
+  // Sync palette synchronously from cache or explicit non-neutral accents, then extract asynchronously
   useEffect(() => {
+    const resolved = resolveInitialLivingCoverState({
+      albumArtUrl,
+      accentPrimary,
+      accentSecondary,
+    });
     paletteAnimRef.current.corsExtracted = false;
-    if (accentPrimary || accentSecondary) {
-      const base = hexToRgb255(accentPrimary, FALLBACK_PALETTE.accent);
-      const sec = accentSecondary ? hexToRgb255(accentSecondary, FALLBACK_PALETTE.c2) : undefined;
-      setTargetPalette(buildPaletteVariants(base, sec));
+
+    if (resolved.ready) {
+      commitExtractedPalette(resolved.palette);
+    } else if (!blobsReadyRef.current && blobsContainerRef.current) {
+      blobsContainerRef.current.style.opacity = '0';
+      applyPaletteToDom(NEUTRAL_DARK_PALETTE);
     }
+
     if (!albumArtUrl) {
-      if (!accentPrimary && !accentSecondary) {
-        setTargetPalette(FALLBACK_PALETTE);
-      }
       return;
     }
 
     let cancelled = false;
     extractAlbumColors(albumArtUrl)
       .then(([pHex, sHex]) => {
-        if (cancelled || paletteAnimRef.current.corsExtracted || accentPrimary || accentSecondary) return;
-        const base = hexToRgb255(pHex, FALLBACK_PALETTE.accent);
-        const sec = sHex ? hexToRgb255(sHex, FALLBACK_PALETTE.c2) : undefined;
-        setTargetPalette(buildPaletteVariants(base, sec));
+        if (cancelled || paletteAnimRef.current.corsExtracted) return;
+        const base = hexToRgb255(pHex, WHITE_SILVER_PALETTE.accent);
+        const sec = sHex ? hexToRgb255(sHex, WHITE_SILVER_PALETTE.c2) : undefined;
+        commitExtractedPalette(buildPaletteVariants(base, sec), albumArtUrl);
       })
       .catch(() => {});
 
@@ -457,7 +622,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
       const extracted = extractPalette40x40(corsImg);
       if (extracted) {
         paletteAnimRef.current.corsExtracted = true;
-        setTargetPalette(extracted);
+        commitExtractedPalette(extracted, albumArtUrl);
       }
     };
     corsImg.src = albumArtUrl;
@@ -546,7 +711,8 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
     const streaks: DustStreak[] = [];
     let nextStreakIn = 1.5 + Math.random() * 3.0;
 
-    const pockets: RevealPocketState[] = Array.from({ length: SETTINGS.pocketCount }, (_, idx) => {
+    const pockets: RevealPocketState[] = [];
+    for (let idx = 0; idx < SETTINGS.pocketCount; idx++) {
       const p: RevealPocketState = {
         phase: idx === 0 ? 'fadeIn' : 'rest',
         elapsed: 0,
@@ -557,13 +723,19 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         peakOpacity: SETTINGS.pocketOpacityMax,
         px: 50,
         py: 45,
+        driftTime: 0,
+        driftPhaseX: 0,
+        driftPhaseY: 0,
+        driftAmpX: 2.0,
+        driftAmpY: 1.6,
       };
-      randomizeFocusPocket(p);
+      pickRandomFocusPocket(p, pockets, idx);
+      if (idx === 0) p.elapsed = p.fadeInDur * 0.4;
       if (idx === 1) p.restDur = 1.1;
       if (idx === 2) p.restDur = 2.4;
+      pockets.push(p);
       applyFocusVars(pocketRefs.current[idx], pocketRimRefs.current[idx], p.px, p.py);
-      return p;
-    });
+    }
 
     const leakSpan = Math.max(0.5, SETTINGS.sweepIntervalMax - SETTINGS.sweepIntervalMin);
     const leakState = {
@@ -701,7 +873,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
 
       // Energy-driven flow speed (clamped calmly when paused)
       const flowDt = dt * SETTINGS.speed * (playingNow ? 0.65 + smoothEnergy * 1.15 : 0.25);
-      const lifeDt = dt * SETTINGS.speed * (playingNow ? 1.0 : 0.3);
+      const lifeDt = dt * SETTINGS.speed * (playingNow ? 1.0 : 0.25);
       motionTime += flowDt;
 
       // Single unified full-screen cover transform shared across .art-base AND all 3 focus pockets
@@ -776,6 +948,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           const prog = Math.min(1, p.elapsed / p.fadeInDur);
           baseOpacity = easeInOutSmooth(prog) * p.peakOpacity;
           cycleProgress = prog * 0.35;
+          p.driftTime += lifeDt;
           if (prog >= 1) {
             p.phase = 'hold';
             p.elapsed = 0;
@@ -784,6 +957,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           const prog = Math.min(1, p.elapsed / p.holdDur);
           baseOpacity = p.peakOpacity;
           cycleProgress = 0.35 + prog * 0.35;
+          p.driftTime += lifeDt;
           if (prog >= 1) {
             p.phase = 'fadeOut';
             p.elapsed = 0;
@@ -792,6 +966,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           const prog = Math.min(1, p.elapsed / p.fadeOutDur);
           baseOpacity = (1 - easeInOutSmooth(prog)) * p.peakOpacity;
           cycleProgress = 0.70 + prog * 0.30;
+          p.driftTime += lifeDt;
           if (prog >= 1) {
             p.phase = 'rest';
             p.elapsed = 0;
@@ -799,12 +974,28 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           }
         } else {
           baseOpacity = 0;
-          if (p.elapsed >= p.restDur) {
-            randomizeFocusPocket(p);
+          const anyOtherVisible = pockets.some(
+            (other, idx) => idx !== i && other.phase !== 'rest'
+          );
+          if (p.elapsed >= p.restDur || !anyOtherVisible) {
+            // Re-seed random non-clumping position ONLY while opacity === 0
+            pickRandomFocusPocket(p, pockets, i);
             applyFocusVars(wrapEl, rimEl, p.px, p.py);
             p.phase = 'fadeIn';
             p.elapsed = 0;
           }
+        }
+
+        if (p.phase !== 'rest') {
+          const driftDx =
+            (Math.sin(p.driftTime * 0.65 + p.driftPhaseX) - Math.sin(p.driftPhaseX)) *
+            p.driftAmpX;
+          const driftDy =
+            (Math.sin(p.driftTime * 0.52 + p.driftPhaseY) - Math.sin(p.driftPhaseY)) *
+            p.driftAmpY;
+          const renderPx = Math.max(10, Math.min(90, p.px + driftDx));
+          const renderPy = Math.max(10, Math.min(86, p.py + driftDy));
+          applyFocusVars(wrapEl, rimEl, renderPx, renderPy);
         }
 
         const modPocketOpacity = Math.min(1, baseOpacity * (0.9 + smoothBass * 0.22));
@@ -946,8 +1137,14 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         position: 'absolute',
         inset: 0,
         overflow: 'hidden',
-        background: '#050203',
+        background: '#000000',
         pointerEvents: 'none',
+        ['--accent' as any]: rgbCss(initialState.palette.accent),
+        ['--c1' as any]: rgbCss(initialState.palette.c1),
+        ['--c2' as any]: rgbCss(initialState.palette.c2),
+        ['--c3' as any]: rgbCss(initialState.palette.c3),
+        ['--c4' as any]: rgbCss(initialState.palette.c4),
+        ['--c5' as any]: rgbCss(initialState.palette.c5),
       }}
       aria-hidden="true"
     >
@@ -985,13 +1182,15 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
 
       {/* LAYER 2: .blobs (Color-Tracked Screen Glow; blur on container only) */}
       <div
+        ref={blobsContainerRef}
         className="blobs"
         style={{
           position: 'absolute',
           inset: 0,
           filter: `blur(${Math.min(140, SETTINGS.blurBlobs)}px)`,
           mixBlendMode: 'screen',
-          opacity: SETTINGS.glowIntensity,
+          opacity: initialState.ready ? SETTINGS.glowIntensity : 0,
+          transition: 'opacity 600ms ease',
           pointerEvents: 'none',
         }}
       >

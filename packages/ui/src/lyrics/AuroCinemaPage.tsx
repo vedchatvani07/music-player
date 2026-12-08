@@ -31,7 +31,27 @@ import { getLyricStyle } from './styles';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
 import { getHighResArtworkUrl, getArtworkFallbackUrl, fetchHighResCoverArt } from '../lib/artworkUtils';
 import { AuroEdgeCanvas } from '../components/auro/AuroEdgeCanvas';
+import { AuroControlPopover } from '../components/auro/AuroControlPopover';
 import { LyricTimeline, PlaybackSnapshot } from './types';
+
+export function isCinemaHidePlayerShortcut(e: {
+  key?: string;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  target?: EventTarget | null;
+}): boolean {
+  if (!e || (e.key !== 'h' && e.key !== 'H')) return false;
+  if (e.ctrlKey || e.metaKey || e.altKey) return false;
+  const el = e.target as HTMLElement | null;
+  if (el) {
+    const tag = (el.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || el.isContentEditable) {
+      return false;
+    }
+  }
+  return true;
+}
 
 function formatDuration(seconds?: number): string {
   if (!seconds || isNaN(seconds) || seconds < 0) return '0:00';
@@ -53,10 +73,13 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   const [blackoutMode, setBlackoutMode] = useState(true);
   const [livingCoverSrc, setLivingCoverSrc] = useState('');
   const [coverReady, setCoverReady] = useState(false);
-  const [sidebarVisible, setSidebarVisible] = useState(true);
+  const [hideLeftPanel, setHideLeftPanel] = useState(false);
   const [isPickerOpen, setIsPickerOpen] = useState(false);
+  const [isAuroPopoverOpen, setIsAuroPopoverOpen] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const controlsTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const auroPopoverContainerRef = useRef<HTMLDivElement | null>(null);
+  const isOverlayOpenRef = useRef(false);
   const idleActivatedAtRef = useRef<number>(0);
   const idleAnchorRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -176,6 +199,11 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         handleExitCinema();
+        return;
+      }
+      if (isCinemaHidePlayerShortcut(e)) {
+        e.preventDefault();
+        setHideLeftPanel((prev) => !prev);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -213,7 +241,45 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
     }
   }, [isIdleScreensaverActive]);
 
-  // Auto-hide controls and cursor after 2.0s of idle
+  useEffect(() => {
+    isOverlayOpenRef.current = isAuroPopoverOpen || isPickerOpen;
+    if (isAuroPopoverOpen || isPickerOpen) {
+      setControlsVisible(true);
+      if (controlsTimeoutRef.current) {
+        clearTimeout(controlsTimeoutRef.current);
+      }
+    } else if (cinemaFullscreen) {
+      if (controlsTimeoutRef.current) {
+        clearTimeout(controlsTimeoutRef.current);
+      }
+      controlsTimeoutRef.current = setTimeout(() => {
+        if (!isOverlayOpenRef.current) {
+          setControlsVisible(false);
+        }
+      }, 2000);
+    }
+  }, [isAuroPopoverOpen, isPickerOpen, cinemaFullscreen]);
+
+  // Observe AURØ popover open/close without modifying AuroControlPopover
+  useEffect(() => {
+    const container = auroPopoverContainerRef.current;
+    if (!container || !cinemaFullscreen) {
+      setIsAuroPopoverOpen(false);
+      return;
+    }
+
+    const syncOpenState = () => {
+      setIsAuroPopoverOpen(Boolean(container.querySelector('.liquid-glass-dropdown')));
+    };
+    syncOpenState();
+
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(syncOpenState);
+    observer.observe(container, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [cinemaFullscreen, mounted]);
+
+  // Auto-hide controls and cursor after 2.0s of idle (stays pinned while AURØ popover or Style Picker is open)
   const handleMouseMove = useCallback((e?: React.MouseEvent<HTMLDivElement>) => {
     if (isIdleScreensaverActive && e && performance.now() - idleActivatedAtRef.current > 600) {
       if (!idleAnchorRef.current) {
@@ -232,7 +298,9 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
       clearTimeout(controlsTimeoutRef.current);
     }
     controlsTimeoutRef.current = setTimeout(() => {
-      setControlsVisible(false);
+      if (!isOverlayOpenRef.current) {
+        setControlsVisible(false);
+      }
     }, 2000);
   }, [isIdleScreensaverActive, handleExitCinema]);
 
@@ -299,6 +367,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
   // Preserve user blackoutMode preference while auto-suspending Living Cover for Web style (unless in idle screensaver)
   const effectiveBlackout = !isIdleScreensaverActive && (blackoutMode || currentStyleId === 'web');
+  const effectiveControlsVisible = controlsVisible || isAuroPopoverOpen || isPickerOpen;
 
   const content = (
     <div
@@ -309,7 +378,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
         }
       }}
       className={`fixed inset-0 z-[100] bg-[#000000] select-none flex flex-col overflow-hidden ${
-        controlsVisible ? '' : 'cursor-none'
+        effectiveControlsVisible ? '' : 'cursor-none'
       }`}
     >
 
@@ -350,8 +419,8 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
       {/* 3. Subtle Floating Pill Bar at Top-Right (+ Live Jam HUD Pill when in a room) */}
       <div
-        className={`absolute top-6 right-8 z-[115] flex items-center gap-2 transition-opacity duration-300 ${
-          controlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
+        className={`absolute top-6 right-8 z-[120] flex items-center gap-2 transition-opacity duration-300 ${
+          effectiveControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
         }`}
       >
         {isJamInRoom && (
@@ -401,11 +470,21 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
           <span>{effectiveBlackout ? 'OLED Black' : 'Living Cover'}</span>
         </button>
 
-        {/* Toggle Sidebar (Lyrics-Only Immersion) */}
+        {/* Existing AURØ Edge Lighting Popover */}
+        <div ref={auroPopoverContainerRef} className="relative flex items-center">
+          <AuroControlPopover />
+        </div>
+
+        {/* Hide / Show Player Panel (Pure Stage) */}
         <button
-          onClick={() => setSidebarVisible(!sidebarVisible)}
-          className="p-1.5 rounded-full text-white/70 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-          title={sidebarVisible ? 'Collapse Left Sidebar (Pure Lyrics)' : 'Show Left Sidebar'}
+          onClick={() => setHideLeftPanel((prev) => !prev)}
+          className={`p-1.5 rounded-full transition-colors cursor-pointer ${
+            hideLeftPanel
+              ? 'bg-white/20 text-white'
+              : 'text-white/70 hover:text-white hover:bg-white/10'
+          }`}
+          aria-label={hideLeftPanel ? 'Show player' : 'Hide player'}
+          title={hideLeftPanel ? 'Show player (H)' : 'Hide player (H)'}
         >
           <Sidebar className="w-4 h-4" />
         </button>
@@ -423,13 +502,17 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
       {/* 4. Main 2-Zone Widescreen Stage */}
       <div className="relative z-[105] flex-1 flex w-full h-full min-h-0 flex-row items-center p-8 md:p-14 overflow-hidden">
-        {/* ── LEFT SIDE PANEL: Album Art + Essential Controls (~28%) ── */}
-        {sidebarVisible && (
-          <div
-            className={`w-[28%] min-w-[300px] max-w-[400px] h-full flex flex-col justify-center items-center px-6 transition-opacity duration-300 ${
-              controlsVisible ? 'opacity-100' : 'opacity-25 hover:opacity-100'
-            }`}
-          >
+        {/* ── LEFT SIDE PANEL: Album Art + Essential Controls (~28%, collapses smoothly for Pure Stage) ── */}
+        <div
+          aria-hidden={hideLeftPanel}
+          className={`h-full flex flex-col justify-center items-center shrink-0 overflow-hidden transition-all duration-300 ease-out ${
+            hideLeftPanel
+              ? 'w-0 min-w-0 max-w-0 px-0 opacity-0 pointer-events-none'
+              : `w-[28%] min-w-[300px] max-w-[400px] px-6 ${
+                  effectiveControlsVisible ? 'opacity-100' : 'opacity-25 hover:opacity-100'
+                }`
+          }`}
+        >
             {/* Square Album Art with Ambient Shadow */}
             <div className="relative group">
               <div
@@ -553,9 +636,8 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
               </button>
             </div>
           </div>
-        )}
 
-        {/* ── RIGHT MAIN STAGE: Big Animated Lyric Visualizer (~72%) ── */}
+        {/* ── RIGHT MAIN STAGE: Big Animated Lyric Visualizer (~72%, expands to 100% when player hidden) ── */}
         <div
           className="flex-1 h-full flex items-center justify-center overflow-hidden p-4 relative"
           style={
