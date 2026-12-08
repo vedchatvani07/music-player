@@ -583,8 +583,9 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
 
     let freqBuf: Uint8Array<ArrayBuffer> | null = null;
     let smoothBass = 0;
+    let smoothEnergy = 0;
     let grainJumpTimer = 0;
-    let t = 0;
+    let motionTime = 0;
     let lastTs = performance.now();
     let rafId = 0;
 
@@ -653,7 +654,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           if (i === 0 && hasArt) {
             applyFocusVars(wrapEl, rimEl, 50, 45);
             wrapEl.style.opacity = '0.55';
-            if (rimEl) rimEl.style.opacity = (0.55 * 0.35).toFixed(3);
+            if (rimEl) rimEl.style.opacity = (0.55 * 0.32).toFixed(3);
             if (artEl) artEl.style.transform = staticTr;
             if (sweepEl) sweepEl.style.opacity = '0';
           } else {
@@ -664,11 +665,9 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         return;
       }
 
-      const motionDt = dt * SETTINGS.speed * (playingNow ? 1.0 : 0.3);
-      t += motionDt;
-
-      // Web Audio bass reactivity (lerp 0.15)
+      // Heavily damped Web Audio bass & energy feed (lerp 0.13)
       let rawBass = 0;
+      let rawEnergy = 0;
       const analyser = getAudioAnalyser();
       if (analyser && playingNow) {
         if (!freqBuf || freqBuf.length !== analyser.frequencyBinCount) {
@@ -676,37 +675,55 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         }
         analyser.getByteFrequencyData(freqBuf);
         const bassBins = Math.min(8, freqBuf.length);
-        let sum = 0;
-        for (let i = 0; i < bassBins; i++) sum += freqBuf[i];
-        rawBass = bassBins > 0 ? sum / (bassBins * 255) : 0;
+        let bassSum = 0;
+        for (let i = 0; i < bassBins; i++) bassSum += freqBuf[i];
+        rawBass = bassBins > 0 ? bassSum / (bassBins * 255) : 0;
+
+        const totalBins = Math.min(64, freqBuf.length);
+        let energySum = 0;
+        for (let i = 0; i < totalBins; i++) energySum += freqBuf[i];
+        rawEnergy = totalBins > 0 ? energySum / (totalBins * 255) : 0;
       }
       const telemetry = getLatestAuroTelemetry();
-      if (telemetry.isPlaying && rawBass < 0.02) {
-        rawBass = Math.max(rawBass, telemetry.bass * 0.85 + telemetry.beat * 0.35);
+      if (playingNow && telemetry.isPlaying) {
+        if (rawBass < 0.02) {
+          rawBass = Math.max(rawBass, telemetry.bass * 0.85 + telemetry.beat * 0.35);
+        }
+        if (rawEnergy < 0.02) {
+          rawEnergy = Math.max(rawEnergy, telemetry.energy);
+        }
       }
-      const effectiveRawBass = Math.min(1, rawBass * Math.max(0.2, inten));
-      smoothBass += (effectiveRawBass - smoothBass) * 0.15;
+      const intenFactor = Math.max(0.2, inten);
+      const effectiveRawBass = playingNow ? Math.min(1, rawBass * intenFactor) : 0;
+      const effectiveRawEnergy = playingNow ? Math.min(1, rawEnergy * intenFactor) : 0;
+      smoothBass += (effectiveRawBass - smoothBass) * 0.13;
+      smoothEnergy += (effectiveRawEnergy - smoothEnergy) * 0.13;
 
-      // Single unified full-height cover transform shared across .art-base AND all pixel-aligned focus pockets
-      const artTx = Math.sin(t * 0.05) * 1.2;
-      const artTy = Math.cos(t * 0.04) * 1.2;
-      const artRot = Math.sin(t * 0.03) * 0.8;
-      const artScale = 1.03 + Math.sin(t * 0.07) * 0.025;
+      // Energy-driven flow speed (clamped calmly when paused)
+      const flowDt = dt * SETTINGS.speed * (playingNow ? 0.65 + smoothEnergy * 1.15 : 0.25);
+      const lifeDt = dt * SETTINGS.speed * (playingNow ? 1.0 : 0.3);
+      motionTime += flowDt;
+
+      // Single unified full-screen cover transform shared across .art-base AND all 3 focus pockets
+      const artTx = Math.sin(motionTime * 0.05) * 1.4;
+      const artTy = Math.cos(motionTime * 0.04) * 1.2;
+      const artRot = Math.sin(motionTime * 0.03) * 0.8;
+      const artScale = 1.03 + Math.sin(motionTime * 0.07) * 0.02 + smoothBass * 0.025;
       const sharedArtTransform = `translate3d(${artTx.toFixed(3)}%, ${artTy.toFixed(3)}%, 0) rotate(${artRot.toFixed(3)}deg) scale(${artScale.toFixed(4)})`;
 
       if (artARef.current) artARef.current.style.transform = sharedArtTransform;
       if (artBRef.current) artBRef.current.style.transform = sharedArtTransform;
 
-      // LAYER 2: Blobs 1..5
+      // LAYER 2: Blobs 1..5 driven by motionTime
       const vw = (viewportW || 1280) / 100;
       const blob1El = blobRefs.current[0];
       if (blob1El) {
         const b1Size = 55 * vw;
         const b1Cx = viewportW * 0.5 - b1Size * 0.5;
         const b1Cy = viewportH * 0.30 - b1Size * 0.5;
-        const b1X = b1Cx + Math.sin(t * 0.14) * (5 * vw);
-        const b1Y = b1Cy + Math.cos(t * 0.11) * (3.5 * vw);
-        const b1PulseOpacity = 0.85 + 0.15 * Math.sin(t * 0.9);
+        const b1X = b1Cx + Math.sin(motionTime * 0.14) * (5 * vw);
+        const b1Y = b1Cy + Math.cos(motionTime * 0.11) * (3.5 * vw);
+        const b1PulseOpacity = 0.85 + 0.15 * Math.sin(motionTime * 0.9);
         const b1Scale = 1 + smoothBass * 0.25;
         const b1Opacity = Math.min(1, b1PulseOpacity * (0.7 + smoothBass * 0.3));
         blob1El.style.transform = `translate3d(${b1X.toFixed(1)}px, ${b1Y.toFixed(1)}px, 0) scale(${b1Scale.toFixed(3)})`;
@@ -720,9 +737,9 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         const sizePx = spec.sizeVw * vw;
         const cx = viewportW * spec.cxRatio - sizePx * 0.5;
         const cy = viewportH * spec.cyRatio - sizePx * 0.5;
-        const x = cx + spec.axVw * vw * Math.sin(t * spec.fx + spec.phaseX);
-        const y = cy + spec.ayVw * vw * Math.cos(t * spec.fy + spec.phaseY);
-        const sc = 1.0 + 0.15 * Math.sin(t * spec.fs + spec.phaseS);
+        const x = cx + spec.axVw * vw * Math.sin(motionTime * spec.fx + spec.phaseX);
+        const y = cy + spec.ayVw * vw * Math.cos(motionTime * spec.fy + spec.phaseY);
+        const sc = 1.0 + 0.15 * Math.sin(motionTime * spec.fs + spec.phaseS);
         el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${sc.toFixed(3)})`;
       }
 
@@ -731,7 +748,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
       const shouldJumpGrain = grainJumpTimer >= 0.09;
       if (shouldJumpGrain) grainJumpTimer = 0;
 
-      // Pixel-Aligned Focus/Unblur Pockets + Sibling Accent Rim Sheens (animate ONLY opacity mid-cycle)
+      // Pixel-Aligned Focus/Unblur Pockets + Beat-Reactive Sibling Accent Rim Sheens
       for (let i = 0; i < pockets.length; i++) {
         const p = pockets[i];
         const wrapEl = pocketRefs.current[i];
@@ -747,18 +764,17 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           continue;
         }
 
-        // Exact pixel-for-pixel alignment with .art-base underneath (zero duplicate faces)
         if (artEl) {
           artEl.style.transform = sharedArtTransform;
         }
 
-        p.elapsed += motionDt;
-        let opacity = 0;
+        p.elapsed += lifeDt;
+        let baseOpacity = 0;
         let cycleProgress = 0;
 
         if (p.phase === 'fadeIn') {
           const prog = Math.min(1, p.elapsed / p.fadeInDur);
-          opacity = easeInOutSmooth(prog) * Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          baseOpacity = easeInOutSmooth(prog) * p.peakOpacity;
           cycleProgress = prog * 0.35;
           if (prog >= 1) {
             p.phase = 'hold';
@@ -766,7 +782,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           }
         } else if (p.phase === 'hold') {
           const prog = Math.min(1, p.elapsed / p.holdDur);
-          opacity = Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          baseOpacity = p.peakOpacity;
           cycleProgress = 0.35 + prog * 0.35;
           if (prog >= 1) {
             p.phase = 'fadeOut';
@@ -774,17 +790,16 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           }
         } else if (p.phase === 'fadeOut') {
           const prog = Math.min(1, p.elapsed / p.fadeOutDur);
-          opacity = (1 - easeInOutSmooth(prog)) * Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          baseOpacity = (1 - easeInOutSmooth(prog)) * p.peakOpacity;
           cycleProgress = 0.70 + prog * 0.30;
           if (prog >= 1) {
             p.phase = 'rest';
             p.elapsed = 0;
-            opacity = 0;
+            baseOpacity = 0;
           }
         } else {
-          opacity = 0;
+          baseOpacity = 0;
           if (p.elapsed >= p.restDur) {
-            // Reassign mask/rim --px and --py ONLY while opacity === 0
             randomizeFocusPocket(p);
             applyFocusVars(wrapEl, rimEl, p.px, p.py);
             p.phase = 'fadeIn';
@@ -792,12 +807,15 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
           }
         }
 
-        wrapEl.style.opacity = opacity.toFixed(3);
+        const modPocketOpacity = Math.min(1, baseOpacity * (0.9 + smoothBass * 0.22));
+        const modRimOpacity = Math.min(1, baseOpacity * (0.32 + smoothBass * 0.25));
+
+        wrapEl.style.opacity = modPocketOpacity.toFixed(3);
         if (rimEl) {
-          rimEl.style.opacity = (opacity * 0.35).toFixed(3);
+          rimEl.style.opacity = modRimOpacity.toFixed(3);
         }
 
-        if (opacity > 0.004) {
+        if (modPocketOpacity > 0.004) {
           if (grainEl && shouldJumpGrain) {
             const gx = (Math.random() * 2 - 1) * 14;
             const gy = (Math.random() * 2 - 1) * 14;
@@ -811,14 +829,18 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         }
       }
 
-      // Pre-Blurred Liquid Light-Leak Sweep (transform + opacity only)
+      // Drop-Triggered & Timed Pre-Blurred Liquid Light-Leak Sweep (3.5s cooldown)
       const leakEl = lightLeakRef.current;
       if (leakEl) {
-        leakState.cooldown = Math.max(0, leakState.cooldown - motionDt);
+        leakState.cooldown = Math.max(0, leakState.cooldown - lifeDt);
         if (!leakState.active) {
-          leakState.nextIn -= motionDt;
-          const bassPeakTrigger = smoothBass > 0.62 && leakState.cooldown <= 0 && playingNow;
-          if (leakState.nextIn <= 0 || bassPeakTrigger) {
+          leakState.nextIn -= lifeDt;
+          const bassDropTrigger =
+            playingNow &&
+            effectiveRawBass - smoothBass > 0.18 &&
+            effectiveRawBass > 0.55 &&
+            leakState.cooldown <= 0;
+          if (leakState.nextIn <= 0 || bassDropTrigger) {
             leakState.active = true;
             leakState.age = 0;
             leakState.nextIn = SETTINGS.sweepIntervalMin + Math.random() * leakSpan;
@@ -827,7 +849,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         }
 
         if (leakState.active) {
-          leakState.age += motionDt;
+          leakState.age += lifeDt;
           const k = leakState.age / leakState.duration;
           if (k >= 1) {
             leakState.active = false;
@@ -929,28 +951,20 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
       }}
       aria-hidden="true"
     >
-      {/* LAYER 1: Unified Full-Height .art-base A/B Crossfade Pair with Soft Edge Feather */}
+      {/* LAYER 1: Unified Full-Screen Cover .art-base A/B Crossfade Pair (Zero side cutoffs) */}
       <div
         ref={artARef}
         className="art-base"
         style={{
           position: 'absolute',
           inset: 0,
-          backgroundSize: 'contain',
+          backgroundSize: 'cover',
           backgroundRepeat: 'no-repeat',
-          backgroundPosition: 'center',
+          backgroundPosition: 'center 38%',
           willChange: 'transform, opacity',
           filter: `blur(${SETTINGS.blurBase}px) saturate(1.4) brightness(0.55)`,
           opacity: 0,
           transition: 'opacity 1.2s ease',
-          maskImage:
-            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
-          WebkitMaskImage:
-            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
-          maskSize: '100% 100%',
-          WebkitMaskSize: '100% 100%',
-          maskRepeat: 'no-repeat',
-          WebkitMaskRepeat: 'no-repeat',
         }}
       />
       <div
@@ -959,21 +973,13 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         style={{
           position: 'absolute',
           inset: 0,
-          backgroundSize: 'contain',
+          backgroundSize: 'cover',
           backgroundRepeat: 'no-repeat',
-          backgroundPosition: 'center',
+          backgroundPosition: 'center 38%',
           willChange: 'transform, opacity',
           filter: `blur(${SETTINGS.blurBase}px) saturate(1.4) brightness(0.55)`,
           opacity: 0,
           transition: 'opacity 1.2s ease',
-          maskImage:
-            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
-          WebkitMaskImage:
-            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
-          maskSize: '100% 100%',
-          WebkitMaskSize: '100% 100%',
-          maskRepeat: 'no-repeat',
-          WebkitMaskRepeat: 'no-repeat',
         }}
       />
 
@@ -1116,7 +1122,7 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
               WebkitMaskRepeat: 'no-repeat',
             }}
           >
-            {/* 1. Sharp full-height artwork sharing exact same transform as .art-base */}
+            {/* 1. Sharp full-screen artwork sharing exact same transform & 38% anchor as .art-base */}
             <div
               ref={(el) => {
                 pocketArtRefs.current[idx] = el;
@@ -1124,9 +1130,9 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
               style={{
                 position: 'absolute',
                 inset: 0,
-                backgroundSize: 'contain',
+                backgroundSize: 'cover',
                 backgroundRepeat: 'no-repeat',
-                backgroundPosition: 'center',
+                backgroundPosition: 'center 38%',
                 filter: 'blur(0px) contrast(1.18) saturate(1.25) brightness(0.95)',
                 willChange: 'transform',
               }}

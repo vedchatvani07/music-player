@@ -24,23 +24,17 @@
       overflow: hidden;
       background: #050203;
     }
-    /* LAYER 1: Unified Full-Height .art-base A/B pair (50% reduced blur: 11px) with soft edge feather */
+    /* LAYER 1: Unified Full-Screen Cover .art-base A/B pair (Zero side cutoffs) */
     .art-base {
       position: absolute;
       inset: 0;
-      background-size: contain;
+      background-size: cover;
       background-repeat: no-repeat;
-      background-position: center;
+      background-position: center 38%;
       will-change: transform, opacity;
       filter: blur(11px) saturate(1.4) brightness(0.55);
       opacity: 0;
       transition: opacity 1.2s ease;
-      -webkit-mask-image: radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%);
-      mask-image: radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%);
-      -webkit-mask-size: 100% 100%;
-      mask-size: 100% 100%;
-      -webkit-mask-repeat: no-repeat;
-      mask-repeat: no-repeat;
     }
     /* LAYER 2: .blobs */
     .blobs {
@@ -118,9 +112,9 @@
     .pocket-art {
       position: absolute;
       inset: 0;
-      background-size: contain;
+      background-size: cover;
       background-repeat: no-repeat;
-      background-position: center;
+      background-position: center 38%;
       filter: blur(0px) contrast(1.18) saturate(1.25) brightness(0.95);
       will-change: transform;
     }
@@ -688,7 +682,7 @@
       ];
 
       const lerpR = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
-      let t = 0, last = performance.now(), grainTimer = 0;
+      let motionTime = 0, last = performance.now(), grainTimer = 0;
       function frame(now) {
         requestAnimationFrame(frame);
         if (paused || document.hidden) { last = now; return; }
@@ -720,7 +714,7 @@
             if (i === 0 && hasArt) {
               applyFocusVars(wrap, rim, 50, 45);
               wrap.style.opacity = '0.55';
-              rim.style.opacity = (0.55 * 0.35).toFixed(3);
+              rim.style.opacity = (0.55 * 0.32).toFixed(3);
               art.style.transform = staticTr;
               sweep.style.opacity = '0';
             } else {
@@ -730,26 +724,29 @@
           return;
         }
 
-        const motionDt = dt * SETTINGS.speed * (isPlaying ? 1.0 : 0.3);
-        t += motionDt;
+        // Graceful idle fallback in macOS .saver where live Web Audio FFT isn't available
+        const smoothedBass = 0, smoothedEnergy = isPlaying ? 0.25 : 0;
+        const flowDt = dt * SETTINGS.speed * (isPlaying ? 0.65 + smoothedEnergy * 1.15 : 0.25);
+        const lifeDt = dt * SETTINGS.speed * (isPlaying ? 1.0 : 0.3);
+        motionTime += flowDt;
 
-        // Unified full-height cover transform shared across .art-base and all focus pockets (zero duplicate faces)
-        const artT = `translate3d(${(Math.sin(t * 0.05) * 1.2).toFixed(3)}%, ${(Math.cos(t * 0.04) * 1.2).toFixed(3)}%, 0) rotate(${(Math.sin(t * 0.03) * 0.8).toFixed(3)}deg) scale(${(1.03 + Math.sin(t * 0.07) * 0.025).toFixed(4)})`;
+        // Unified full-screen cover transform shared across .art-base and all focus pockets (zero duplicate faces)
+        const artT = `translate3d(${(Math.sin(motionTime * 0.05) * 1.4).toFixed(3)}%, ${(Math.cos(motionTime * 0.04) * 1.2).toFixed(3)}%, 0) rotate(${(Math.sin(motionTime * 0.03) * 0.8).toFixed(3)}deg) scale(${(1.03 + Math.sin(motionTime * 0.07) * 0.02 + smoothedBass * 0.025).toFixed(4)})`;
         artAEl.style.transform = artT;
         artBEl.style.transform = artT;
 
         const vw = vwW / 100;
         const b1S = 55 * vw;
-        const b1X = vwW * 0.5 - b1S * 0.5 + Math.sin(t * 0.14) * (5 * vw);
-        const b1Y = vwH * 0.30 - b1S * 0.5 + Math.cos(t * 0.11) * (3.5 * vw);
+        const b1X = vwW * 0.5 - b1S * 0.5 + Math.sin(motionTime * 0.14) * (5 * vw);
+        const b1Y = vwH * 0.30 - b1S * 0.5 + Math.cos(motionTime * 0.11) * (3.5 * vw);
         blobEls[0].style.transform = `translate3d(${b1X.toFixed(1)}px, ${b1Y.toFixed(1)}px, 0)`;
-        blobEls[0].style.opacity = (0.85 + 0.15 * Math.sin(t * 0.9)).toFixed(3);
+        blobEls[0].style.opacity = (0.85 + 0.15 * Math.sin(motionTime * 0.9)).toFixed(3);
 
         for (let i = 0; i < specs.length; i++) {
           const sp = specs[i], el = blobEls[i + 1], sz = sp.s * vw;
-          const x = vwW * sp.cx - sz * 0.5 + sp.ax * vw * Math.sin(t * sp.fx + sp.px);
-          const y = vwH * sp.cy - sz * 0.5 + sp.ay * vw * Math.cos(t * sp.fy + sp.py);
-          const sc = 1.0 + 0.15 * Math.sin(t * sp.fs + sp.ps);
+          const x = vwW * sp.cx - sz * 0.5 + sp.ax * vw * Math.sin(motionTime * sp.fx + sp.px);
+          const y = vwH * sp.cy - sz * 0.5 + sp.ay * vw * Math.cos(motionTime * sp.fy + sp.py);
+          const sc = 1.0 + 0.15 * Math.sin(motionTime * sp.fs + sp.ps);
           el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${sc.toFixed(3)})`;
         }
 
@@ -761,30 +758,32 @@
           const p = pockets[i], wrap = pocketEls[i], rim = pocketRimEls[i], art = pocketArtEls[i], gr = pocketGrainEls[i], sweep = pocketSweepEls[i];
           if (!hasArt) { wrap.style.opacity = '0'; rim.style.opacity = '0'; continue; }
           art.style.transform = artT;
-          p.elapsed += motionDt;
-          let op = 0, cp = 0;
+          p.elapsed += lifeDt;
+          let baseOp = 0, cp = 0;
           if (p.phase === 'fadeIn') {
             const prog = Math.min(1, p.elapsed / p.fadeInDur);
-            op = easeIO(prog) * p.peakOpacity; cp = prog * 0.35;
+            baseOp = easeIO(prog) * p.peakOpacity; cp = prog * 0.35;
             if (prog >= 1) { p.phase = 'hold'; p.elapsed = 0; }
           } else if (p.phase === 'hold') {
             const prog = Math.min(1, p.elapsed / p.holdDur);
-            op = p.peakOpacity; cp = 0.35 + prog * 0.35;
+            baseOp = p.peakOpacity; cp = 0.35 + prog * 0.35;
             if (prog >= 1) { p.phase = 'fadeOut'; p.elapsed = 0; }
           } else if (p.phase === 'fadeOut') {
             const prog = Math.min(1, p.elapsed / p.fadeOutDur);
-            op = (1 - easeIO(prog)) * p.peakOpacity; cp = 0.70 + prog * 0.30;
-            if (prog >= 1) { p.phase = 'rest'; p.elapsed = 0; op = 0; }
+            baseOp = (1 - easeIO(prog)) * p.peakOpacity; cp = 0.70 + prog * 0.30;
+            if (prog >= 1) { p.phase = 'rest'; p.elapsed = 0; baseOp = 0; }
           } else {
-            op = 0;
+            baseOp = 0;
             if (p.elapsed >= p.restDur) {
               randomizeFocusPocket(p); applyFocusVars(wrap, rim, p.px, p.py);
               p.phase = 'fadeIn'; p.elapsed = 0;
             }
           }
-          wrap.style.opacity = op.toFixed(3);
-          rim.style.opacity = (op * 0.35).toFixed(3);
-          if (op > 0.004) {
+          const modOp = Math.min(1, baseOp * (0.9 + smoothedBass * 0.22));
+          const modRim = Math.min(1, baseOp * (0.32 + smoothedBass * 0.25));
+          wrap.style.opacity = modOp.toFixed(3);
+          rim.style.opacity = modRim.toFixed(3);
+          if (modOp > 0.004) {
             if (doJumpGrain) {
               gr.style.transform = `translate3d(${((Math.random() * 2 - 1) * 14).toFixed(1)}px, ${((Math.random() * 2 - 1) * 14).toFixed(1)}px, 0)`;
             }
@@ -795,14 +794,14 @@
         }
 
         if (!leakState.active) {
-          leakState.nextIn -= motionDt;
+          leakState.nextIn -= lifeDt;
           if (leakState.nextIn <= 0) {
             leakState.active = true; leakState.age = 0;
             leakState.nextIn = SETTINGS.sweepIntervalMin + Math.random() * lSpan;
           }
         }
         if (leakState.active) {
-          leakState.age += motionDt;
+          leakState.age += lifeDt;
           const k = leakState.age / leakState.dur;
           if (k >= 1) {
             leakState.active = false; lightLeakEl.style.opacity = '0';
