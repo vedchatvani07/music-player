@@ -3,6 +3,23 @@ import { getAudioAnalyser } from '../../hooks/useAudioPlayer';
 import { getLatestAuroTelemetry } from '../../hooks/useAuroAudioTap';
 import { extractAlbumColors } from '../../lib/colorExtractor';
 
+const SETTINGS = {
+  blurBase: 11,
+  artBaseOpacity: 0.45,
+  blurBlobs: 90,
+  speed: 1.0,
+  glowIntensity: 0.85,
+  vignetteStrength: 0.8,
+  pocketCount: 3,
+  pocketOpacityMax: 0.88,
+  pocketGrainOpacity: 0.14,
+  globalGrainOpacity: 0.035,
+  fadeMin: 1.8,
+  fadeMax: 2.8,
+  sweepIntervalMin: 5.0,
+  sweepIntervalMax: 9.0,
+};
+
 export interface LivingCoverCanvasProps {
   albumArtUrl?: string | null;
   isPlaying: boolean;
@@ -14,357 +31,316 @@ export interface LivingCoverCanvasProps {
 
 type RgbVec = [number, number, number];
 
-const VERTEX_SHADER_SOURCE = `#version 300 es
-precision highp float;
-in vec2 aPosition;
-out vec2 vUv;
-void main() {
-  vUv = aPosition * 0.5 + 0.5;
-  gl_Position = vec4(aPosition, 0.0, 1.0);
-}
-`;
-
-const FRAGMENT_SHADER_SOURCE = `#version 300 es
-precision highp float;
-
-in vec2 vUv;
-out vec4 fragColor;
-
-uniform sampler2D uTexture;
-uniform float uHasTexture;
-uniform vec2 uResolution;
-uniform vec2 uTexSize;
-uniform float uTime;
-uniform float uMotionTime;
-uniform float uBass;
-uniform float uEnergy;
-uniform float uIntensity;
-uniform vec3 uColorPrimary;
-uniform vec3 uColorAccent;
-uniform vec3 uColorDeep;
-
-float hash21(vec2 p) {
-  p = fract(p * vec2(123.34, 456.21));
-  p += dot(p, p + 45.32);
-  return fract(p.x * p.y);
+interface Palette5 {
+  accent: RgbVec;
+  c1: RgbVec;
+  c2: RgbVec;
+  c3: RgbVec;
+  c4: RgbVec;
+  c5: RgbVec;
 }
 
-// 2D Simplex-like smooth value noise + 3-octave FBM
-float valueNoise(vec2 p) {
-  vec2 i = floor(p);
-  vec2 f = fract(p);
-  vec2 u = f * f * (3.0 - 2.0 * f);
-  float a = hash21(i);
-  float b = hash21(i + vec2(1.0, 0.0));
-  float c = hash21(i + vec2(0.0, 1.0));
-  float d = hash21(i + vec2(1.0, 1.0));
-  return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+interface DustParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  radius: number;
+  alpha: number;
 }
 
-float fbm(vec2 p) {
-  float value = 0.0;
-  float amp = 0.52;
-  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
-  for (int i = 0; i < 3; i++) {
-    value += amp * valueNoise(p);
-    p = rot * p * 2.02 + vec2(17.1, 31.7);
-    amp *= 0.5;
+interface DustStreak {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  length: number;
+  age: number;
+  duration: number;
+}
+
+type PocketPhase = 'fadeIn' | 'hold' | 'fadeOut' | 'rest';
+
+interface RevealPocketState {
+  phase: PocketPhase;
+  elapsed: number;
+  fadeInDur: number;
+  holdDur: number;
+  fadeOutDur: number;
+  restDur: number;
+  peakOpacity: number;
+  px: number;
+  py: number;
+}
+
+const FALLBACK_PALETTE: Palette5 = {
+  accent: [198, 42, 68],
+  c1: [165, 28, 52],
+  c2: [52, 42, 138],
+  c3: [196, 122, 34],
+  c4: [108, 22, 54],
+  c5: [224, 96, 72],
+};
+
+// Generated once with mid-gray-centered noise (128 ± 70, alpha 255) for color-neutral overlay blend
+function createNeutralGrainTileDataUrl(): string {
+  if (typeof document === 'undefined') return '';
+  try {
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (!ctx) return '';
+    const imgData = ctx.createImageData(256, 256);
+    const data = imgData.data;
+    for (let i = 0; i < data.length; i += 4) {
+      const v = Math.max(0, Math.min(255, Math.round(128 + (Math.random() * 2 - 1) * 70)));
+      data[i] = v;
+      data[i + 1] = v;
+      data[i + 2] = v;
+      data[i + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    return c.toDataURL('image/png');
+  } catch {
+    return '';
   }
-  return value;
 }
-
-vec2 computeCoverUv(vec2 uv, vec2 res, vec2 tex, float zoom, vec2 pan) {
-  vec2 centered = uv - 0.5;
-  float resAspect = res.x / max(res.y, 1.0);
-  float texAspect = tex.x / max(tex.y, 1.0);
-  vec2 aspectScale = vec2(1.0);
-  if (resAspect > texAspect) {
-    aspectScale.y = texAspect / resAspect;
-  } else {
-    aspectScale.x = resAspect / texAspect;
-  }
-  return (centered * aspectScale) / max(zoom, 0.01) + 0.5 + pan;
-}
-
-vec3 sampleBlurredCover(vec2 sampleUv, float blurRadius) {
-  vec3 c = texture(uTexture, clamp(sampleUv, 0.002, 0.998)).rgb * 0.28;
-  float angleStep = 1.04719755; // 60 deg
-  for (int i = 0; i < 6; i++) {
-    float a = float(i) * angleStep;
-    vec2 offset = vec2(cos(a), sin(a)) * blurRadius;
-    c += texture(uTexture, clamp(sampleUv + offset, 0.002, 0.998)).rgb * 0.12;
-  }
-  return c;
-}
-
-vec3 acesFilmic(vec3 x) {
-  const float a = 2.51;
-  const float b = 0.03;
-  const float c = 2.43;
-  const float d = 0.59;
-  const float e = 0.14;
-  return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-}
-
-void main() {
-  vec2 uv = vUv;
-  float safeResY = max(uResolution.y, 1.0);
-  vec2 aspectUv = vec2((uv.x - 0.5) * (uResolution.x / safeResY), uv.y - 0.5);
-  float inten = clamp(uIntensity, 0.0, 2.0);
-
-  // 1. Deep Obsidian Base + shadow tint
-  vec3 baseObsidian = vec3(0.015, 0.015, 0.022);
-  float baseFlow = fbm(aspectUv * 1.45 + vec2(uMotionTime * 0.035, -uMotionTime * 0.028));
-  vec3 scene = baseObsidian + uColorDeep * (0.28 + 0.36 * baseFlow);
-
-  // 2. Organic Random-Zone Reveal Masks (4 orbiting soft metaball fields + FBM domain warp)
-  vec2 warp = vec2(
-    fbm(aspectUv * 1.8 + vec2(uMotionTime * 0.06, 0.0)),
-    fbm(aspectUv * 1.8 + vec2(4.2, -uMotionTime * 0.055))
-  ) - 0.5;
-  vec2 warpedUv = aspectUv + warp * 0.28;
-
-  vec2 z1 = vec2(0.42 * sin(uMotionTime * 0.17 + 0.4), 0.24 * cos(uMotionTime * 0.13));
-  vec2 z2 = vec2(0.46 * cos(uMotionTime * 0.14 + 2.1), -0.25 * sin(uMotionTime * 0.16 + 1.0));
-  vec2 z3 = vec2(-0.36 * sin(uMotionTime * 0.11 + 4.3), 0.27 * sin(uMotionTime * 0.19 + 0.7));
-  vec2 z4 = vec2(0.28 * cos(uMotionTime * 0.12 + 5.2), 0.21 * cos(uMotionTime * 0.15 + 3.1));
-
-  float field1 = exp(-dot(warpedUv - z1, warpedUv - z1) * (3.1 - uEnergy * 0.65));
-  float field2 = exp(-dot(warpedUv - z2, warpedUv - z2) * (3.3 - uBass * 0.70));
-  float field3 = exp(-dot(warpedUv - z3, warpedUv - z3) * 3.6);
-  float field4 = exp(-dot(warpedUv - z4, warpedUv - z4) * 3.8);
-
-  float combinedField = field1 * 0.85 + field2 * 0.85 + field3 * 0.65 + field4 * 0.55;
-  float revealMask = smoothstep(0.24, 0.92, combinedField + (baseFlow - 0.45) * 0.22);
-
-  // 3. Selective Artwork Emergence ONLY inside drifting reveal pockets
-  if (uHasTexture > 0.5) {
-    float zoom = 1.18 + 0.07 * sin(uMotionTime * 0.14) + uBass * 0.045 * inten;
-    vec2 pan = vec2(0.032 * sin(uMotionTime * 0.11), 0.025 * cos(uMotionTime * 0.09));
-    vec2 sampleUv = computeCoverUv(uv, uResolution, uTexSize, zoom, pan);
-
-    float blurAmt = mix(0.024, 0.011, revealMask) + uBass * 0.008 * inten;
-    vec3 artSample = sampleBlurredCover(sampleUv, blurAmt);
-
-    // Rich tint harmony so emerged cover zones feel volumetric and silky
-    vec3 artTinted = mix(artSample, artSample * mix(uColorPrimary, vec3(1.0), 0.52), 0.30);
-    scene = mix(scene, artTinted * (0.72 + 0.34 * uEnergy), revealMask * 0.78);
-  }
-
-  // 4. Glossy Luminous Sheen ("Shiny Fading") tinted by Primary & Accent hues
-  float primaryAura = (field1 * 0.9 + field3 * 0.55) * (0.42 + 0.48 * uEnergy) * inten;
-  float accentAura = (field2 * 0.9 + field4 * 0.55) * (0.38 + 0.46 * uBass) * inten;
-  scene += uColorPrimary * primaryAura * 0.68;
-  scene += uColorAccent * accentAura * 0.62;
-
-  // Dual slow-sweeping volumetric specular sheen washes
-  float sweepA = aspectUv.x * 0.68 + aspectUv.y * 0.46 - mod(uMotionTime * 0.085, 3.2) + 1.6;
-  float sheenA = exp(-sweepA * sweepA * 9.5) * (0.14 + 0.16 * uEnergy) * (0.35 + 0.65 * revealMask) * inten;
-
-  float sweepB = -aspectUv.x * 0.54 + aspectUv.y * 0.62 - mod(uMotionTime * 0.062 + 1.1, 3.4) + 1.7;
-  float sheenB = exp(-sweepB * sweepB * 11.0) * (0.11 + 0.14 * uBass) * inten;
-
-  scene += mix(uColorPrimary, vec3(1.0), 0.25) * sheenA;
-  scene += mix(uColorAccent, vec3(1.0), 0.22) * sheenB;
-
-  // 5. ACES Filmic Tone Mapping for glossy luminosity without white clipping
-  scene = acesFilmic(scene * 1.18);
-
-  // 6. Strong smooth cinematic edge vignette preserving lyric & chrome readability
-  float vigDist = length(aspectUv * vec2(0.76, 0.96));
-  float vignette = 1.0 - smoothstep(0.18, 1.06, vigDist);
-  scene *= mix(0.24, 0.92, vignette);
-
-  // Ultra-fine monochrome film grain (~0.015) strictly for anti-banding
-  float grain = (hash21(uv * uResolution + fract(uTime * 19.7)) - 0.5) * 0.015;
-  scene = clamp(scene + grain, 0.0, 1.0);
-
-  fragColor = vec4(scene, 1.0);
-}
-`;
 
 function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
-  const max = Math.max(r, g, b);
-  const min = Math.min(r, g, b);
+  const rn = r / 255;
+  const gn = g / 255;
+  const bn = b / 255;
+  const max = Math.max(rn, gn, bn);
+  const min = Math.min(rn, gn, bn);
   const l = (max + min) * 0.5;
   if (max === min) return [0, 0, l];
   const d = max - min;
   const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
   let h = 0;
-  if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
-  else if (max === g) h = (b - r) / d + 2;
-  else h = (r - g) / d + 4;
+  if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0);
+  else if (max === gn) h = (bn - rn) / d + 2;
+  else h = (rn - gn) / d + 4;
   return [h / 6, s, l];
 }
 
-function hslToRgb(h: number, s: number, l: number): RgbVec {
+function hslToRgb255(h: number, s: number, l: number): RgbVec {
   const hue = ((h % 1) + 1) % 1;
   const sat = Math.max(0, Math.min(1, s));
   const lum = Math.max(0, Math.min(1, l));
-  if (sat === 0) return [lum, lum, lum];
+  if (sat === 0) {
+    const v = Math.round(lum * 255);
+    return [v, v, v];
+  }
   const q = lum < 0.5 ? lum * (1 + sat) : lum + sat - lum * sat;
   const p = 2 * lum - q;
-  const hue2rgb = (t: number) => {
+  const h2r = (t: number) => {
     const tt = ((t % 1) + 1) % 1;
     if (tt < 1 / 6) return p + (q - p) * 6 * tt;
     if (tt < 0.5) return q;
     if (tt < 2 / 3) return p + (q - p) * (2 / 3 - tt) * 6;
     return p;
   };
-  return [hue2rgb(hue + 1 / 3), hue2rgb(hue), hue2rgb(hue - 1 / 3)];
+  return [
+    Math.round(h2r(hue + 1 / 3) * 255),
+    Math.round(h2r(hue) * 255),
+    Math.round(h2r(hue - 1 / 3) * 255),
+  ];
 }
 
-function boostAndBalanceRgb(rgb: RgbVec, satScale = 1.2, minLum = 0.28, maxLum = 0.58): RgbVec {
-  const [h, s, l] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-  const boostedS = Math.min(0.98, Math.max(0.42, s * satScale));
-  const balancedL = Math.max(minLum, Math.min(maxLum, l));
-  return hslToRgb(h, boostedS, balancedL);
-}
-
-function deriveDeepTint(rgb: RgbVec): RgbVec {
-  const [h, s] = rgbToHsl(rgb[0], rgb[1], rgb[2]);
-  return hslToRgb(h, Math.min(0.95, Math.max(0.45, s * 1.25)), 0.14);
-}
-
-function rgbVecToHex(rgb: RgbVec): string {
-  const toHex = (v: number) =>
-    Math.max(0, Math.min(255, Math.round(v * 255)))
-      .toString(16)
-      .padStart(2, '0');
-  return `#${toHex(rgb[0])}${toHex(rgb[1])}${toHex(rgb[2])}`;
-}
-
-function hexToRgbNorm(hex?: string, fallback: RgbVec = [0.68, 0.16, 0.24]): RgbVec {
+function hexToRgb255(hex?: string, fallback: RgbVec = [180, 40, 64]): RgbVec {
   if (!hex) return fallback;
-  const normalized = hex.trim().replace('#', '');
-  if (normalized.length === 3) {
-    const r = parseInt(normalized[0] + normalized[0], 16) / 255;
-    const g = parseInt(normalized[1] + normalized[1], 16) / 255;
-    const b = parseInt(normalized[2] + normalized[2], 16) / 255;
+  const cleaned = hex.trim().replace('#', '');
+  if (cleaned.length === 3) {
+    const r = parseInt(cleaned[0] + cleaned[0], 16);
+    const g = parseInt(cleaned[1] + cleaned[1], 16);
+    const b = parseInt(cleaned[2] + cleaned[2], 16);
     if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
   }
-  if (normalized.length >= 6) {
-    const r = parseInt(normalized.slice(0, 2), 16) / 255;
-    const g = parseInt(normalized.slice(2, 4), 16) / 255;
-    const b = parseInt(normalized.slice(4, 6), 16) / 255;
+  if (cleaned.length >= 6) {
+    const r = parseInt(cleaned.slice(0, 2), 16);
+    const g = parseInt(cleaned.slice(2, 4), 16);
+    const b = parseInt(cleaned.slice(4, 6), 16);
     if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) return [r, g, b];
   }
   const rgbMatch = hex.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i);
   if (rgbMatch) {
     return [
-      Math.min(1, Number(rgbMatch[1]) / 255),
-      Math.min(1, Number(rgbMatch[2]) / 255),
-      Math.min(1, Number(rgbMatch[3]) / 255),
+      Math.min(255, Math.max(0, Number(rgbMatch[1]))),
+      Math.min(255, Math.max(0, Number(rgbMatch[2]))),
+      Math.min(255, Math.max(0, Number(rgbMatch[3]))),
     ];
   }
   return fallback;
 }
 
-/**
- * Extracts 3 vibrant, non-muddy colors ([primary, accent, deep]) directly from an HTMLImageElement.
- * Returns null if pixel read fails (e.g., CORS taint).
- */
-export function extractLivingPaletteFromImage(
-  img: HTMLImageElement
-): { primary: RgbVec; accent: RgbVec; deep: RgbVec } | null {
+function buildPaletteVariants(base: RgbVec, secondary?: RgbVec): Palette5 {
+  const [h, s, l] = rgbToHsl(base[0], base[1], base[2]);
+  const [h2, s2, l2] = secondary
+    ? rgbToHsl(secondary[0], secondary[1], secondary[2])
+    : [(h + 0.42) % 1, Math.max(0.45, s), Math.min(0.55, Math.max(0.28, l))];
+  const accent = hslToRgb255(h, Math.max(0.55, s), Math.min(0.62, Math.max(0.36, l)));
+  return {
+    accent,
+    c1: hslToRgb255(h, Math.max(0.45, s), Math.max(0.20, l * 0.65)),
+    c2: hslToRgb255(h2, Math.max(0.45, s2), Math.max(0.26, l2 * 0.85)),
+    c3: hslToRgb255(h, Math.max(0.50, s), Math.min(0.56, l * 1.1)),
+    c4: hslToRgb255((h + 0.14) % 1, Math.max(0.42, s * 0.9), Math.max(0.22, l * 0.72)),
+    c5: hslToRgb255(h, Math.max(0.50, s * 0.95), Math.min(0.72, l * 1.32)),
+  };
+}
+
+function extractPalette40x40(img: HTMLImageElement): Palette5 | null {
   try {
-    const size = 48;
+    const size = 40;
     const canvas = document.createElement('canvas');
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.drawImage(img, 0, 0, size, size);
-    const pixels = ctx.getImageData(0, 0, size, size).data;
+    const data = ctx.getImageData(0, 0, size, size).data;
 
-    const BINS = 24;
-    const binWeight = new Float32Array(BINS);
-    const binR = new Float32Array(BINS);
-    const binG = new Float32Array(BINS);
-    const binB = new Float32Array(BINS);
+    const BUCKETS = 12;
+    const counts = new Float32Array(BUCKETS);
+    const satSums = new Float32Array(BUCKETS);
+    const rSums = new Float32Array(BUCKETS);
+    const gSums = new Float32Array(BUCKETS);
+    const bSums = new Float32Array(BUCKETS);
 
-    for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i + 3] < 128) continue;
-      const r = pixels[i] / 255;
-      const g = pixels[i + 1] / 255;
-      const b = pixels[i + 2] / 255;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] < 128) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
       const [h, s, l] = rgbToHsl(r, g, b);
+      if (l < 0.12 || l > 0.92) continue;
 
-      // Reject washed-out beige/whites, flat greys, dark crush, and low-chroma browns
-      if (s < 0.22 || l < 0.08 || l > 0.88) continue;
-      // Gently penalize dull beige/tan mid-luminance hues
-      const lumBalance = 1.0 - Math.abs(l - 0.48) * 1.35;
-      if (lumBalance <= 0.1) continue;
-
-      const weight = Math.pow(s, 1.35) * lumBalance;
-      const bin = Math.min(BINS - 1, Math.floor(h * BINS));
-      binWeight[bin] += weight;
-      binR[bin] += r * weight;
-      binG[bin] += g * weight;
-      binB[bin] += b * weight;
+      const bucket = Math.min(BUCKETS - 1, Math.floor(h * BUCKETS));
+      counts[bucket] += 1;
+      satSums[bucket] += s;
+      rSums[bucket] += r;
+      gSums[bucket] += g;
+      bSums[bucket] += b;
     }
 
-    let bestBin = -1;
-    let bestScore = 0;
-    for (let b = 0; b < BINS; b++) {
-      if (binWeight[b] > bestScore) {
-        bestScore = binWeight[b];
-        bestBin = b;
-      }
-    }
-
-    if (bestBin === -1 || bestScore <= 0) {
-      return null;
-    }
-
-    const rawPrimary: RgbVec = [
-      binR[bestBin] / binWeight[bestBin],
-      binG[bestBin] / binWeight[bestBin],
-      binB[bestBin] / binWeight[bestBin],
-    ];
-    const primary = boostAndBalanceRgb(rawPrimary, 1.22, 0.30, 0.56);
-
-    // Find secondary contrasting hue bin at least ~52 deg apart on color wheel
-    let accentBin = -1;
-    let accentScore = 0;
-    for (let b = 0; b < BINS; b++) {
-      const dist = Math.min(Math.abs(b - bestBin), BINS - Math.abs(b - bestBin));
-      if (dist >= 4 && binWeight[b] > accentScore) {
-        accentScore = binWeight[b];
-        accentBin = b;
-      }
-    }
-
-    let accent: RgbVec;
-    if (accentBin !== -1 && accentScore > bestScore * 0.08) {
-      const rawAccent: RgbVec = [
-        binR[accentBin] / binWeight[accentBin],
-        binG[accentBin] / binWeight[accentBin],
-        binB[accentBin] / binWeight[accentBin],
+    const scored: { color: RgbVec; score: number; sat: number; lum: number }[] = [];
+    for (let b = 0; b < BUCKETS; b++) {
+      if (counts[b] <= 0) continue;
+      const avgSat = satSums[b] / counts[b];
+      const avgColor: RgbVec = [
+        Math.round(rSums[b] / counts[b]),
+        Math.round(gSums[b] / counts[b]),
+        Math.round(bSums[b] / counts[b]),
       ];
-      accent = boostAndBalanceRgb(rawAccent, 1.24, 0.34, 0.60);
-    } else {
-      const [h, s, l] = rgbToHsl(primary[0], primary[1], primary[2]);
-      accent = hslToRgb(h + 0.16, Math.min(0.95, s * 1.15), Math.min(0.62, l + 0.08));
+      const [, sat, lum] = rgbToHsl(avgColor[0], avgColor[1], avgColor[2]);
+      scored.push({
+        color: avgColor,
+        score: counts[b] * avgSat,
+        sat,
+        lum,
+      });
     }
 
-    const deep = deriveDeepTint(primary);
-    return { primary, accent, deep };
+    if (scored.length === 0) return null;
+
+    scored.sort((a, b) => b.score - a.score);
+    const top5 = scored.slice(0, 5);
+
+    let accentEntry = top5[0];
+    let bestAccentMetric = -1;
+    for (const item of top5) {
+      const metric = item.sat * 0.65 + item.lum * 0.35;
+      if (metric > bestAccentMetric) {
+        bestAccentMetric = metric;
+        accentEntry = item;
+      }
+    }
+
+    const sortedByBrightness = top5
+      .map((item) => item.color)
+      .sort((a, b) => rgbToHsl(a[0], a[1], a[2])[2] - rgbToHsl(b[0], b[1], b[2])[2]);
+
+    const [ah, as, al] = rgbToHsl(accentEntry.color[0], accentEntry.color[1], accentEntry.color[2]);
+    const variantPool: RgbVec[] = [
+      hslToRgb255(ah, Math.min(0.95, as * 1.1), Math.max(0.18, al * 0.55)),
+      hslToRgb255(ah, Math.min(0.95, as * 1.05), Math.min(0.76, al * 1.35)),
+      hslToRgb255((ah + 0.08) % 1, Math.min(0.9, as), Math.max(0.24, al * 0.72)),
+      hslToRgb255((ah + 0.92) % 1, Math.min(0.9, as), Math.min(0.68, al * 1.18)),
+      accentEntry.color,
+    ];
+    let vIdx = 0;
+    while (sortedByBrightness.length < 5) {
+      sortedByBrightness.push(variantPool[vIdx % variantPool.length]);
+      vIdx += 1;
+    }
+
+    return {
+      accent: accentEntry.color,
+      c1: sortedByBrightness[0],
+      c2: sortedByBrightness[1],
+      c3: sortedByBrightness[2],
+      c4: sortedByBrightness[3],
+      c5: sortedByBrightness[4],
+    };
   } catch {
     return null;
   }
 }
 
-function compileShader(gl: WebGL2RenderingContext, type: number, source: string): WebGLShader | null {
-  const shader = gl.createShader(type);
-  if (!shader) return null;
-  gl.shaderSource(shader, source);
-  gl.compileShader(shader);
-  if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-    gl.deleteShader(shader);
-    return null;
+function rgbCss(rgb: RgbVec): string {
+  return `rgb(${Math.round(rgb[0])}, ${Math.round(rgb[1])}, ${Math.round(rgb[2])})`;
+}
+
+function clonePalette(p: Palette5): Palette5 {
+  return {
+    accent: [...p.accent] as RgbVec,
+    c1: [...p.c1] as RgbVec,
+    c2: [...p.c2] as RgbVec,
+    c3: [...p.c3] as RgbVec,
+    c4: [...p.c4] as RgbVec,
+    c5: [...p.c5] as RgbVec,
+  };
+}
+
+function lerpRgb(from: RgbVec, to: RgbVec, t: number): RgbVec {
+  return [
+    from[0] + (to[0] - from[0]) * t,
+    from[1] + (to[1] - from[1]) * t,
+    from[2] + (to[2] - from[2]) * t,
+  ];
+}
+
+function easeInOutSmooth(p: number): number {
+  const c = Math.max(0, Math.min(1, p));
+  return c * c * (3 - 2 * c);
+}
+
+function randomizeFocusPocket(p: RevealPocketState) {
+  const fadeSpan = Math.max(0.1, SETTINGS.fadeMax - SETTINGS.fadeMin);
+  p.px = 20 + Math.random() * 60; // 20%..80% X
+  p.py = 20 + Math.random() * 60; // 20%..80% Y
+  p.fadeInDur = SETTINGS.fadeMin + Math.random() * fadeSpan;
+  p.holdDur = 1.2 + Math.random() * 1.4;
+  p.fadeOutDur = SETTINGS.fadeMin + Math.random() * fadeSpan;
+  p.restDur = 0.8 + Math.random() * 1.7;
+  p.peakOpacity = Math.min(
+    SETTINGS.pocketOpacityMax,
+    0.65 + Math.random() * Math.max(0.05, SETTINGS.pocketOpacityMax - 0.65)
+  );
+}
+
+function applyFocusVars(wrapEl: HTMLDivElement | null, rimEl: HTMLDivElement | null, px: number, py: number) {
+  const pxVal = `${px.toFixed(1)}%`;
+  const pyVal = `${py.toFixed(1)}%`;
+  if (wrapEl) {
+    wrapEl.style.setProperty('--px', pxVal);
+    wrapEl.style.setProperty('--py', pyVal);
   }
-  return shader;
+  if (rimEl) {
+    rimEl.style.setProperty('--px', pxVal);
+    rimEl.style.setProperty('--py', pyVal);
+  }
 }
 
 export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
@@ -375,308 +351,324 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
   accentSecondary,
   className = '',
 }) => {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const propsRef = useRef({ isPlaying, intensity });
-  propsRef.current = { isPlaying, intensity };
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const artARef = useRef<HTMLDivElement | null>(null);
+  const artBRef = useRef<HTMLDivElement | null>(null);
+  const blobRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const baseGrainRef = useRef<HTMLDivElement | null>(null);
+  const pocketRimRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pocketRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pocketArtRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pocketGrainRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const pocketSweepRefs = useRef<(HTMLDivElement | null)[]>([]);
+  const lightLeakRef = useRef<HTMLDivElement | null>(null);
+  const dustCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
-  // Target palette updated on track load; current palette smoothly lerps (~1.2s) inside render loop
-  const paletteStateRef = useRef<{
-    targetPrimary: RgbVec;
-    targetAccent: RgbVec;
-    targetDeep: RgbVec;
-    curPrimary: RgbVec;
-    curAccent: RgbVec;
-    curDeep: RgbVec;
+  const propsRef = useRef({ isPlaying, intensity, hasArt: Boolean(albumArtUrl) });
+  propsRef.current = { isPlaying, intensity, hasArt: Boolean(albumArtUrl) };
+
+  const activeLayerRef = useRef<'A' | 'B'>('A');
+  const paletteAnimRef = useRef<{
+    from: Palette5;
+    current: Palette5;
+    target: Palette5;
+    progress: number;
+    corsExtracted: boolean;
   }>({
-    targetPrimary: boostAndBalanceRgb(hexToRgbNorm(accentPrimary, [0.76, 0.15, 0.25]), 1.18),
-    targetAccent: boostAndBalanceRgb(hexToRgbNorm(accentSecondary, [0.16, 0.56, 0.92]), 1.2),
-    targetDeep: deriveDeepTint(hexToRgbNorm(accentPrimary, [0.76, 0.15, 0.25])),
-    curPrimary: boostAndBalanceRgb(hexToRgbNorm(accentPrimary, [0.76, 0.15, 0.25]), 1.18),
-    curAccent: boostAndBalanceRgb(hexToRgbNorm(accentSecondary, [0.16, 0.56, 0.92]), 1.2),
-    curDeep: deriveDeepTint(hexToRgbNorm(accentPrimary, [0.76, 0.15, 0.25])),
+    from: clonePalette(FALLBACK_PALETTE),
+    current: clonePalette(FALLBACK_PALETTE),
+    target: clonePalette(FALLBACK_PALETTE),
+    progress: 1,
+    corsExtracted: false,
   });
 
-  const glResourceRef = useRef<{
-    gl: WebGL2RenderingContext | null;
-    texture: WebGLTexture | null;
-    hasTexture: boolean;
-    texSize: [number, number];
-    forceFallback2d: boolean;
-    fallbackImg: HTMLImageElement | null;
-  }>({
-    gl: null,
-    texture: null,
-    hasTexture: false,
-    texSize: [1, 1],
-    forceFallback2d: false,
-    fallbackImg: null,
-  });
-
-  const applyTargetPalette = (primary: RgbVec, accent: RgbVec, deep?: RgbVec) => {
-    paletteStateRef.current.targetPrimary = primary;
-    paletteStateRef.current.targetAccent = accent;
-    paletteStateRef.current.targetDeep = deep || deriveDeepTint(primary);
+  const setTargetPalette = (next: Palette5) => {
+    const st = paletteAnimRef.current;
+    st.from = clonePalette(st.current);
+    st.target = clonePalette(next);
+    st.progress = 0;
   };
 
-  // Fallback color update from props / colorExtractor when offscreen pixel read is unavailable
+  // Generate mid-gray neutral 256x256 tile ONCE on mount
   useEffect(() => {
-    if (accentPrimary || accentSecondary) {
-      const p = boostAndBalanceRgb(hexToRgbNorm(accentPrimary, [0.76, 0.15, 0.25]), 1.18);
-      const a = boostAndBalanceRgb(hexToRgbNorm(accentSecondary, [0.16, 0.56, 0.92]), 1.2);
-      applyTargetPalette(p, a, deriveDeepTint(p));
+    const grainUrl = createNeutralGrainTileDataUrl();
+    if (!grainUrl) return;
+    const bg = `url("${grainUrl}")`;
+    if (baseGrainRef.current) {
+      baseGrainRef.current.style.backgroundImage = bg;
     }
-    if (!albumArtUrl) return;
+    for (const el of pocketGrainRefs.current) {
+      if (el) el.style.backgroundImage = bg;
+    }
+  }, []);
+
+  // Palette fallback when CDN lacks CORS headers
+  useEffect(() => {
+    paletteAnimRef.current.corsExtracted = false;
+    if (accentPrimary || accentSecondary) {
+      const base = hexToRgb255(accentPrimary, FALLBACK_PALETTE.accent);
+      const sec = accentSecondary ? hexToRgb255(accentSecondary, FALLBACK_PALETTE.c2) : undefined;
+      setTargetPalette(buildPaletteVariants(base, sec));
+    }
+    if (!albumArtUrl) {
+      if (!accentPrimary && !accentSecondary) {
+        setTargetPalette(FALLBACK_PALETTE);
+      }
+      return;
+    }
+
     let cancelled = false;
     extractAlbumColors(albumArtUrl)
       .then(([pHex, sHex]) => {
-        if (cancelled || accentPrimary || accentSecondary) return;
-        const p = boostAndBalanceRgb(hexToRgbNorm(pHex, [0.76, 0.15, 0.25]), 1.18);
-        const a = boostAndBalanceRgb(hexToRgbNorm(sHex, [0.16, 0.56, 0.92]), 1.2);
-        applyTargetPalette(p, a, deriveDeepTint(p));
+        if (cancelled || paletteAnimRef.current.corsExtracted || accentPrimary || accentSecondary) return;
+        const base = hexToRgb255(pHex, FALLBACK_PALETTE.accent);
+        const sec = sHex ? hexToRgb255(sHex, FALLBACK_PALETTE.c2) : undefined;
+        setTargetPalette(buildPaletteVariants(base, sec));
       })
       .catch(() => {});
+
     return () => {
       cancelled = true;
     };
   }, [albumArtUrl, accentPrimary, accentSecondary]);
 
-  // Load album art texture safely with UNPACK_FLIP_Y_WEBGL=true (and non-CORS Canvas2D fallback)
+  // Decode album art once for unified .art-base A/B pair + pixel-aligned sharp pocket layers + 40x40 palette
   useEffect(() => {
-    const res = glResourceRef.current;
+    const elA = artARef.current;
+    const elB = artBRef.current;
+    if (!elA || !elB) return;
+
     if (!albumArtUrl) {
-      res.hasTexture = false;
-      res.fallbackImg = null;
+      elA.style.opacity = '0';
+      elB.style.opacity = '0';
+      for (const pArt of pocketArtRefs.current) {
+        if (pArt) pArt.style.backgroundImage = '';
+      }
       return;
     }
 
     let cancelled = false;
+
     const corsImg = new Image();
     corsImg.crossOrigin = 'anonymous';
     corsImg.decoding = 'async';
-
     corsImg.onload = () => {
       if (cancelled) return;
-      res.fallbackImg = corsImg;
-      res.texSize = [Math.max(1, corsImg.naturalWidth || 1), Math.max(1, corsImg.naturalHeight || 1)];
-
-      const rich = extractLivingPaletteFromImage(corsImg);
-      if (rich) {
-        applyTargetPalette(rich.primary, rich.accent, rich.deep);
+      const extracted = extractPalette40x40(corsImg);
+      if (extracted) {
+        paletteAnimRef.current.corsExtracted = true;
+        setTargetPalette(extracted);
       }
-
-      const gl = res.gl;
-      if (gl && !res.forceFallback2d && res.texture) {
-        try {
-          gl.bindTexture(gl.TEXTURE_2D, res.texture);
-          gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-          gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, corsImg);
-          gl.generateMipmap(gl.TEXTURE_2D);
-          res.hasTexture = true;
-          return;
-        } catch {
-          res.forceFallback2d = true;
-        }
-      }
-      res.hasTexture = true;
     };
-
-    corsImg.onerror = () => {
-      if (cancelled) return;
-      const rawImg = new Image();
-      rawImg.decoding = 'async';
-      rawImg.onload = () => {
-        if (cancelled) return;
-        res.forceFallback2d = true;
-        res.fallbackImg = rawImg;
-        res.texSize = [Math.max(1, rawImg.naturalWidth || 1), Math.max(1, rawImg.naturalHeight || 1)];
-        res.hasTexture = true;
-      };
-      rawImg.onerror = () => {
-        if (cancelled) return;
-        res.hasTexture = false;
-        res.fallbackImg = null;
-      };
-      rawImg.src = albumArtUrl;
-    };
-
     corsImg.src = albumArtUrl;
+
+    const displayImg = new Image();
+    displayImg.decoding = 'async';
+    displayImg.onload = async () => {
+      try {
+        if (typeof displayImg.decode === 'function') {
+          await displayImg.decode();
+        }
+      } catch {}
+      if (cancelled) return;
+
+      const cssBg = `url("${albumArtUrl.replace(/"/g, '\\"')}")`;
+      for (const pArt of pocketArtRefs.current) {
+        if (pArt) pArt.style.backgroundImage = cssBg;
+      }
+
+      const showInA = activeLayerRef.current !== 'A';
+      const incoming = showInA ? elA : elB;
+      const outgoing = showInA ? elB : elA;
+
+      incoming.style.backgroundImage = cssBg;
+      void incoming.offsetWidth;
+      incoming.style.opacity = String(SETTINGS.artBaseOpacity);
+      outgoing.style.opacity = '0';
+      activeLayerRef.current = showInA ? 'A' : 'B';
+    };
+    displayImg.src = albumArtUrl;
 
     return () => {
       cancelled = true;
     };
   }, [albumArtUrl]);
 
-  // Render loop: WebGL2 primary + seamless Canvas2D fallback (zero bokeh dots)
+  // Unified rAF loop driving single shared transform across .art-base + pixel-aligned focus pockets
   useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+    const root = rootRef.current;
+    const dustCanvas = dustCanvasRef.current;
+    if (!root || !dustCanvas) return;
 
-    const res = glResourceRef.current;
-    let gl: WebGL2RenderingContext | null = null;
-    let program: WebGLProgram | null = null;
-    let vao: WebGLVertexArrayObject | null = null;
-    let vbo: WebGLBuffer | null = null;
-    let texture: WebGLTexture | null = null;
-    let ctx2d: CanvasRenderingContext2D | null = null;
+    const dustCtx = dustCanvas.getContext('2d');
 
-    try {
-      gl = canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: false,
-        powerPreference: 'low-power',
-      });
-    } catch {
-      gl = null;
-    }
+    let viewportW = root.clientWidth || window.innerWidth || 1280;
+    let viewportH = root.clientHeight || window.innerHeight || 720;
 
-    let uTimeLoc: WebGLUniformLocation | null = null;
-    let uMotionTimeLoc: WebGLUniformLocation | null = null;
-    let uResLoc: WebGLUniformLocation | null = null;
-    let uTexSizeLoc: WebGLUniformLocation | null = null;
-    let uHasTexLoc: WebGLUniformLocation | null = null;
-    let uBassLoc: WebGLUniformLocation | null = null;
-    let uEnergyLoc: WebGLUniformLocation | null = null;
-    let uIntensityLoc: WebGLUniformLocation | null = null;
-    let uColorPrimaryLoc: WebGLUniformLocation | null = null;
-    let uColorAccentLoc: WebGLUniformLocation | null = null;
-    let uColorDeepLoc: WebGLUniformLocation | null = null;
-    let uTexLoc: WebGLUniformLocation | null = null;
+    const motionMq =
+      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null;
+    let reducedMotion = Boolean(motionMq?.matches);
 
-    if (gl) {
-      const vs = compileShader(gl, gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE);
-      const fs = compileShader(gl, gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SOURCE);
-      if (vs && fs) {
-        program = gl.createProgram();
-        if (program) {
-          gl.attachShader(program, vs);
-          gl.attachShader(program, fs);
-          gl.linkProgram(program);
-          if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-            gl.deleteProgram(program);
-            program = null;
-          }
-        }
+    const syncDustSize = () => {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      viewportW = root.clientWidth || window.innerWidth || 1280;
+      viewportH = root.clientHeight || window.innerHeight || 720;
+      const targetW = Math.max(2, Math.floor(viewportW * dpr));
+      const targetH = Math.max(2, Math.floor(viewportH * dpr));
+      if (dustCanvas.width !== targetW || dustCanvas.height !== targetH) {
+        dustCanvas.width = targetW;
+        dustCanvas.height = targetH;
       }
-      if (vs) gl.deleteShader(vs);
-      if (fs) gl.deleteShader(fs);
-
-      if (program) {
-        vao = gl.createVertexArray();
-        vbo = gl.createBuffer();
-        gl.bindVertexArray(vao);
-        gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-        gl.bufferData(
-          gl.ARRAY_BUFFER,
-          new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]),
-          gl.STATIC_DRAW
-        );
-        const posLoc = gl.getAttribLocation(program, 'aPosition');
-        gl.enableVertexAttribArray(posLoc);
-        gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
-
-        texture = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, texture);
-        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texImage2D(
-          gl.TEXTURE_2D,
-          0,
-          gl.RGBA,
-          1,
-          1,
-          0,
-          gl.RGBA,
-          gl.UNSIGNED_BYTE,
-          new Uint8Array([0, 0, 0, 255])
-        );
-
-        uTimeLoc = gl.getUniformLocation(program, 'uTime');
-        uMotionTimeLoc = gl.getUniformLocation(program, 'uMotionTime');
-        uResLoc = gl.getUniformLocation(program, 'uResolution');
-        uTexSizeLoc = gl.getUniformLocation(program, 'uTexSize');
-        uHasTexLoc = gl.getUniformLocation(program, 'uHasTexture');
-        uBassLoc = gl.getUniformLocation(program, 'uBass');
-        uEnergyLoc = gl.getUniformLocation(program, 'uEnergy');
-        uIntensityLoc = gl.getUniformLocation(program, 'uIntensity');
-        uColorPrimaryLoc = gl.getUniformLocation(program, 'uColorPrimary');
-        uColorAccentLoc = gl.getUniformLocation(program, 'uColorAccent');
-        uColorDeepLoc = gl.getUniformLocation(program, 'uColorDeep');
-        uTexLoc = gl.getUniformLocation(program, 'uTexture');
-
-        res.gl = gl;
-        res.texture = texture;
-        if (res.fallbackImg && !res.forceFallback2d) {
-          try {
-            gl.bindTexture(gl.TEXTURE_2D, texture);
-            gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, res.fallbackImg);
-            gl.generateMipmap(gl.TEXTURE_2D);
-            res.hasTexture = true;
-          } catch {
-            res.forceFallback2d = true;
-          }
-        }
-      } else {
-        gl = null;
+      if (dustCtx) {
+        dustCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
       }
-    }
-
-    if (!gl) {
-      res.forceFallback2d = true;
-    }
-
-    let width = 1280;
-    let height = 720;
-    const syncSize = () => {
-      const rect = canvas.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const nextW = Math.max(2, Math.floor((rect.width || window.innerWidth) * dpr));
-      const nextH = Math.max(2, Math.floor((rect.height || window.innerHeight) * dpr));
-      if (canvas.width !== nextW || canvas.height !== nextH) {
-        canvas.width = nextW;
-        canvas.height = nextH;
-      }
-      width = nextW;
-      height = nextH;
     };
-    syncSize();
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncSize) : null;
-    ro?.observe(canvas);
-    window.addEventListener('resize', syncSize);
+    syncDustSize();
+    window.addEventListener('resize', syncDustSize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(syncDustSize) : null;
+    ro?.observe(root);
+
+    const particles: DustParticle[] = Array.from({ length: 60 }, () => {
+      const speed = 5 + Math.random() * 20;
+      const angle = -Math.PI * (0.16 + Math.random() * 0.22);
+      return {
+        x: Math.random() * viewportW,
+        y: Math.random() * viewportH,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        radius: 0.5 + Math.random() * 1.5,
+        alpha: 0.15 + Math.random() * 0.45,
+      };
+    });
+
+    const streaks: DustStreak[] = [];
+    let nextStreakIn = 1.5 + Math.random() * 3.0;
+
+    const pockets: RevealPocketState[] = Array.from({ length: SETTINGS.pocketCount }, (_, idx) => {
+      const p: RevealPocketState = {
+        phase: idx === 0 ? 'fadeIn' : 'rest',
+        elapsed: 0,
+        fadeInDur: SETTINGS.fadeMin,
+        holdDur: 1.8,
+        fadeOutDur: SETTINGS.fadeMin,
+        restDur: idx === 1 ? 1.1 : idx === 2 ? 2.4 : 1.0,
+        peakOpacity: SETTINGS.pocketOpacityMax,
+        px: 50,
+        py: 45,
+      };
+      randomizeFocusPocket(p);
+      if (idx === 1) p.restDur = 1.1;
+      if (idx === 2) p.restDur = 2.4;
+      applyFocusVars(pocketRefs.current[idx], pocketRimRefs.current[idx], p.px, p.py);
+      return p;
+    });
+
+    const leakSpan = Math.max(0.5, SETTINGS.sweepIntervalMax - SETTINGS.sweepIntervalMin);
+    const leakState = {
+      active: false,
+      age: 0,
+      duration: 1.6,
+      nextIn: SETTINGS.sweepIntervalMin + Math.random() * leakSpan,
+      cooldown: 0,
+    };
+
+    const blobSpecs = [
+      { sizeVw: 60, cxRatio: 0.28, cyRatio: 0.38, axVw: 22, ayVw: 18, fx: 0.11, fy: 0.09, phaseX: Math.random() * Math.PI * 2, phaseY: Math.random() * Math.PI * 2, fs: 0.14, phaseS: Math.random() * Math.PI * 2 },
+      { sizeVw: 50, cxRatio: 0.72, cyRatio: 0.34, axVw: 26, ayVw: 20, fx: 0.15, fy: 0.12, phaseX: Math.random() * Math.PI * 2, phaseY: Math.random() * Math.PI * 2, fs: 0.19, phaseS: Math.random() * Math.PI * 2 },
+      { sizeVw: 45, cxRatio: 0.35, cyRatio: 0.68, axVw: 28, ayVw: 22, fx: 0.18, fy: 0.14, phaseX: Math.random() * Math.PI * 2, phaseY: Math.random() * Math.PI * 2, fs: 0.24, phaseS: Math.random() * Math.PI * 2 },
+      { sizeVw: 35, cxRatio: 0.68, cyRatio: 0.66, axVw: 18, ayVw: 25, fx: 0.21, fy: 0.17, phaseX: Math.random() * Math.PI * 2, phaseY: Math.random() * Math.PI * 2, fs: 0.28, phaseS: Math.random() * Math.PI * 2 },
+    ];
 
     let freqBuf: Uint8Array<ArrayBuffer> | null = null;
     let smoothBass = 0;
-    let smoothEnergy = 0;
-    let motionTime = 0;
+    let grainJumpTimer = 0;
+    let t = 0;
     let lastTs = performance.now();
     let rafId = 0;
 
-    const lerpVec = (cur: RgbVec, tgt: RgbVec, alpha: number) => {
-      cur[0] += (tgt[0] - cur[0]) * alpha;
-      cur[1] += (tgt[1] - cur[1]) * alpha;
-      cur[2] += (tgt[2] - cur[2]) * alpha;
+    const applyPaletteCssVars = (p: Palette5) => {
+      root.style.setProperty('--accent', rgbCss(p.accent));
+      root.style.setProperty('--c1', rgbCss(p.c1));
+      root.style.setProperty('--c2', rgbCss(p.c2));
+      root.style.setProperty('--c3', rgbCss(p.c3));
+      root.style.setProperty('--c4', rgbCss(p.c4));
+      root.style.setProperty('--c5', rgbCss(p.c5));
     };
+    applyPaletteCssVars(paletteAnimRef.current.current);
 
-    const renderFrame = (now: number) => {
+    const onVisibilityChange = () => {
+      lastTs = performance.now();
+    };
+    const onReducedMotionChange = (ev: MediaQueryListEvent) => {
+      reducedMotion = ev.matches;
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    motionMq?.addEventListener?.('change', onReducedMotionChange);
+
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+
+      if (typeof document !== 'undefined' && document.hidden) {
+        lastTs = now;
+        return;
+      }
+
       const dt = Math.min(0.064, Math.max(0.001, (now - lastTs) / 1000));
       lastTs = now;
-      const t = now * 0.001;
 
-      const { isPlaying: playingNow, intensity: inten } = propsRef.current;
-      motionTime += dt * (playingNow ? 1.0 : 0.22);
+      const { isPlaying: playingNow, intensity: inten, hasArt } = propsRef.current;
 
-      // Smooth ~1.2s palette interpolation between track transitions
-      const lerpAlpha = Math.min(1, 1 - Math.exp(-dt / 0.38));
-      const pal = paletteStateRef.current;
-      lerpVec(pal.curPrimary, pal.targetPrimary, lerpAlpha);
-      lerpVec(pal.curAccent, pal.targetAccent, lerpAlpha);
-      lerpVec(pal.curDeep, pal.targetDeep, lerpAlpha);
+      const palAnim = paletteAnimRef.current;
+      if (palAnim.progress < 1) {
+        palAnim.progress = Math.min(1, palAnim.progress + dt / 1.2);
+        const k = palAnim.progress;
+        palAnim.current = {
+          accent: lerpRgb(palAnim.from.accent, palAnim.target.accent, k),
+          c1: lerpRgb(palAnim.from.c1, palAnim.target.c1, k),
+          c2: lerpRgb(palAnim.from.c2, palAnim.target.c2, k),
+          c3: lerpRgb(palAnim.from.c3, palAnim.target.c3, k),
+          c4: lerpRgb(palAnim.from.c4, palAnim.target.c4, k),
+          c5: lerpRgb(palAnim.from.c5, palAnim.target.c5, k),
+        };
+        applyPaletteCssVars(palAnim.current);
+      }
 
+      // Prefers-reduced-motion: single static gentle focus window with motion paused
+      if (reducedMotion) {
+        const staticTr = 'scale(1.03)';
+        if (artARef.current) artARef.current.style.transform = staticTr;
+        if (artBRef.current) artBRef.current.style.transform = staticTr;
+        if (lightLeakRef.current) lightLeakRef.current.style.opacity = '0';
+        if (dustCtx) dustCtx.clearRect(0, 0, viewportW, viewportH);
+
+        for (let i = 0; i < pockets.length; i++) {
+          const wrapEl = pocketRefs.current[i];
+          const rimEl = pocketRimRefs.current[i];
+          const artEl = pocketArtRefs.current[i];
+          const sweepEl = pocketSweepRefs.current[i];
+          if (!wrapEl) continue;
+
+          if (i === 0 && hasArt) {
+            applyFocusVars(wrapEl, rimEl, 50, 45);
+            wrapEl.style.opacity = '0.55';
+            if (rimEl) rimEl.style.opacity = (0.55 * 0.35).toFixed(3);
+            if (artEl) artEl.style.transform = staticTr;
+            if (sweepEl) sweepEl.style.opacity = '0';
+          } else {
+            wrapEl.style.opacity = '0';
+            if (rimEl) rimEl.style.opacity = '0';
+          }
+        }
+        return;
+      }
+
+      const motionDt = dt * SETTINGS.speed * (playingNow ? 1.0 : 0.3);
+      t += motionDt;
+
+      // Web Audio bass reactivity (lerp 0.15)
       let rawBass = 0;
-      let rawEnergy = 0;
       const analyser = getAudioAnalyser();
       if (analyser && playingNow) {
         if (!freqBuf || freqBuf.length !== analyser.frequencyBinCount) {
@@ -684,179 +676,538 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
         }
         analyser.getByteFrequencyData(freqBuf);
         const bassBins = Math.min(8, freqBuf.length);
-        let bassSum = 0;
-        for (let i = 0; i < bassBins; i++) bassSum += freqBuf[i];
-        rawBass = bassBins > 0 ? bassSum / (bassBins * 255) : 0;
-
-        const totalBins = Math.min(64, freqBuf.length);
-        let energySum = 0;
-        for (let i = 0; i < totalBins; i++) energySum += freqBuf[i];
-        rawEnergy = totalBins > 0 ? energySum / (totalBins * 255) : 0;
+        let sum = 0;
+        for (let i = 0; i < bassBins; i++) sum += freqBuf[i];
+        rawBass = bassBins > 0 ? sum / (bassBins * 255) : 0;
       }
-
       const telemetry = getLatestAuroTelemetry();
-      if (telemetry.isPlaying && rawEnergy < 0.02) {
+      if (telemetry.isPlaying && rawBass < 0.02) {
         rawBass = Math.max(rawBass, telemetry.bass * 0.85 + telemetry.beat * 0.35);
-        rawEnergy = Math.max(rawEnergy, telemetry.energy);
+      }
+      const effectiveRawBass = Math.min(1, rawBass * Math.max(0.2, inten));
+      smoothBass += (effectiveRawBass - smoothBass) * 0.15;
+
+      // Single unified full-height cover transform shared across .art-base AND all pixel-aligned focus pockets
+      const artTx = Math.sin(t * 0.05) * 1.2;
+      const artTy = Math.cos(t * 0.04) * 1.2;
+      const artRot = Math.sin(t * 0.03) * 0.8;
+      const artScale = 1.03 + Math.sin(t * 0.07) * 0.025;
+      const sharedArtTransform = `translate3d(${artTx.toFixed(3)}%, ${artTy.toFixed(3)}%, 0) rotate(${artRot.toFixed(3)}deg) scale(${artScale.toFixed(4)})`;
+
+      if (artARef.current) artARef.current.style.transform = sharedArtTransform;
+      if (artBRef.current) artBRef.current.style.transform = sharedArtTransform;
+
+      // LAYER 2: Blobs 1..5
+      const vw = (viewportW || 1280) / 100;
+      const blob1El = blobRefs.current[0];
+      if (blob1El) {
+        const b1Size = 55 * vw;
+        const b1Cx = viewportW * 0.5 - b1Size * 0.5;
+        const b1Cy = viewportH * 0.30 - b1Size * 0.5;
+        const b1X = b1Cx + Math.sin(t * 0.14) * (5 * vw);
+        const b1Y = b1Cy + Math.cos(t * 0.11) * (3.5 * vw);
+        const b1PulseOpacity = 0.85 + 0.15 * Math.sin(t * 0.9);
+        const b1Scale = 1 + smoothBass * 0.25;
+        const b1Opacity = Math.min(1, b1PulseOpacity * (0.7 + smoothBass * 0.3));
+        blob1El.style.transform = `translate3d(${b1X.toFixed(1)}px, ${b1Y.toFixed(1)}px, 0) scale(${b1Scale.toFixed(3)})`;
+        blob1El.style.opacity = b1Opacity.toFixed(3);
       }
 
-      const bassRate = rawBass > smoothBass ? 0.22 : 0.07;
-      const energyRate = rawEnergy > smoothEnergy ? 0.18 : 0.06;
-      smoothBass += (rawBass - smoothBass) * bassRate;
-      smoothEnergy += (rawEnergy - smoothEnergy) * energyRate;
+      for (let i = 0; i < blobSpecs.length; i++) {
+        const el = blobRefs.current[i + 1];
+        if (!el) continue;
+        const spec = blobSpecs[i];
+        const sizePx = spec.sizeVw * vw;
+        const cx = viewportW * spec.cxRatio - sizePx * 0.5;
+        const cy = viewportH * spec.cyRatio - sizePx * 0.5;
+        const x = cx + spec.axVw * vw * Math.sin(t * spec.fx + spec.phaseX);
+        const y = cy + spec.ayVw * vw * Math.cos(t * spec.fy + spec.phaseY);
+        const sc = 1.0 + 0.15 * Math.sin(t * spec.fs + spec.phaseS);
+        el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) scale(${sc.toFixed(3)})`;
+      }
 
-      if (gl && program && !res.forceFallback2d) {
-        gl.viewport(0, 0, width, height);
-        gl.useProgram(program);
-        gl.bindVertexArray(vao);
-        gl.activeTexture(gl.TEXTURE0);
-        gl.bindTexture(gl.TEXTURE_2D, texture);
+      // Zero-redraw shimmer jump cadence (~90ms)
+      grainJumpTimer += dt;
+      const shouldJumpGrain = grainJumpTimer >= 0.09;
+      if (shouldJumpGrain) grainJumpTimer = 0;
 
-        if (uTexLoc) gl.uniform1i(uTexLoc, 0);
-        if (uTimeLoc) gl.uniform1f(uTimeLoc, t);
-        if (uMotionTimeLoc) gl.uniform1f(uMotionTimeLoc, motionTime);
-        if (uResLoc) gl.uniform2f(uResLoc, width, height);
-        if (uTexSizeLoc) gl.uniform2f(uTexSizeLoc, res.texSize[0], res.texSize[1]);
-        if (uHasTexLoc) gl.uniform1f(uHasTexLoc, res.hasTexture ? 1.0 : 0.0);
-        if (uBassLoc) gl.uniform1f(uBassLoc, smoothBass);
-        if (uEnergyLoc) gl.uniform1f(uEnergyLoc, smoothEnergy);
-        if (uIntensityLoc) gl.uniform1f(uIntensityLoc, inten);
-        if (uColorPrimaryLoc) {
-          gl.uniform3f(uColorPrimaryLoc, pal.curPrimary[0], pal.curPrimary[1], pal.curPrimary[2]);
+      // Pixel-Aligned Focus/Unblur Pockets + Sibling Accent Rim Sheens (animate ONLY opacity mid-cycle)
+      for (let i = 0; i < pockets.length; i++) {
+        const p = pockets[i];
+        const wrapEl = pocketRefs.current[i];
+        const rimEl = pocketRimRefs.current[i];
+        const artEl = pocketArtRefs.current[i];
+        const grainEl = pocketGrainRefs.current[i];
+        const sweepEl = pocketSweepRefs.current[i];
+        if (!wrapEl) continue;
+
+        if (!hasArt) {
+          wrapEl.style.opacity = '0';
+          if (rimEl) rimEl.style.opacity = '0';
+          continue;
         }
-        if (uColorAccentLoc) {
-          gl.uniform3f(uColorAccentLoc, pal.curAccent[0], pal.curAccent[1], pal.curAccent[2]);
+
+        // Exact pixel-for-pixel alignment with .art-base underneath (zero duplicate faces)
+        if (artEl) {
+          artEl.style.transform = sharedArtTransform;
         }
-        if (uColorDeepLoc) {
-          gl.uniform3f(uColorDeepLoc, pal.curDeep[0], pal.curDeep[1], pal.curDeep[2]);
-        }
 
-        gl.drawArrays(gl.TRIANGLES, 0, 6);
-      } else {
-        // Mirrored Canvas2D fallback: Deep obsidian base + masked random-zone cover reveal + glossy sheen (zero bokeh dots)
-        if (!ctx2d) {
-          ctx2d = canvas.getContext('2d');
-        }
-        if (ctx2d) {
-          ctx2d.globalCompositeOperation = 'source-over';
-          ctx2d.fillStyle = '#040406';
-          ctx2d.fillRect(0, 0, width, height);
+        p.elapsed += motionDt;
+        let opacity = 0;
+        let cycleProgress = 0;
 
-          const primaryHex = rgbVecToHex(pal.curPrimary);
-          const accentHex = rgbVecToHex(pal.curAccent);
-          const deepHex = rgbVecToHex(pal.curDeep);
-
-          // Deep shadow wash
-          ctx2d.save();
-          ctx2d.globalAlpha = 0.45;
-          ctx2d.fillStyle = deepHex;
-          ctx2d.fillRect(0, 0, width, height);
-          ctx2d.restore();
-
-          // Selective blurred artwork pockets (clipped to orbiting elliptical reveal zones, right-side up)
-          if (res.fallbackImg && res.fallbackImg.complete && res.fallbackImg.naturalWidth > 0) {
-            const zoom = 1.18 + 0.07 * Math.sin(motionTime * 0.14) + smoothBass * 0.04 * inten;
-            const panX = 0.03 * Math.sin(motionTime * 0.11) * width;
-            const panY = 0.024 * Math.cos(motionTime * 0.09) * height;
-            const imgW = res.fallbackImg.naturalWidth;
-            const imgH = res.fallbackImg.naturalHeight;
-            const scale = Math.max(width / imgW, height / imgH) * zoom;
-            const drawW = imgW * scale;
-            const drawH = imgH * scale;
-            const drawX = (width - drawW) * 0.5 + panX;
-            const drawY = (height - drawH) * 0.5 + panY;
-
-            const pocketPositions = [
-              [
-                width * (0.5 + 0.28 * Math.sin(motionTime * 0.17 + 0.4)),
-                height * (0.5 + 0.22 * Math.cos(motionTime * 0.13)),
-                Math.max(width, height) * 0.34,
-              ],
-              [
-                width * (0.5 + 0.30 * Math.cos(motionTime * 0.14 + 2.1)),
-                height * (0.5 - 0.22 * Math.sin(motionTime * 0.16 + 1.0)),
-                Math.max(width, height) * 0.31,
-              ],
-            ];
-
-            for (const [cx, cy, rad] of pocketPositions) {
-              ctx2d.save();
-              ctx2d.beginPath();
-              ctx2d.arc(cx, cy, rad, 0, Math.PI * 2);
-              ctx2d.clip();
-              ctx2d.globalAlpha = 0.44 + smoothEnergy * 0.2;
-              ctx2d.filter = `blur(${Math.round(22 + smoothBass * 10)}px) saturate(1.25)`;
-              ctx2d.drawImage(res.fallbackImg, drawX, drawY, drawW, drawH);
-              ctx2d.restore();
-            }
+        if (p.phase === 'fadeIn') {
+          const prog = Math.min(1, p.elapsed / p.fadeInDur);
+          opacity = easeInOutSmooth(prog) * Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          cycleProgress = prog * 0.35;
+          if (prog >= 1) {
+            p.phase = 'hold';
+            p.elapsed = 0;
           }
+        } else if (p.phase === 'hold') {
+          const prog = Math.min(1, p.elapsed / p.holdDur);
+          opacity = Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          cycleProgress = 0.35 + prog * 0.35;
+          if (prog >= 1) {
+            p.phase = 'fadeOut';
+            p.elapsed = 0;
+          }
+        } else if (p.phase === 'fadeOut') {
+          const prog = Math.min(1, p.elapsed / p.fadeOutDur);
+          opacity = (1 - easeInOutSmooth(prog)) * Math.min(SETTINGS.pocketOpacityMax, p.peakOpacity + smoothBass * 0.12);
+          cycleProgress = 0.70 + prog * 0.30;
+          if (prog >= 1) {
+            p.phase = 'rest';
+            p.elapsed = 0;
+            opacity = 0;
+          }
+        } else {
+          opacity = 0;
+          if (p.elapsed >= p.restDur) {
+            // Reassign mask/rim --px and --py ONLY while opacity === 0
+            randomizeFocusPocket(p);
+            applyFocusVars(wrapEl, rimEl, p.px, p.py);
+            p.phase = 'fadeIn';
+            p.elapsed = 0;
+          }
+        }
 
-          // Glossy luminous color-tracked pockets
-          ctx2d.save();
-          ctx2d.globalCompositeOperation = 'screen';
-          const px1 = width * (0.5 + 0.28 * Math.sin(motionTime * 0.17 + 0.4));
-          const py1 = height * (0.5 + 0.22 * Math.cos(motionTime * 0.13));
-          const r1 = Math.max(width, height) * (0.52 + smoothEnergy * 0.16);
-          const g1 = ctx2d.createRadialGradient(px1, py1, 0, px1, py1, r1);
-          g1.addColorStop(0, `${primaryHex}7a`);
-          g1.addColorStop(0.5, `${primaryHex}28`);
-          g1.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx2d.fillStyle = g1;
-          ctx2d.fillRect(0, 0, width, height);
+        wrapEl.style.opacity = opacity.toFixed(3);
+        if (rimEl) {
+          rimEl.style.opacity = (opacity * 0.35).toFixed(3);
+        }
 
-          const px2 = width * (0.5 + 0.30 * Math.cos(motionTime * 0.14 + 2.1));
-          const py2 = height * (0.5 - 0.22 * Math.sin(motionTime * 0.16 + 1.0));
-          const r2 = Math.max(width, height) * (0.48 + smoothBass * 0.18);
-          const g2 = ctx2d.createRadialGradient(px2, py2, 0, px2, py2, r2);
-          g2.addColorStop(0, `${accentHex}70`);
-          g2.addColorStop(0.5, `${accentHex}24`);
-          g2.addColorStop(1, 'rgba(0,0,0,0)');
-          ctx2d.fillStyle = g2;
-          ctx2d.fillRect(0, 0, width, height);
-          ctx2d.restore();
-
-          // Cinematic edge vignette
-          const vig = ctx2d.createRadialGradient(
-            width * 0.5,
-            height * 0.5,
-            Math.min(width, height) * 0.12,
-            width * 0.5,
-            height * 0.5,
-            Math.max(width, height) * 0.72
-          );
-          vig.addColorStop(0, 'rgba(4,4,6,0.18)');
-          vig.addColorStop(1, 'rgba(4,4,6,0.88)');
-          ctx2d.fillStyle = vig;
-          ctx2d.fillRect(0, 0, width, height);
+        if (opacity > 0.004) {
+          if (grainEl && shouldJumpGrain) {
+            const gx = (Math.random() * 2 - 1) * 14;
+            const gy = (Math.random() * 2 - 1) * 14;
+            grainEl.style.transform = `translate3d(${gx.toFixed(1)}px, ${gy.toFixed(1)}px, 0)`;
+          }
+          if (sweepEl) {
+            sweepEl.style.opacity = '1';
+            const sweepPct = -35 + cycleProgress * 70;
+            sweepEl.style.transform = `translate3d(${sweepPct.toFixed(2)}%, ${(sweepPct * 0.5).toFixed(2)}%, 0)`;
+          }
         }
       }
 
-      rafId = requestAnimationFrame(renderFrame);
+      // Pre-Blurred Liquid Light-Leak Sweep (transform + opacity only)
+      const leakEl = lightLeakRef.current;
+      if (leakEl) {
+        leakState.cooldown = Math.max(0, leakState.cooldown - motionDt);
+        if (!leakState.active) {
+          leakState.nextIn -= motionDt;
+          const bassPeakTrigger = smoothBass > 0.62 && leakState.cooldown <= 0 && playingNow;
+          if (leakState.nextIn <= 0 || bassPeakTrigger) {
+            leakState.active = true;
+            leakState.age = 0;
+            leakState.nextIn = SETTINGS.sweepIntervalMin + Math.random() * leakSpan;
+            leakState.cooldown = 3.5;
+          }
+        }
+
+        if (leakState.active) {
+          leakState.age += motionDt;
+          const k = leakState.age / leakState.duration;
+          if (k >= 1) {
+            leakState.active = false;
+            leakEl.style.opacity = '0';
+          } else {
+            const leakOpacity = Math.sin(k * Math.PI) * 0.32;
+            const leakShift = -45 + k * 90;
+            leakEl.style.opacity = leakOpacity.toFixed(3);
+            leakEl.style.transform = `translate3d(${leakShift.toFixed(2)}%, 0, 0)`;
+          }
+        }
+      }
+
+      // LAYER 5: 60 drifting dust particles & occasional diagonal streaks
+      if (dustCtx) {
+        dustCtx.clearRect(0, 0, viewportW, viewportH);
+
+        for (const p of particles) {
+          p.x += p.vx * dt * SETTINGS.speed;
+          p.y += p.vy * dt * SETTINGS.speed;
+          if (p.x > viewportW + 4) p.x = -4;
+          if (p.x < -4) p.x = viewportW + 4;
+          if (p.y < -4) p.y = viewportH + 4;
+          if (p.y > viewportH + 4) p.y = -4;
+
+          dustCtx.fillStyle = `rgba(255, 255, 255, ${p.alpha.toFixed(2)})`;
+          dustCtx.beginPath();
+          dustCtx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+          dustCtx.fill();
+        }
+
+        nextStreakIn -= dt * SETTINGS.speed;
+        if (nextStreakIn <= 0 && streaks.length < 3) {
+          nextStreakIn = 2.8 + Math.random() * 4.0;
+          const ang = -Math.PI * (0.18 + Math.random() * 0.16);
+          const spd = 280 + Math.random() * 50;
+          streaks.push({
+            x: Math.random() * viewportW * 0.8,
+            y: viewportH * (0.25 + Math.random() * 0.7),
+            vx: Math.cos(ang) * spd,
+            vy: Math.sin(ang) * spd,
+            length: 20 + Math.random() * 40,
+            age: 0,
+            duration: 0.6,
+          });
+        }
+
+        for (let i = streaks.length - 1; i >= 0; i--) {
+          const s = streaks[i];
+          s.age += dt * SETTINGS.speed;
+          if (s.age >= s.duration) {
+            streaks.splice(i, 1);
+            continue;
+          }
+          s.x += s.vx * dt * SETTINGS.speed;
+          s.y += s.vy * dt * SETTINGS.speed;
+
+          const norm = s.age / s.duration;
+          const fade = Math.sin(norm * Math.PI);
+          const dirLen = Math.hypot(s.vx, s.vy) || 1;
+          const tx = (s.vx / dirLen) * s.length;
+          const ty = (s.vy / dirLen) * s.length;
+
+          const grad = dustCtx.createLinearGradient(s.x - tx, s.y - ty, s.x, s.y);
+          grad.addColorStop(0, 'rgba(255, 255, 255, 0)');
+          grad.addColorStop(1, `rgba(255, 255, 255, ${(0.45 * fade).toFixed(3)})`);
+
+          dustCtx.strokeStyle = grad;
+          dustCtx.lineWidth = 1.1;
+          dustCtx.beginPath();
+          dustCtx.moveTo(s.x - tx, s.y - ty);
+          dustCtx.lineTo(s.x, s.y);
+          dustCtx.stroke();
+        }
+      }
     };
 
-    rafId = requestAnimationFrame(renderFrame);
+    rafId = requestAnimationFrame(tick);
 
     return () => {
       cancelAnimationFrame(rafId);
       ro?.disconnect();
-      window.removeEventListener('resize', syncSize);
-      res.gl = null;
-      res.texture = null;
-      if (gl) {
-        if (texture) gl.deleteTexture(texture);
-        if (vbo) gl.deleteBuffer(vbo);
-        if (vao) gl.deleteVertexArray(vao);
-        if (program) gl.deleteProgram(program);
-      }
+      window.removeEventListener('resize', syncDustSize);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      motionMq?.removeEventListener?.('change', onReducedMotionChange);
     };
   }, []);
 
   return (
-    <div className={`relative w-full h-full overflow-hidden bg-black ${className}`}>
+    <div
+      ref={rootRef}
+      className={className}
+      style={{
+        position: 'absolute',
+        inset: 0,
+        overflow: 'hidden',
+        background: '#050203',
+        pointerEvents: 'none',
+      }}
+      aria-hidden="true"
+    >
+      {/* LAYER 1: Unified Full-Height .art-base A/B Crossfade Pair with Soft Edge Feather */}
+      <div
+        ref={artARef}
+        className="art-base"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundSize: 'contain',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+          willChange: 'transform, opacity',
+          filter: `blur(${SETTINGS.blurBase}px) saturate(1.4) brightness(0.55)`,
+          opacity: 0,
+          transition: 'opacity 1.2s ease',
+          maskImage:
+            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
+          WebkitMaskImage:
+            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
+          maskSize: '100% 100%',
+          WebkitMaskSize: '100% 100%',
+          maskRepeat: 'no-repeat',
+          WebkitMaskRepeat: 'no-repeat',
+        }}
+      />
+      <div
+        ref={artBRef}
+        className="art-base"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundSize: 'contain',
+          backgroundRepeat: 'no-repeat',
+          backgroundPosition: 'center',
+          willChange: 'transform, opacity',
+          filter: `blur(${SETTINGS.blurBase}px) saturate(1.4) brightness(0.55)`,
+          opacity: 0,
+          transition: 'opacity 1.2s ease',
+          maskImage:
+            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
+          WebkitMaskImage:
+            'radial-gradient(ellipse 65% 85% at 50% 50%, rgba(0,0,0,1) 45%, rgba(0,0,0,0) 100%)',
+          maskSize: '100% 100%',
+          WebkitMaskSize: '100% 100%',
+          maskRepeat: 'no-repeat',
+          WebkitMaskRepeat: 'no-repeat',
+        }}
+      />
+
+      {/* LAYER 2: .blobs (Color-Tracked Screen Glow; blur on container only) */}
+      <div
+        className="blobs"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          filter: `blur(${Math.min(140, SETTINGS.blurBlobs)}px)`,
+          mixBlendMode: 'screen',
+          opacity: SETTINGS.glowIntensity,
+          pointerEvents: 'none',
+        }}
+      >
+        <div
+          ref={(el) => {
+            blobRefs.current[0] = el;
+          }}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '55vw',
+            height: '55vw',
+            borderRadius: '50%',
+            background: 'radial-gradient(circle, var(--accent) 0%, transparent 70%)',
+            willChange: 'transform, opacity',
+          }}
+        />
+        {[
+          { idx: 1, size: '60vw', colorVar: '--c2' },
+          { idx: 2, size: '50vw', colorVar: '--c3' },
+          { idx: 3, size: '45vw', colorVar: '--c4' },
+          { idx: 4, size: '35vw', colorVar: '--c5' },
+        ].map((b) => (
+          <div
+            key={b.idx}
+            ref={(el) => {
+              blobRefs.current[b.idx] = el;
+            }}
+            style={{
+              position: 'absolute',
+              top: 0,
+              left: 0,
+              width: b.size,
+              height: b.size,
+              borderRadius: '50%',
+              background: `radial-gradient(circle, var(${b.colorVar}) 0%, transparent 70%)`,
+              willChange: 'transform',
+            }}
+          />
+        ))}
+      </div>
+
+      {/* LAYER 3: .color-grade */}
+      <div
+        className="color-grade"
+        style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}
+      >
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background:
+              'linear-gradient(180deg, rgba(0,40,50,0.35) 0%, rgba(0,0,0,0) 40%, rgba(0,0,0,0.5) 100%)',
+            mixBlendMode: 'soft-light',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            background: 'rgba(255,80,20,0.08)',
+            mixBlendMode: 'overlay',
+          }}
+        />
+      </div>
+
+      {/* LAYER 4: Global neutral mid-gray 1:1 repeating grain tile */}
+      <div
+        ref={baseGrainRef}
+        className="grain"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          backgroundRepeat: 'repeat',
+          backgroundSize: '256px 256px',
+          opacity: SETTINGS.globalGrainOpacity,
+          mixBlendMode: 'overlay',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* LAYER 4b: 3 Pixel-Aligned Focus/Unblur Pockets + Sibling Accent Rim Sheens */}
+      {Array.from({ length: SETTINGS.pocketCount }, (_, idx) => (
+        <React.Fragment key={`pocket-pair-${idx}`}>
+          {/* Sibling Accent Rim Sheen positioned at same (--px, --py), unmasked */}
+          <div
+            ref={(el) => {
+              pocketRimRefs.current[idx] = el;
+            }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              pointerEvents: 'none',
+              ['--px' as any]: '50%',
+              ['--py' as any]: '45%',
+              background:
+                'radial-gradient(circle at var(--px) var(--py), var(--accent) 0%, transparent 36%)',
+              mixBlendMode: 'screen',
+              opacity: 0,
+              willChange: 'opacity',
+            }}
+          />
+
+          {/* Fullscreen Pixel-Aligned Focus/Unblur Window */}
+          <div
+            ref={(el) => {
+              pocketRefs.current[idx] = el;
+            }}
+            style={{
+              position: 'absolute',
+              inset: 0,
+              overflow: 'hidden',
+              pointerEvents: 'none',
+              opacity: 0,
+              willChange: 'opacity',
+              ['--px' as any]: '50%',
+              ['--py' as any]: '45%',
+              maskImage:
+                'radial-gradient(circle at var(--px) var(--py), rgba(0,0,0,1) 0%, rgba(0,0,0,0.65) 16%, rgba(0,0,0,0) 34%)',
+              WebkitMaskImage:
+                'radial-gradient(circle at var(--px) var(--py), rgba(0,0,0,1) 0%, rgba(0,0,0,0.65) 16%, rgba(0,0,0,0) 34%)',
+              maskSize: '100% 100%',
+              WebkitMaskSize: '100% 100%',
+              maskPosition: 'center',
+              WebkitMaskPosition: 'center',
+              maskRepeat: 'no-repeat',
+              WebkitMaskRepeat: 'no-repeat',
+            }}
+          >
+            {/* 1. Sharp full-height artwork sharing exact same transform as .art-base */}
+            <div
+              ref={(el) => {
+                pocketArtRefs.current[idx] = el;
+              }}
+              style={{
+                position: 'absolute',
+                inset: 0,
+                backgroundSize: 'contain',
+                backgroundRepeat: 'no-repeat',
+                backgroundPosition: 'center',
+                filter: 'blur(0px) contrast(1.18) saturate(1.25) brightness(0.95)',
+                willChange: 'transform',
+              }}
+            />
+            {/* 2. 120%-sized neutral mid-gray repeating grain jumping by ~90ms transform */}
+            <div
+              ref={(el) => {
+                pocketGrainRefs.current[idx] = el;
+              }}
+              style={{
+                position: 'absolute',
+                top: '-10%',
+                left: '-10%',
+                width: '120%',
+                height: '120%',
+                backgroundRepeat: 'repeat',
+                backgroundSize: '256px 256px',
+                mixBlendMode: 'overlay',
+                opacity: SETTINGS.pocketGrainOpacity,
+                willChange: 'transform',
+              }}
+            />
+            {/* 3. Diagonal specular highlight sweep strictly inside focus mask */}
+            <div
+              ref={(el) => {
+                pocketSweepRefs.current[idx] = el;
+              }}
+              style={{
+                position: 'absolute',
+                top: '-40%',
+                left: '-40%',
+                width: '180%',
+                height: '180%',
+                background:
+                  'linear-gradient(125deg, transparent 25%, rgba(255,255,255,0.22) 50%, transparent 75%)',
+                mixBlendMode: 'screen',
+                willChange: 'transform',
+              }}
+            />
+          </div>
+        </React.Fragment>
+      ))}
+
+      {/* LAYER 4c: Pre-Blurred Liquid Light-Leak Sweep */}
+      <div
+        ref={lightLeakRef}
+        style={{
+          position: 'absolute',
+          inset: '-10%',
+          mixBlendMode: 'screen',
+          background:
+            'linear-gradient(118deg, transparent 10%, rgba(255,255,255,0.04) 26%, var(--accent) 44%, rgba(255,238,218,0.52) 50%, var(--accent) 56%, rgba(255,255,255,0.04) 74%, transparent 90%)',
+          opacity: 0,
+          willChange: 'transform, opacity',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* LAYER 5: .dust */}
       <canvas
-        ref={canvasRef}
-        className="w-full h-full block pointer-events-none"
-        aria-hidden="true"
+        ref={dustCanvasRef}
+        className="dust"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          width: '100%',
+          height: '100%',
+          mixBlendMode: 'screen',
+          pointerEvents: 'none',
+        }}
+      />
+
+      {/* LAYER 6: .vignette */}
+      <div
+        className="vignette"
+        style={{
+          position: 'absolute',
+          inset: 0,
+          background: `linear-gradient(0deg, rgba(0,0,0,0.7) 0%, rgba(0,0,0,0) 35%), radial-gradient(ellipse at 50% 40%, rgba(0,0,0,0) 35%, rgba(0,0,0,${SETTINGS.vignetteStrength}) 100%)`,
+          pointerEvents: 'none',
+        }}
       />
     </div>
   );
