@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group
+        android:translateX="24"
+        android:translateY="24"
+        android:scaleX="0.6"
+        android:scaleY="0.6">
+        <!-- Music sphere + stem & curved beam -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M52,18 C52,14 56,11 60,13 L82,25 C86,27 87,32 85,36 L82,42 C78,36 71,33 63,31 L63,58 C63,72 52,82 38,82 C24,82 14,72 14,58 C14,44 24,34 38,34 C43,34 48,36 52,39 Z" />
+        <!-- Orbital Saturn ring accent cutout/arc -->
+        <path
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="5"
+            android:strokeLineCap="round"
+            android:fillColor="#00000000"
+            android:pathData="M10,63 C22,72 68,54 88,36" />
+    </group>
+</vector>

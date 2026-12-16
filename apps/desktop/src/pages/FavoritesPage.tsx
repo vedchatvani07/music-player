@@ -14,9 +14,10 @@ import {
   useDownloadProgressStore,
   getActiveDownloadForTrack,
   normalizeExternalAddonBaseUrl,
+  startTrackRadio,
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
-import { Heart, ChevronLeft, Play, Shuffle, Clock, Disc, Loader2 } from 'lucide-react';
+import { Heart, ChevronLeft, Play, Shuffle, Clock, Disc, Loader2, Radio } from 'lucide-react';
 import { motion } from 'framer-motion';
 
 function formatDuration(sec?: number) {
@@ -133,6 +134,16 @@ export function FavoritesPage() {
               >
                 <Shuffle className="w-4 h-4" />
               </button>
+              {rawTracks.length > 0 && (
+                <button
+                  onClick={() => void startTrackRadio(rawTracks[0])}
+                  className="px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+                  title="Start Radio from Favorites"
+                >
+                  <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                  <span>Start Radio</span>
+                </button>
+              )}
               {hasLosslessServer && (
                 <button
                   onClick={() =>

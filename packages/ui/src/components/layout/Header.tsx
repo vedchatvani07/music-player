@@ -81,13 +81,13 @@ export function Header() {
           }`}
           title={
             isInRoom
-              ? `Listen Together Room: ${roomCode} (${members.length || 1} listening)`
-              : 'Listen Together (Synced Jam Session)'
+              ? `Wavelength Room: ${roomCode} (${members.length || 1} listening)`
+              : 'Wavelength (Live Sync)'
           }
         >
           <Radio className={`w-3.5 h-3.5 ${isInRoom ? 'animate-pulse text-amber-400' : 'text-zinc-400'}`} />
           <span className="hidden md:inline">
-            {isInRoom ? `Jam · ${roomCode}` : 'Listen Together'}
+            {isInRoom ? `Wavelength · ${roomCode}` : 'Wavelength'}
           </span>
         </button>
 

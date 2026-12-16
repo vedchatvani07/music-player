@@ -20,6 +20,10 @@ out/
 **/.next/
 .turbo/
 .vercel/
+.cache/
+**/.cache/
+.dart_tool/
+**/.dart_tool/
 coverage/
 **/coverage/
 *.tsbuildinfo
@@ -41,22 +45,34 @@ apps/desktop/eqInputGain
 *.msi
 *.nsis
 *.dmg
+*.app.tar.gz
 *.AppImage
 *.deb
 *.apk
+*.aab
+*.ipa
 *.iso
 MELØ_setup.exe
 MELO_setup.exe
 MELÃ˜_setup.exe
 
-# ── Local Databases & SQLite Storage ─────────────────────────────────────────
+# ── Databases, Caches & Logs ─────────────────────────────────────────────────
 *.db
 *.sqlite
-*.sqlite3
+*.sqlite*
 *.db-wal
 *.db-shm
 *.sqlite-wal
 *.sqlite-shm
+
+# ── OS & IDE Clutter ──────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+.vscode/
+*.swp
+*.swo
 
 # ── Logs, Debug & Temporary Files ────────────────────────────────────────────
 *.log
@@ -70,9 +86,11 @@ yarn-debug.log*
 yarn-error.log*
 .pnpm-debug.log*
 
-# ── Environment Files, Secrets & Cookies ─────────────────────────────────────
+# ── Environment Files, Secrets & Signing Keys ────────────────────────────────
 .env
 .env.*
+**/.env
+**/.env.*
 .env.local
 .env*.local
 .dev.vars
@@ -80,33 +98,28 @@ yarn-error.log*
 .wrangler/
 **/.wrangler/
 *.pem
+*.key
+*.sig
+*.jks
+*.keystore
+*.p12
+*.mobileprovision
+key.properties
+**/key.properties
 *client_secret*.json
 *cookies*.txt
 cookies.txt
 
-# ── Local Documents & Chat Exports (Saved locally, not on GitHub) ─────────────
+# ── Docs, Scratch Markdown & Agent State (Keep ONLY root README.md) ───────────
+*.doc
 *.docx
 Chat_History.docx
 web_scrapper.docx
 create_web_scrapper_doc.py
 export_chat_to_word.py
-
-# ── OS & IDE Clutter ──────────────────────────────────────────────────────────
-.DS_Store
-Thumbs.db
-desktop.ini
-.idea/
-.vscode/
-*.swp
-*.swo
-
-# ── Reference & Temporary Folders ────────────────────────────────────────────
-LastWave-Native-main/
-_references/
-adapters/
-scratch/
-constellations.jpg
 *.md
+*.plan.md
+docs/*.md
 !/README.md
 MELO_FULL_SYSTEM_SNAPSHOT.md
 MELO_PART_*.md
@@ -116,6 +129,12 @@ GSD-STYLE.md
 MELO_exe_document.md
 PROJECT_RULES.md
 design.md
+LastWave-Native-main/
+_references/
+adapters/
+scratch/
+constellations.jpg
+apps/mobile/jam-room/
 
 # ── Agent System Dirs ────────────────────────────────────────────────────────
 .agent/

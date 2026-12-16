@@ -28,9 +28,12 @@ import {
 import { useUIStore, ThemePalette, BackgroundStyle } from '../../store/useUIStore';
 import { DEFAULT_EXTERNAL_LOSSLESS_URL } from '../../lib/externalLosslessAddon';
 import { useAuthStore } from '../../store/useAuthStore';
+import { useCloudSyncStore } from '../../store/useCloudSyncStore';
 import { usePlayerStore, AudioProfile } from '../../store/usePlayerStore';
 import { useNavigationStore } from '../../store/useNavigationStore';
 import { sqliteGetSetting, sqliteSetSetting, isTauriEnvironment } from '../../lib/sqliteBridge';
+import { APP_VERSION, checkDesktopForUpdates } from '../../lib/appUpdater';
+import { PrivacyPolicyModal } from './PrivacyPolicyModal';
 import { toast } from 'sonner';
 
 const PALETTE_OPTIONS: { id: ThemePalette; name: string; desc: string; previewColors: string[] }[] = [
@@ -93,6 +96,81 @@ const BG_STYLE_OPTIONS: { id: BackgroundStyle; title: string; subtitle: string; 
   },
 ];
 
+export const DESKTOP_TRANSITION_MODE_OPTIONS = [
+  { id: 'off', label: 'Off' },
+  { id: 'timed', label: 'Fade' },
+  { id: 'osmosis', label: 'Osmosis' },
+] as const;
+
+/** Reusable Desktop Playback Transitions (Off | Fade | Osmosis) selector card. */
+export function PlaybackTransitionsCard() {
+  const {
+    crossfadeDuration,
+    setCrossfadeDuration,
+    transitionMode,
+    setTransitionMode,
+  } = usePlayerStore();
+
+  return (
+    <div className="p-3.5 rounded-xl bg-white/5 border border-white/5 space-y-2.5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div className="space-y-0.5">
+          <span className="text-xs font-semibold text-white flex items-center gap-1.5">
+            <Sparkles className="w-4 h-4 text-cyan-400" />
+            Playback Transitions
+          </span>
+          <p className="text-[11px] text-zinc-400">
+            {transitionMode === 'osmosis'
+              ? 'Intelligent Osmosis analyzes tempo & album continuity for seamless fades.'
+              : transitionMode === 'timed'
+              ? `Fixed ${crossfadeDuration}s smooth overlap crossfade between songs.`
+              : 'Clean instant track changes with zero overlap.'}
+          </p>
+        </div>
+        <div className="flex items-center p-0.5 rounded-lg bg-black/40 border border-white/10 shrink-0">
+          {DESKTOP_TRANSITION_MODE_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => setTransitionMode(opt.id)}
+              className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                transitionMode === opt.id
+                  ? opt.id === 'osmosis'
+                    ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
+                    : 'bg-white/15 text-white'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {transitionMode !== 'off' && (
+        <div className="flex items-center justify-between pt-1 border-t border-white/5">
+          <span className="text-[11px] text-zinc-400">Target Overlap Window</span>
+          <div className="flex items-center gap-1.5">
+            {[3, 5, 7, 10].map((sec) => (
+              <button
+                key={sec}
+                type="button"
+                onClick={() => setCrossfadeDuration(sec)}
+                className={`px-2 py-0.5 rounded-md text-[11px] font-semibold transition-all cursor-pointer ${
+                  crossfadeDuration === sec
+                    ? 'bg-primary/25 text-amber-200 border border-primary/35'
+                    : 'bg-white/5 text-zinc-400 hover:text-white'
+                }`}
+              >
+                {sec}s
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function SettingsModal() {
   const { 
     isSettingsModalOpen, 
@@ -115,6 +193,18 @@ export function SettingsModal() {
     setIdleScreensaverMinutes,
   } = useUIStore();
   const { user, updateUser } = useAuthStore();
+  const {
+    isSignedIn: isCloudSignedIn,
+    email: cloudEmail,
+    syncDirty: cloudDirty,
+    lastSyncedAtMs: cloudLastSyncedAtMs,
+    quota: cloudQuota,
+    isSyncing: isCloudSyncing,
+    statusHint: cloudStatusHint,
+    openModal: openCloudSyncModal,
+    syncNow: syncCloudNow,
+    signOut: signOutCloud,
+  } = useCloudSyncStore();
   const navigate = useNavigationStore(s => s.navigate);
   const {
     isLoudnessNormalizationEnabled,
@@ -139,6 +229,10 @@ export function SettingsModal() {
     name?: string;
     error?: string;
   } | null>(null);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateProgressPct, setUpdateProgressPct] = useState<number | null>(null);
+  const [updateStatusText, setUpdateStatusText] = useState<string | null>(null);
 
   useEffect(() => {
     setLosslessInput(externalLosslessUrl || '');
@@ -793,6 +887,9 @@ export function SettingsModal() {
                   </button>
                 </div>
 
+                {/* Playback Transitions (Intelligent Osmosis) */}
+                <PlaybackTransitionsCard />
+
                 {/* Auto-Skip Non-Music Sections (SponsorBlock) */}
                 <div className="flex items-center justify-between p-3.5 rounded-xl bg-white/5 border border-white/5">
                   <div className="space-y-0.5 pr-3">
@@ -1133,73 +1230,146 @@ export function SettingsModal() {
               </div>
             </div>
 
-            {/* Section 4: Cloud Backup & Google Sync (Optional) */}
+            {/* Section 4: Cloud Sync */}
             <div className="space-y-3">
               <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
                 <Cloud className="w-4 h-4 text-cyan-400" />
-                <span>Cloud Backup & Google Sync</span>
+                <span>Cloud Sync</span>
               </div>
 
               <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-4 text-xs">
-                {/* Auto-Idle Cinema Screensaver */}
-                <div className="flex flex-col gap-2">
+                <div className="flex flex-col gap-2.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Auto-Idle Cinema Screensaver</span>
-                    <span className="text-[10px] text-zinc-400">
-                      {idleScreensaverMinutes === 0 ? 'Disabled' : `After ${idleScreensaverMinutes} min`}
+                    <span className="text-zinc-300 font-medium">MELØ Cloud Sync</span>
+                    <span
+                      className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                        isCloudSignedIn
+                          ? 'text-emerald-300 bg-emerald-500/10 border-emerald-500/20'
+                          : 'text-amber-400 bg-amber-500/10 border-amber-500/20'
+                      }`}
+                    >
+                      {isCloudSignedIn ? 'Connected' : 'Optional'}
                     </span>
                   </div>
                   <p className="text-[10px] text-zinc-400 leading-relaxed">
-                    Automatically enter borderless Living Cover Cinema when music plays while idle.
+                    {isCloudSignedIn
+                      ? `Signed in as ${cloudEmail}${cloudLastSyncedAtMs ? ` · Last synced ${new Date(cloudLastSyncedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}${cloudDirty ? ' · Unsynced changes' : ''}`
+                      : 'Your favorites, followed artists, playlists, music taste, and lyric styles stay saved on this device. Optionally sign in to sync across Desktop and Android.'}
                   </p>
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {([0, 2, 5] as const).map((mins) => (
+                  {isCloudSignedIn && cloudQuota && (
+                    <p className="text-[10px] text-zinc-500">
+                      Manual syncs remaining today: {cloudQuota.manualRemaining}/{cloudQuota.manualLimit}
+                    </p>
+                  )}
+                  {cloudStatusHint && (
+                    <p className="text-[10px] text-cyan-300/90">{cloudStatusHint}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    {isCloudSignedIn && (
                       <button
-                        key={mins}
                         type="button"
-                        onClick={() => setIdleScreensaverMinutes(mins)}
-                        className={`py-1.5 rounded-xl font-semibold text-[11px] border transition-all cursor-pointer ${
-                          idleScreensaverMinutes === mins
-                            ? 'bg-purple-500/25 border-purple-400/50 text-white'
-                            : 'bg-white/[0.03] border-white/10 text-zinc-400 hover:text-zinc-200 hover:bg-white/[0.06]'
-                        }`}
+                        disabled={isCloudSyncing}
+                        onClick={async () => {
+                          const r = await syncCloudNow();
+                          if (r.ok) toast.success('Library synced across devices');
+                          else if (r.error) toast.info(r.error);
+                        }}
+                        className="flex-1 min-w-[110px] py-2.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-100 font-semibold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                       >
-                        {mins === 0 ? 'Off' : `${mins} min`}
+                        <RefreshCcw className={`w-3.5 h-3.5 ${isCloudSyncing ? 'animate-spin' : ''}`} />
+                        <span>{isCloudSyncing ? 'Syncing...' : 'Sync Now'}</span>
                       </button>
-                    ))}
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeSettingsModal();
+                        openCloudSyncModal();
+                      }}
+                      className="flex-1 min-w-[150px] py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-xs flex items-center justify-center gap-2 transition-all active:scale-[0.98] cursor-pointer shadow-sm"
+                    >
+                      <Cloud className="w-4 h-4 text-cyan-400" />
+                      <span>{isCloudSignedIn ? 'Manage Account & Recovery' : 'Sign In / Create Account'}</span>
+                    </button>
+                    {isCloudSignedIn && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await signOutCloud();
+                          toast.success('Signed out of MELØ Cloud Sync');
+                        }}
+                        className="px-3.5 py-2.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-400/25 text-rose-300 font-semibold text-xs transition-all cursor-pointer"
+                      >
+                        Sign Out
+                      </button>
+                    )}
                   </div>
                 </div>
+              </div>
+            </div>
 
-                <div className="flex flex-col gap-2 pt-3 border-t border-white/10">
-                  <div className="flex items-center justify-between">
-                    <span className="text-zinc-300 font-medium">Google Drive Multi-Device Sync</span>
-                    <span className="text-[10px] text-amber-400 font-semibold px-2 py-0.5 rounded-full bg-amber-500/10 border border-amber-500/20">
-                      Optional
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-zinc-400 leading-relaxed mb-1">
-                    Your music library and playlists are automatically saved on this PC via SQLite. You can optionally sign in with Google to sync across multiple machines.
+            {/* Section 5: Updates, Privacy & About */}
+            <div className="space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-zinc-300">
+                <Info className="w-4 h-4 text-zinc-300" />
+                <span>About MELØ</span>
+              </div>
+
+              <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-white font-semibold">MELØ v{APP_VERSION}</span>
+                  <span className="text-[10px] text-zinc-400">Desktop</span>
+                </div>
+                {updateStatusText && (
+                  <p className="text-[11px] text-cyan-300/90">
+                    {updateStatusText}
+                    {updateProgressPct !== null ? ` (${updateProgressPct}%)` : ''}
                   </p>
+                )}
+                <div className="flex flex-wrap items-center gap-2">
                   <button
-                    onClick={() => {
-                      closeSettingsModal();
-                      navigate('/login');
+                    type="button"
+                    disabled={checkingUpdate}
+                    onClick={async () => {
+                      setCheckingUpdate(true);
+                      setUpdateStatusText('Checking for updates...');
+                      setUpdateProgressPct(null);
+                      try {
+                        const res = await checkDesktopForUpdates({ manual: true });
+                        if (!res.available) {
+                          setUpdateStatusText(`You are on the latest version (v${APP_VERSION}).`);
+                          toast.success(`MELØ v${APP_VERSION} is up to date`);
+                        } else {
+                          setUpdateStatusText(`Downloading MELØ v${res.version || ''}...`);
+                          await res.install((pct) => {
+                            setUpdateProgressPct(pct);
+                          });
+                        }
+                      } catch {
+                        setUpdateStatusText('Could not check for updates right now.');
+                        toast.error('Could not check for updates right now.');
+                      } finally {
+                        setCheckingUpdate(false);
+                      }
                     }}
-                    className="w-full py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/20 text-white font-semibold text-xs flex items-center justify-center gap-2.5 transition-all active:scale-[0.98] cursor-pointer shadow-sm"
+                    className="flex-1 min-w-[140px] py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-semibold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50"
                   >
-                    <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" />
-                      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                      <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.06H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.94l2.85-2.22.81-.63z" />
-                      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.06l3.66 2.84c.87-2.6 3.3-4.52 6.16-4.52z" />
-                    </svg>
-                    <span>{user && user.id !== 'guest' ? 'Manage Google Account & Sync' : 'Sign In with Google Account'}</span>
+                    <RefreshCcw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    <span>{checkingUpdate ? 'Checking...' : 'Check for Updates'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowPrivacyModal(true)}
+                    className="flex-1 min-w-[140px] py-2.5 rounded-xl bg-white/[0.06] hover:bg-white/12 border border-white/15 text-zinc-200 font-semibold text-xs flex items-center justify-center gap-2 transition-all cursor-pointer"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-zinc-300" />
+                    <span>Privacy &amp; Terms</span>
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Section 4: Full Exit Application Button */}
+            {/* Section 6: Full Exit Application Button */}
             <div className="pt-2">
               <button
                 onClick={handleExitApp}
@@ -1212,6 +1382,11 @@ export function SettingsModal() {
           </div>
         </motion.div>
       </div>
+      <PrivacyPolicyModal
+        isOpen={showPrivacyModal}
+        isGate={false}
+        onClose={() => setShowPrivacyModal(false)}
+      />
     </AnimatePresence>
   );
 }

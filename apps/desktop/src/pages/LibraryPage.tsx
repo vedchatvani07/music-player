@@ -22,6 +22,8 @@ import {
   sqliteGetHistory,
   isTauriEnvironment,
   DownloadedFlacEntry,
+  useCloudSyncStore,
+  startTrackRadio,
 } from '@melo/ui';
 import { 
   Plus, 
@@ -39,7 +41,9 @@ import {
   CornerDownRight,
   FolderOpen,
   Trash2,
-  Disc
+  Disc,
+  Cloud,
+  Radio,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
@@ -60,6 +64,13 @@ export function LibraryPage() {
   } = useUIStore();
   const { setCurrentTrack, setQueue, playNext } = usePlayerStore();
   const { downloadedTracks } = useOfflineSync();
+  const {
+    isSignedIn: isCloudSignedIn,
+    syncDirty: isCloudDirty,
+    isSyncing: isCloudSyncing,
+    openModal: openCloudSyncModal,
+    syncNow: syncCloudNow,
+  } = useCloudSyncStore();
 
   const [activeTab, setActiveTab] = useState<'all' | 'playlists' | 'albums' | 'artists' | 'flac'>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -272,6 +283,35 @@ export function LibraryPage() {
           <p className="text-xs text-zinc-400 mt-1">Playlists, dynamic collections, saved albums, and followed artists</p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            onClick={async () => {
+              if (!isCloudSignedIn) {
+                openCloudSyncModal();
+                return;
+              }
+              const res = await syncCloudNow();
+              if (res.ok) toast.success('Library synced across devices');
+              else if (res.error) toast.info(res.error);
+            }}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              openCloudSyncModal();
+            }}
+            className="relative flex items-center gap-2 px-3.5 py-2 bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 text-zinc-200 font-semibold rounded-full transition-all text-xs active:scale-95 cursor-pointer shadow-md"
+            title={
+              !isCloudSignedIn
+                ? 'Cloud Sync (Sign in to sync across devices)'
+                : isCloudDirty
+                  ? 'Unsynced changes · Click to Sync Now'
+                  : 'Cloud Sync · Up to date'
+            }
+          >
+            <Cloud className={`w-3.5 h-3.5 text-cyan-400 ${isCloudSyncing ? 'animate-pulse' : ''}`} />
+            <span className="hidden sm:inline">{isCloudSyncing ? 'Syncing...' : 'Sync'}</span>
+            {isCloudSignedIn && isCloudDirty && !isCloudSyncing && (
+              <span className="w-2 h-2 rounded-full bg-cyan-400 shadow-[0_0_8px_rgba(34,211,238,0.9)]" />
+            )}
+          </button>
           <button 
             onClick={() => setIsLocalModalOpen(true)}
             className="flex items-center gap-2 px-4 py-2 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 font-semibold rounded-full transition-all text-xs active:scale-95 cursor-pointer shadow-md"
@@ -515,6 +555,15 @@ export function LibraryPage() {
               {activeTab === 'all' && (
                 <div className="flex items-center justify-between">
                   <h2 className="text-xl font-bold text-white tracking-tight">Playlists & Mixes</h2>
+                  {favorites && favorites.length > 0 && (
+                    <button
+                      onClick={() => void startTrackRadio(favorites[0])}
+                      className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 text-xs font-semibold transition-all active:scale-95 cursor-pointer"
+                    >
+                      <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                      <span>Start Library Radio</span>
+                    </button>
+                  )}
                 </div>
               )}
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-6">

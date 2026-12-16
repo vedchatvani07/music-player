@@ -12,6 +12,7 @@ import { useListenTogetherStore } from '../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
 import { isApplyingRemoteSync } from './useListenTogetherSync';
 import { useUIStore } from '../store/useUIStore';
+import { analyzeOsmosisTransition } from '../lib/osmosisEngine';
 import {
   recordFeedback,
   recordSessionTrack,
@@ -83,6 +84,29 @@ export function cancelDelayedPostPlayTasks() {
     clearTimeout(delayedPostPlayTimer);
     delayedPostPlayTimer = null;
   }
+}
+
+export function forceSyncRemotePlaybackPause(snapTimeSec?: number) {
+  cancelDelayedPostPlayTasks();
+  try {
+    if (audioA) audioA.pause();
+  } catch {}
+  try {
+    if (audioB) audioB.pause();
+  } catch {}
+  const active = currentActive === 'A' ? audioA : audioB;
+  if (
+    active &&
+    typeof snapTimeSec === 'number' &&
+    Number.isFinite(snapTimeSec) &&
+    snapTimeSec >= 0
+  ) {
+    try {
+      active.currentTime = snapTimeSec;
+    } catch {}
+    useAudioStateStore.setState({ currentTime: snapTimeSec });
+  }
+  usePlayerStore.getState().setIsPlaying(false);
 }
 
 export function meloLog(tag: string, detail: any) {
@@ -241,6 +265,9 @@ function clearPlaybackStallTimer() {
 function startPlaybackStallWatchdog(track: Track | null) {
   clearPlaybackStallTimer();
   if (!track) return;
+  const activeSnapshot = getActiveAudio();
+  const initialPos = activeSnapshot?.currentTime || 0;
+  const delayMs = initialPos > 0 ? 4000 : 6000;
   playbackStallTimer = setTimeout(() => {
     playbackStallTimer = null;
     const active = getActiveAudio();
@@ -249,13 +276,13 @@ function startPlaybackStallWatchdog(track: Track | null) {
 
     if (active.readyState < 3) {
       const curTime = active.currentTime || 0;
-      if (curTime > 3) {
+      if (curTime > 0.5) {
         attemptMidTrackRecovery(track, curTime, active);
         return;
       }
 
       if (curTime === 0) {
-        console.warn('[AudioPlayer] Audio element stalled for 8s with readyState < 3.');
+        console.warn('[AudioPlayer] Audio element stalled with readyState < 3.');
         if (!(active as any).__stallRetried) {
           (active as any).__stallRetried = true;
           console.warn('[AudioPlayer] Retrying track resolution with fresh stream URL...');
@@ -274,7 +301,7 @@ function startPlaybackStallWatchdog(track: Track | null) {
         }
       }
     }
-  }, 8000);
+  }, delayMs);
 }
 
 function isJamFollowerLocked(): boolean {
@@ -1644,6 +1671,19 @@ const startEqualPowerCrossfade = async (
   const currentTrackId = currentTrack ? getTrackId(currentTrack) : null;
   const nextTrackId = getTrackId(nextTrack);
 
+  // Consult Intelligent Osmosis ("Do No Harm" same-album gapless preservation + harmonic BPM matching)
+  const playerState = usePlayerStore.getState();
+  const osmosisPlan = analyzeOsmosisTransition({
+    currentTrack,
+    nextTrack,
+    mode: playerState.transitionMode ?? (playerState.crossfadeDuration > 0 ? 'osmosis' : 'off'),
+    timedCrossfadeSeconds: playerState.crossfadeDuration ?? durationSec ?? 5,
+  });
+  if (!osmosisPlan.useCrossfade) {
+    console.log('[Osmosis] Falling back to clean gapless transition:', osmosisPlan.reason);
+    return;
+  }
+
   if (nextTrackId && currentTrackId && nextTrackId === currentTrackId) {
     console.warn('[Crossfade] Aborted: nextTrack is identical to currentTrack:', nextTrackId);
     return;
@@ -1661,8 +1701,7 @@ const startEqualPowerCrossfade = async (
   const outGain = getDeckGain(outgoingTag);
   const inGain = getDeckGain(incomingTag);
   const currentVol = Math.max(0.001, masterVolume ?? 1.0);
-  const liveCrossfadeSec = usePlayerStore.getState().crossfadeDuration ?? durationSec ?? 5;
-  const fadeDuration = Math.max(1, liveCrossfadeSec);
+  const fadeDuration = Math.max(1, osmosisPlan.overlapSec || (usePlayerStore.getState().crossfadeDuration ?? durationSec ?? 5));
 
   // Resume AudioContext if needed
   ensureAudioNodes();
@@ -2225,10 +2264,16 @@ function ensureGlobalListeners() {
         : (usePlayerStore.getState().currentTrack?.duration || 0);
 
       const remainSec = totalSec > 0 ? totalSec - currentSec : 999;
+      const progressRatio = totalSec > 0 ? currentSec / totalSec : 0;
 
-      // Proactive Lookahead & Standby Pre-Buffering (at remaining <= 25s or 5s after start)
-      if ((remainSec <= 25 || currentSec >= 5) && !preloadedNext) {
-        checkAndPreloadNextTrack();
+      // Proactive Lookahead & Standby Pre-Buffering (at >= 60% progress OR <= 35s remaining)
+      if (progressRatio >= 0.60 || remainSec <= 35) {
+        const queueState = usePlayerStore.getState();
+        const upcomingNext = queueState.queue[queueState.currentIndex + 1];
+        const upcomingId = upcomingNext ? getTrackId(upcomingNext) : null;
+        if (!preloadedNext || (upcomingId && preloadedNext.trackId !== upcomingId)) {
+          checkAndPreloadNextTrack();
+        }
       }
 
       const cur = el.currentTime || 0;
@@ -2279,16 +2324,35 @@ function ensureGlobalListeners() {
         }
       }
 
-      // ── 1. Just-In-Time Next-Track Standby Socket Priming (at d - Math.max(25, xfadeSec + 15)) ──
+      // ── 1. Just-In-Time Next-Track Standby Socket Priming (at d - Math.max(25, xfadeSec + 15) OR >= 75% progress) ──
+      const isJamActive = useListenTogetherStore.getState().isInRoom;
       const warmupLeadSec = Math.max(25, xfadeSec + 15);
-      if ((elDur > (warmupLeadSec + 5) && cur >= elDur - warmupLeadSec) || (elDur === 0 && cur >= 30)) {
-        const nextTrack = queue[currentIndex + 1];
-        const nextId = getTrackId(nextTrack);
+      const passedThreshold =
+        (elDur > warmupLeadSec + 5 && cur >= elDur - warmupLeadSec) ||
+        (elDur > 10 && cur / elDur >= 0.75) ||
+        (elDur === 0 && cur >= 30);
+      if (passedThreshold) {
+        const nextJamItem = isJamActive ? useListenTogetherStore.getState().jamQueue[0] : null;
+        const nextTrack = nextJamItem
+          ? ({
+              id: String(nextJamItem.track.providerTrackId || nextJamItem.track.id || ''),
+              providerTrackId: String(nextJamItem.track.providerTrackId || nextJamItem.track.id || ''),
+              title: nextJamItem.track.title,
+              artist: nextJamItem.track.artist,
+              album: nextJamItem.track.album || '',
+              albumArt: nextJamItem.track.albumArt || nextJamItem.track.coverUrl || nextJamItem.track.thumbnail || '',
+              duration: Number(nextJamItem.track.duration) || 0,
+              provider: (nextJamItem.track.source || nextJamItem.track.provider || 'youtube') as any,
+              isStreamable: true,
+              explicit: false,
+            } as Track)
+          : queue[currentIndex + 1];
+        const nextId = nextTrack ? getTrackId(nextTrack) : '';
         const standby = getStandbyAudio();
         const isStale = Date.now() - standbyPrimedTimestamp > 45000;
         if (nextTrack && nextId && (!standby?.src || nextId !== warmedUpTrackId || isStale)) {
           warmedUpTrackId = nextId;
-          warmupStandbyTrack(nextTrack, { isSoleStandby: true });
+          warmupStandbyTrack(nextTrack, { isSoleStandby: !isJamActive });
         }
       }
 
@@ -2486,7 +2550,7 @@ function ensureGlobalListeners() {
       });
       if (!isThisActive()) return;
       useAudioStateStore.setState({ isLoading: true });
-      if ((el.currentTime || 0) === 0 && !playbackStallTimer) {
+      if (!playbackStallTimer && usePlayerStore.getState().isPlaying) {
         startPlaybackStallWatchdog(usePlayerStore.getState().currentTrack);
       }
       
@@ -3838,7 +3902,13 @@ function ensureStoreSubscriptions() {
       ) {
         const nextTrack = state.queue[state.currentIndex + 1];
         if (nextTrack) {
-          warmupStandbyTrack(nextTrack, { isSoleStandby: false });
+          const nextId = getTrackId(nextTrack);
+          if (preloadedNext && preloadedNext.trackId !== nextId) {
+            preloadedNext = null;
+          }
+          const isJamActive = useListenTogetherStore.getState().isInRoom;
+          warmupStandbyTrack(nextTrack, { isSoleStandby: !isJamActive });
+          checkAndPreloadNextTrack();
           import('../lib/providers/YoutubeStreamProvider').then(({ YoutubeStreamProvider }) => {
             YoutubeStreamProvider.warmupQueueStreams(state.queue, state.currentIndex);
           }).catch(() => {});
@@ -3958,7 +4028,7 @@ export function useAudioPlayer() {
 
     const jamState = useListenTogetherStore.getState();
     if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared' && !isApplyingRemoteSync()) {
-      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Wavelength room')).catch(() => {});
       return;
     }
 
@@ -3996,7 +4066,7 @@ export function useAudioPlayer() {
   const seek = useCallback((time: number) => {
     const jamState = useListenTogetherStore.getState();
     if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared' && !isApplyingRemoteSync()) {
-      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Wavelength room')).catch(() => {});
       return;
     }
 

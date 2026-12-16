@@ -12,7 +12,16 @@ import {
   Music2,
 } from 'lucide-react';
 import { Track, getTrackId, usePlayerStore } from '../../store/usePlayerStore';
-import { TopPickItem, getTopPicksPlayableTracks } from '../../lib/topPicks';
+import {
+  TopPickItem,
+  getTopPicksPlayableTracks,
+  patchTopPickCachedArtwork,
+} from '../../lib/topPicks';
+import {
+  isOfficialSquareArtworkUrl,
+  selfHealTrackArtwork,
+  upgradeSquareCdnUrl,
+} from '../../lib/artworkUtils';
 import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { TrackMenu } from './TrackMenu';
 import { PlaylistMenu } from './PlaylistMenu';
@@ -39,6 +48,40 @@ export const TopPicksShelf: React.FC<TopPicksShelfProps> = ({
   const isPlaying = usePlayerStore((s) => s.isPlaying);
   const [canScrollLeft, setCanScrollLeft] = useState(false);
   const [canScrollRight, setCanScrollRight] = useState(false);
+  const [healedArts, setHealedArts] = useState<Record<string, string>>({});
+  const [brokenIds, setBrokenIds] = useState<Record<string, boolean>>({});
+  const healingAttemptedRef = useRef<Set<string>>(new Set());
+
+  const triggerHealForItem = useCallback((item: TopPickItem, force = false) => {
+    const queryTitle = item.albumName || item.title;
+    const queryArtist = item.artistName || item.track?.artist || item.subtitle;
+    if (!queryTitle) return;
+    if (!force && healingAttemptedRef.current.has(item.id)) return;
+    healingAttemptedRef.current.add(item.id);
+    void selfHealTrackArtwork(queryTitle, queryArtist, force ? null : item.artwork, {
+      force,
+    }).then((verified) => {
+      if (verified && isOfficialSquareArtworkUrl(verified)) {
+        setBrokenIds((prev) => {
+          if (!prev[item.id]) return prev;
+          const next = { ...prev };
+          delete next[item.id];
+          return next;
+        });
+        setHealedArts((prev) => ({ ...prev, [item.id]: verified }));
+        patchTopPickCachedArtwork(item.id, verified);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!items || items.length === 0) return;
+    for (const item of items) {
+      if (!isOfficialSquareArtworkUrl(item.artwork)) {
+        triggerHealForItem(item, true);
+      }
+    }
+  }, [items, triggerHealForItem]);
 
   const checkScroll = useCallback(() => {
     const el = scrollRef.current;
@@ -215,25 +258,36 @@ export const TopPicksShelf: React.FC<TopPicksShelfProps> = ({
                 aria-label={`Play ${item.title}`}
                 className="relative w-12 h-12 rounded-lg overflow-hidden bg-zinc-900/80 border border-white/10 shrink-0 cursor-pointer"
               >
-                {item.artwork ? (
-                  <img
-                    src={item.artwork}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                  />
-                ) : (
-                  <div className="w-full h-full flex items-center justify-center text-zinc-500">
-                    {item.kind === 'album' ? (
-                      <Disc className="w-5 h-5" />
-                    ) : item.kind === 'playlist' ? (
-                      <ListMusic className="w-5 h-5" />
-                    ) : (
-                      <Music2 className="w-5 h-5" />
-                    )}
-                  </div>
-                )}
+                {(() => {
+                  const candidate = healedArts[item.id] || item.artwork;
+                  const resolvedArt =
+                    !brokenIds[item.id] && isOfficialSquareArtworkUrl(candidate)
+                      ? upgradeSquareCdnUrl(candidate)
+                      : '';
+                  return resolvedArt ? (
+                    <img
+                      src={resolvedArt}
+                      alt=""
+                      loading="lazy"
+                      decoding="async"
+                      onError={() => {
+                        setBrokenIds((prev) => ({ ...prev, [item.id]: true }));
+                        triggerHealForItem(item, true);
+                      }}
+                      className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                    />
+                  ) : (
+                    <div className="w-full h-full flex items-center justify-center text-zinc-500">
+                      {item.kind === 'album' ? (
+                        <Disc className="w-5 h-5" />
+                      ) : item.kind === 'playlist' ? (
+                        <ListMusic className="w-5 h-5" />
+                      ) : (
+                        <Music2 className="w-5 h-5" />
+                      )}
+                    </div>
+                  );
+                })()}
 
                 <div
                   className={`absolute inset-0 bg-black/55 flex items-center justify-center transition-opacity duration-150 ${

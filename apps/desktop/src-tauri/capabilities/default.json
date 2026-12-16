@@ -8,6 +8,9 @@
     "core:window:allow-set-fullscreen",
     "core:window:allow-set-title",
     "opener:default",
+    "updater:default",
+    "process:default",
+    "process:allow-restart",
     {
       "identifier": "http:default",
       "allow": [
@@ -15,6 +18,9 @@
         { "url": "http://**" },
         { "url": "http://127.0.0.1:*" },
         { "url": "http://localhost:*" },
+        { "url": "https://melo-jam.melo-ved.workers.dev/**" },
+        { "url": "https://itunes.apple.com/**" },
+        { "url": "https://api.deezer.com/**" },
         { "url": "https://www.jiosaavn.com/*" },
         { "url": "https://*.jiosaavn.com/*" },
         { "url": "https://*.saavncdn.com/*" },

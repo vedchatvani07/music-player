@@ -155,10 +155,10 @@ const getInitialSponsorBlockEnabled = (): boolean => {
   if (typeof window !== 'undefined') {
     const saved = localStorage.getItem('melo_sponsorblock_enabled');
     if (saved !== null) {
-      return saved !== 'false';
+      return saved === 'true';
     }
   }
-  return true; // Default ON
+  return false; // Default OFF
 };
 
 const getInitialExternalLosslessUrl = (): string => {
@@ -488,6 +488,18 @@ export const useUIStore = create<UIState>((set, get) => ({
 
     if (typeof window !== 'undefined') {
       localStorage.setItem('melo_followed_artists', JSON.stringify(updated));
+      if (typeof window.dispatchEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent('melo_followed_artist_mutated', {
+            detail: {
+              artistName: artist.name,
+              artistId: artist.id,
+              followed: isNowFollowed,
+              timestampMs: Date.now(),
+            },
+          })
+        );
+      }
     }
     set({ followedArtists: updated });
     return isNowFollowed;

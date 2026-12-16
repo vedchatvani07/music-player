@@ -246,7 +246,7 @@ export function ListenTogetherModal() {
                 }}
               >
                 <Radio className="w-3 h-3 animate-pulse" style={{ color: themeAccent }} />
-                Listen Together
+                Wavelength
               </span>
               {isInRoom && isHost && (
                 <span
@@ -262,14 +262,14 @@ export function ListenTogetherModal() {
               )}
             </div>
             <h2 className="text-lg font-bold font-heading text-white tracking-tight mt-1 truncate">
-              {isInRoom ? `Jam Room · ${roomCode}` : 'MELØ Live Jam'}
+              {isInRoom ? `Wavelength · ${roomCode}` : 'Wavelength'}
             </h2>
           </div>
 
           <button
             onClick={closeModal}
             className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
-            aria-label="Close Jam Modal"
+            aria-label="Close Wavelength Modal"
           >
             <X className="w-4 h-4" />
           </button>
@@ -378,7 +378,7 @@ export function ListenTogetherModal() {
                     }}
                   >
                     <Radio className="w-4 h-4" />
-                    {isProcessing ? 'Starting Room...' : 'Start Jamming Room'}
+                    {isProcessing ? 'Starting...' : 'Start Wavelength'}
                   </button>
                 </div>
               ) : (
@@ -423,7 +423,7 @@ export function ListenTogetherModal() {
                     }}
                   >
                     <Users className="w-4 h-4" />
-                    {isProcessing ? 'Connecting...' : 'Join Jam Session'}
+                    {isProcessing ? 'Connecting...' : 'Join Wavelength'}
                   </button>
                 </div>
               )}
@@ -596,17 +596,17 @@ export function ListenTogetherModal() {
                   </>
                 ) : (
                   <p className="text-xs text-zinc-400 text-center py-2">
-                    Pick any song to start listening together.
+                    Pick any song to start Wavelength together.
                   </p>
                 )}
               </div>
 
-              {/* Compact Collaborative Jam Queue */}
+              {/* Compact Collaborative Wavelength Queue */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between text-xs font-semibold text-zinc-300">
                   <span className="flex items-center gap-1.5">
                     <ListMusic className="w-3.5 h-3.5" style={{ color: themeAccent }} />
-                    Jam Queue ({jamQueue.length})
+                    Wavelength Queue ({jamQueue.length})
                   </span>
                   <span className="text-[10px] font-medium text-zinc-400">
                     {jamQueue.length > 0
@@ -619,7 +619,7 @@ export function ListenTogetherModal() {
 
                 {jamQueue.length === 0 ? (
                   <div className="p-2.5 rounded-xl bg-zinc-900/50 border border-white/5 text-[11px] text-zinc-400 text-center">
-                    No songs queued yet. Add any song from MELØ or let Jam Autoplay pick next.
+                    No songs queued yet. Add any song from MELØ or let Wavelength Autoplay pick next.
                   </div>
                 ) : (
                   <div className="max-h-28 overflow-y-auto space-y-1 pr-1">
@@ -676,7 +676,7 @@ export function ListenTogetherModal() {
                               type="button"
                               onClick={() => listenTogetherRelay.removeFromJamQueue(item.queueItemId)}
                               className="p-1 rounded text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 cursor-pointer"
-                              title="Remove from Jam Queue"
+                              title="Remove from Wavelength Queue"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -688,17 +688,17 @@ export function ListenTogetherModal() {
                 )}
               </div>
 
-              {/* Jam Smart Autoplay Toggle */}
+              {/* Wavelength Smart Autoplay Toggle */}
               <div className="flex items-center justify-between p-2.5 rounded-xl bg-zinc-900/70 border border-white/5">
                 <div className="space-y-0.5 pr-3">
                   <div className="text-xs font-semibold text-white flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5" style={{ color: themeAccent }} />
-                    Jam Autoplay
+                    Wavelength Autoplay
                   </div>
                   <p className="text-[11px] text-zinc-400">
                     {jamAutoplay
-                      ? 'Automatically queue & play similar tracks when Jam Queue empties'
-                      : 'Pause cleanly at the end of the Jam Queue'}
+                      ? 'Automatically queue & play similar tracks when Wavelength Queue empties'
+                      : 'Pause cleanly at the end of the Wavelength Queue'}
                   </p>
                 </div>
                 {isHost ? (
@@ -843,7 +843,7 @@ export function ListenTogetherModal() {
               className="w-full py-2.5 px-4 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/20 text-red-400 font-semibold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" />
-              Leave Jam Room
+              Leave Wavelength
             </button>
           </div>
         )}

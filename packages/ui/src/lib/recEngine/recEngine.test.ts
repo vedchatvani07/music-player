@@ -11,6 +11,7 @@ import {
   recordSessionTrack,
   recordSessionTransition,
   seedTasteFromOnboarding,
+  syncTasteFromHistoryAndFavorites,
   type TasteProfile,
 } from './tasteStore';
 import {
@@ -20,6 +21,17 @@ import {
   extractVibeVector,
 } from './vibeVector';
 import { rankRecommendations } from './ranker';
+import {
+  classifyRadioCohort,
+  classifyRadioMood,
+  isHardAllowedRadioCohort,
+  moodMatchScore,
+} from './radioCohort';
+import { filterAndRankRadioCandidates } from './radioService';
+import { buildDesktopDailyMixes, buildDesktopMoodMixes } from './dailyMixes';
+import { formatVibeSteeringPill, parseVibeSteeringPrompt } from './vibeSteerer';
+import { usePlayerStore } from '../../store/usePlayerStore';
+import { analyzeOsmosisTransition } from '../osmosisEngine';
 
 function makeTrack(
   id: string,
@@ -439,5 +451,221 @@ describe('recEngine', () => {
         limit: 5,
       })
     ).not.toThrow();
+  });
+
+  it('Seed-Coherent Radio locks Bollywood seed to Hindi cohort and spaces artists >= 3 tracks apart', () => {
+    const seed = makeTrack('t-seed', 'Tareefan', 'Qaran, Badshah', {
+      album: 'Veere Di Wedding',
+      duration: 185,
+    });
+    expect(classifyRadioCohort(seed)).toBe('hindi_bollywood');
+
+    // Heavy English personal affinity should NOT let The Weeknd hijack a Bollywood radio mix
+    const profile = createEmptyTasteProfile();
+    profile.artists['the weeknd'] = {
+      positiveScore: 25,
+      skipScore: 0,
+      lastUpdated: Date.now(),
+      buckets: { morning: 5, afternoon: 5, evening: 10, night: 5 },
+    };
+
+    const candidates: Track[] = [
+      makeTrack('h1', 'Kesariya', 'Arijit Singh', { album: 'Brahmastra', duration: 240 }),
+      makeTrack('h2', 'Channa Mereya', 'Arijit Singh', { album: 'ADHM', duration: 280 }),
+      makeTrack('h3', 'Kar Gayi Chull', 'Badshah', { album: 'Kapoor & Sons', duration: 190 }),
+      makeTrack('e1', 'Blinding Lights', 'The Weeknd', { duration: 200 }),
+      makeTrack('h4', 'Bom Diggy Diggy', 'Zack Knight, Pritam', { album: 'Sonu Ke Titu', duration: 210 }),
+      makeTrack('h5', 'Ghungroo', 'Vishal-Shekhar, Arijit Singh', { album: 'War', duration: 260 }),
+      makeTrack('h6', 'Proper Patola', 'Diljit Dosanjh', { album: 'Namaste England', duration: 175 }),
+      makeTrack('h7', 'Apna Bana Le', 'Sachin-Jigar', { album: 'Bhediya', duration: 230 }),
+      makeTrack('h8', 'Raataan Lambiyan', 'Jubin Nautiyal', { album: 'Shershaah', duration: 220 }),
+    ];
+
+    const { tracks, seedCohort } = filterAndRankRadioCandidates(candidates, {
+      seedTrack: seed,
+      profile,
+      limit: 10,
+    });
+
+    expect(seedCohort).toBe('hindi_bollywood');
+    expect(tracks.some((t) => t.id === 'e1')).toBe(false);
+    expect(tracks.every((t) => classifyRadioCohort(t) === 'hindi_bollywood' || classifyRadioCohort(t) === 'punjabi')).toBe(true);
+
+    // Same primary artist (Arijit Singh) must be spaced apart when alternatives exist
+    const arijitIndices = tracks
+      .map((t, i) => (t.artist.includes('Arijit Singh') ? i : -1))
+      .filter((i) => i >= 0);
+    if (arijitIndices.length >= 2) {
+      expect(arijitIndices[1] - arijitIndices[0]).toBeGreaterThan(2);
+    }
+  });
+
+  it('Osmosis Do-No-Harm preserves gapless album continuity & syncs Desktop history into taste profile', () => {
+    const tA = makeTrack('a1', 'Track One', 'Pink Floyd', {
+      album: 'The Dark Side of the Moon',
+      albumId: 'alb-dsotm',
+      duration: 240,
+      bpm: 120,
+    });
+    const tB = makeTrack('a2', 'Track Two', 'Pink Floyd', {
+      album: 'The Dark Side of the Moon (Remastered)',
+      albumId: 'alb-dsotm',
+      duration: 260,
+      bpm: 120,
+    });
+    const sameAlbumPlan = analyzeOsmosisTransition({
+      currentTrack: tA,
+      nextTrack: tB,
+      mode: 'osmosis',
+      timedCrossfadeSeconds: 5,
+    });
+    expect(sameAlbumPlan.useCrossfade).toBe(false);
+    expect(sameAlbumPlan.reason).toBe('doNoHarmSameAlbum');
+
+    const crossArtistB = makeTrack('b1', 'Other Tune', 'Daft Punk', {
+      album: 'Discovery',
+      albumId: 'alb-disc',
+      duration: 220,
+      bpm: 120,
+    });
+    const alignedPlan = analyzeOsmosisTransition({
+      currentTrack: tA,
+      nextTrack: crossArtistB,
+      mode: 'osmosis',
+      timedCrossfadeSeconds: 5,
+    });
+    expect(alignedPlan.useCrossfade).toBe(true);
+    expect(alignedPlan.reason).toBe('osmosisBeatAligned');
+    expect(alignedPlan.overlapSec).toBe(4); // 8 beats at 120 BPM = 4s
+
+    const synced = syncTasteFromHistoryAndFavorites([crossArtistB], [tA]);
+    expect(synced.artists['pink floyd']?.positiveScore).toBeGreaterThanOrEqual(3);
+    expect(synced.artists['daft punk']?.positiveScore).toBeGreaterThanOrEqual(1);
+  });
+
+  it('Karan Aujla "Straight Up" locks Punjabi + party_hype and strictly rejects The Weeknd favorites', () => {
+    const profile = createEmptyTasteProfile();
+    profile.artists['the weeknd'] = {
+      positiveScore: 25,
+      skipScore: 0,
+      lastUpdated: Date.now(),
+      buckets: { morning: 5, afternoon: 5, evening: 10, night: 5 },
+    };
+
+    const seed = makeTrack('su', 'Straight Up', 'Karan Aujla', { duration: 185 });
+    expect(classifyRadioCohort(seed)).toBe('punjabi');
+    expect(classifyRadioMood(seed)).toBe('party_hype');
+    expect(isHardAllowedRadioCohort('punjabi', 'english_western')).toBe(false);
+
+    const weekndFav = makeTrack('wk1', 'Blinding Lights', 'The Weeknd');
+    const weekndFav2 = makeTrack('wk2', 'Starboy', 'The Weeknd');
+    const soft = makeTrack('p1', 'Softly', 'Karan Aujla, Ikky');
+    const ap = makeTrack('p2', 'With You', 'AP Dhillon');
+    const goat = makeTrack('p3', 'G.O.A.T.', 'Diljit Dosanjh');
+    const shubh = makeTrack('p4', 'Cheques', 'Shubh');
+    const munde = makeTrack('p5', 'Brown Munde', 'AP Dhillon, Gurinder Gill');
+
+    const { tracks, seedCohort } = filterAndRankRadioCandidates(
+      [weekndFav, soft, weekndFav2, ap, goat, shubh, munde],
+      {
+        seedTrack: seed,
+        profile,
+        excludeIds: new Set(['su']),
+        limit: 10,
+      }
+    );
+
+    expect(seedCohort).toBe('punjabi');
+    expect(tracks.length).toBeGreaterThan(0);
+    expect(tracks.some((t) => t.artist.includes('Weeknd'))).toBe(false);
+    expect(tracks.every((t) => classifyRadioCohort(t) === 'punjabi')).toBe(true);
+  });
+
+  it('Mood lock keeps Sad vs Party vs Pleasant cleanly separated & builds Desktop Daily/Mood mixes', () => {
+    const profile = createEmptyTasteProfile();
+    const sad = makeTrack('s1', 'Channa Mereya (Sad Acoustic)', 'Arijit Singh');
+    const party = makeTrack('p1', 'DJ Club Remix Party Anthem', 'Badshah');
+    const chill = makeTrack('c1', 'Baarishein Unplugged Breeze', 'Anuv Jain');
+
+    expect(classifyRadioMood(sad)).toBe('sad_emotional');
+    expect(classifyRadioMood(party)).toBe('party_hype');
+    expect(classifyRadioMood(chill)).toBe('chill_pleasant');
+    expect(moodMatchScore('sad_emotional', 'party_hype')).toBeLessThanOrEqual(0);
+    expect(moodMatchScore('sad_emotional', 'sad_emotional')).toBe(1);
+
+    const pool: Track[] = [
+      sad,
+      makeTrack('s2', 'Agar Tum Saath Ho', 'Arijit Singh'),
+      makeTrack('s3', 'Tujhe Kitna Chahne Lage', 'Arijit Singh'),
+      makeTrack('s4', 'Tum Hi Ho', 'Arijit Singh'),
+      party,
+      makeTrack('p2', 'Kar Gayi Chull', 'Badshah'),
+      makeTrack('p3', 'Bom Diggy Diggy', 'Pritam'),
+      makeTrack('p4', 'Tauba Tauba', 'Karan Aujla'),
+    ];
+    const dailyMixes = buildDesktopDailyMixes({
+      comfortPool: pool.slice(0, 4),
+      discoveryPool: pool.slice(4),
+      seedArtists: ['Arijit Singh', 'Badshah'],
+      profile,
+    });
+    const moodMixes = buildDesktopMoodMixes(pool);
+    expect(dailyMixes.length).toBeGreaterThan(0);
+    expect(dailyMixes[0].tracks.length).toBeGreaterThanOrEqual(4);
+    expect(moodMixes.length).toBeGreaterThan(0);
+  });
+
+  it('Desktop VibeSteerer parses natural-language prompts & replaces upcoming autoplay cleanly', () => {
+    const punjabiAcoustic = parseVibeSteeringPrompt('keep it Punjabi but slower and more acoustic');
+    expect(punjabiAcoustic.targetCohort).toBe('punjabi');
+    expect(punjabiAcoustic.tempoShift).toBe('slower');
+    expect(punjabiAcoustic.isAcousticUnplugged).toBe(true);
+    expect(punjabiAcoustic.targetMood).toBe('acoustic_unplugged');
+    expect(formatVibeSteeringPill(punjabiAcoustic)).toBe('Punjabi · Slower · Acoustic');
+
+    const bollyParty = parseVibeSteeringPrompt('switch to 2010s Bollywood party');
+    expect(bollyParty.targetCohort).toBe('hindi_bollywood');
+    expect(bollyParty.eraHint).toBe('2010s');
+    expect(bollyParty.targetMood).toBe('party_hype');
+    expect(bollyParty.tempoShift).toBe('faster');
+
+    // Live upcoming queue swap keeps active song untouched
+    const active = makeTrack('act-1', 'Softly', 'Karan Aujla');
+    const oldAuto = makeTrack('old-2', 'Blinding Lights', 'The Weeknd');
+    const fresh1 = makeTrack('new-1', 'Haan Haige Aa', 'Karan Aujla');
+    const fresh2 = makeTrack('new-2', 'With You', 'AP Dhillon');
+    usePlayerStore.setState({
+      queue: [active, { ...oldAuto, isAutoplay: true }],
+      originalQueue: [active, { ...oldAuto, isAutoplay: true }],
+      currentIndex: 0,
+      currentTrack: active,
+    });
+    usePlayerStore.getState().setVibeDirective(punjabiAcoustic);
+    usePlayerStore.getState().replaceUpcomingAutoplayTracks([fresh1, fresh2]);
+    const nextState = usePlayerStore.getState();
+    expect(nextState.currentTrack?.id).toBe('act-1');
+    expect(nextState.queue.map((t) => t.id)).toEqual(['act-1', 'new-1', 'new-2']);
+    expect(nextState.vibeDirective?.targetCohort).toBe('punjabi');
+  });
+
+  it('Desktop Radio ranker yields >= 20 clean cohort-locked tracks with zero cross-language bleed', () => {
+    const profile = createEmptyTasteProfile();
+    const seed = makeTrack('s0', 'Straight Up', 'Karan Aujla', { duration: 185 });
+    const punjabiArtists = ['Karan Aujla', 'Diljit Dosanjh', 'AP Dhillon', 'Shubh', 'Sidhu Moose Wala', 'Guru Randhawa', 'Parmish Verma'];
+    const pool: Track[] = [
+      makeTrack('bad-1', 'Straight Up (Slowed + Reverb)', 'LoFi Fan', { duration: 200 }),
+      makeTrack('bad-2', 'Blinding Lights', 'The Weeknd', { duration: 200 }),
+      ...Array.from({ length: 28 }, (_, i) =>
+        makeTrack(`p-${i}`, `Punjabi Song ${i}`, punjabiArtists[i % punjabiArtists.length], { duration: 195 })
+      ),
+    ];
+    const { tracks } = filterAndRankRadioCandidates(pool, {
+      seedTrack: seed,
+      profile,
+      limit: 26,
+    });
+    expect(tracks.length).toBeGreaterThanOrEqual(20);
+    expect(tracks.some((t) => t.id === 'bad-1' || t.id === 'bad-2')).toBe(false);
+    expect(tracks.every((t) => classifyRadioCohort(t) === 'punjabi')).toBe(true);
   });
 });

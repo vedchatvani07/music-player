@@ -63,6 +63,7 @@ interface ListenTogetherState {
   isPlaying: boolean;
   currentTime: number;
   seqId: number;
+  stateVersion: number;
   clockOffsetMs: number;
   syncLatencyMs: number;
   isConnected: boolean;
@@ -87,6 +88,7 @@ interface ListenTogetherState {
     isPlaying?: boolean;
     currentTime?: number;
     seqId?: number;
+    stateVersion?: number;
   }) => void;
   setAllowGuestControl: (allow: boolean) => void;
   setControlMode: (mode: JamControlMode) => void;
@@ -98,6 +100,7 @@ interface ListenTogetherState {
   removeMember: (memberId: string) => void;
   setPlaybackState: (isPlaying: boolean, currentTime?: number, track?: JamTrack | null) => void;
   setSeqId: (seqId: number) => void;
+  setStateVersion: (stateVersion: number) => void;
   setClockOffsetMs: (offsetMs: number) => void;
   setConnected: (connected: boolean) => void;
   setConnecting: (connecting: boolean) => void;
@@ -137,6 +140,7 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
       isPlaying: false,
       currentTime: 0,
       seqId: 0,
+      stateVersion: 0,
       clockOffsetMs: 0,
       syncLatencyMs: 0,
       isConnected: false,
@@ -176,6 +180,12 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
             currentTime:
               data.currentTime !== undefined ? data.currentTime : state.currentTime,
             seqId: data.seqId !== undefined ? data.seqId : state.seqId,
+            stateVersion:
+              data.stateVersion !== undefined
+                ? data.stateVersion
+                : data.seqId !== undefined
+                ? data.seqId
+                : state.stateVersion,
             isConnected: true,
           };
         }),
@@ -223,6 +233,7 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
         })),
 
       setSeqId: (seqId) => set({ seqId }),
+      setStateVersion: (stateVersion) => set({ stateVersion, seqId: stateVersion }),
       setClockOffsetMs: (clockOffsetMs) => set({ clockOffsetMs }),
       setConnected: (connected) => set({ isConnected: connected }),
       setConnecting: (connecting) => set({ isConnecting: connecting }),
@@ -251,6 +262,7 @@ export const useListenTogetherStore = create<ListenTogetherState>()(
           isPlaying: false,
           currentTime: 0,
           seqId: 0,
+          stateVersion: 0,
           clockOffsetMs: 0,
           syncLatencyMs: 0,
           isConnected: false,

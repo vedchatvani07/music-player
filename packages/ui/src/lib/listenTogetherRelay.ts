@@ -37,19 +37,25 @@ export type JamActionType = 'TRACK_CHANGE' | 'PLAY' | 'PAUSE' | 'SEEK' | 'SYNC_S
 
 export function buildCanonicalJamTrack(track: Track | JamTrack | null | undefined): JamTrack | null {
   if (!track) return null;
-  const canonicalId = (track as any).providerTrackId || track.id || getTrackId(track as Track);
-  if (!canonicalId) return null;
+  const rawId = String((track as any).videoId || (track as any).providerTrackId || track.id || getTrackId(track as Track)).trim();
+  if (!rawId) return null;
+  const colonIdx = rawId.indexOf(':');
+  const bareId = colonIdx >= 0 ? rawId.slice(colonIdx + 1).trim() : rawId;
 
   const cover =
+    (track as any).thumbnailUrl ||
     (track as any).thumbnail ||
     (track as any).albumArt ||
     (track as any).coverUrl ||
     '';
   const source = (track as any).source || (track as any).provider || 'youtube';
+  const isYt = source === 'youtube' || /^[A-Za-z0-9_-]{11}$/.test(bareId);
+  const durationSec = Number(track.duration) || 0;
 
   return {
-    id: String(canonicalId),
-    providerTrackId: String(canonicalId),
+    id: bareId,
+    providerTrackId: bareId,
+    ...(isYt && /^[A-Za-z0-9_-]{11}$/.test(bareId) ? { videoId: bareId } : {}),
     title: String(track.title || 'Untitled Track'),
     artist: String(track.artist || 'Unknown Artist'),
     album: String((track as any).album || ''),
@@ -57,10 +63,12 @@ export function buildCanonicalJamTrack(track: Track | JamTrack | null | undefine
     albumArt: cover,
     coverUrl: cover,
     thumbnail: cover,
-    duration: Number(track.duration) || 0,
+    thumbnailUrl: cover,
+    duration: durationSec,
+    durationMs: durationSec > 0 ? Math.round(durationSec * 1000) : Number((track as any).durationMs) || 0,
     provider: source,
     source,
-  };
+  } as any;
 }
 
 function mapServerMembers(rawMembers: any[], hostId: string): JamMember[] {
@@ -77,24 +85,25 @@ function mapServerMembers(rawMembers: any[], hostId: string): JamMember[] {
 function mapServerQueue(rawQueue: any[]): JamQueueItem[] {
   if (!Array.isArray(rawQueue)) return [];
   return rawQueue
-    .filter((item) => item && item.queueItemId && item.track)
+    .filter((item) => item && (item.queueItemId || item.id) && item.track)
     .map((item) => ({
-      queueItemId: String(item.queueItemId),
+      queueItemId: String(item.queueItemId || item.id),
       track: {
-        id: String(item.track.id || item.track.providerTrackId || ''),
-        providerTrackId: String(item.track.providerTrackId || item.track.id || ''),
+        id: String(item.track.videoId || item.track.providerTrackId || item.track.id || ''),
+        providerTrackId: String(item.track.videoId || item.track.providerTrackId || item.track.id || ''),
+        ...(item.track.videoId ? { videoId: String(item.track.videoId) } : {}),
         title: String(item.track.title || 'Untitled Track'),
         artist: String(item.track.artist || 'Unknown Artist'),
         album: String(item.track.album || ''),
         albumId: String(item.track.albumId || ''),
-        albumArt: String(item.track.thumbnail || item.track.albumArt || ''),
-        coverUrl: String(item.track.thumbnail || item.track.albumArt || ''),
-        thumbnail: String(item.track.thumbnail || item.track.albumArt || ''),
-        duration: Number(item.track.duration) || 0,
+        albumArt: String(item.track.thumbnailUrl || item.track.thumbnail || item.track.albumArt || item.track.coverUrl || ''),
+        coverUrl: String(item.track.thumbnailUrl || item.track.thumbnail || item.track.albumArt || item.track.coverUrl || ''),
+        thumbnail: String(item.track.thumbnailUrl || item.track.thumbnail || item.track.albumArt || item.track.coverUrl || ''),
+        duration: Number(item.track.duration) || (Number(item.track.durationMs) > 0 ? Number(item.track.durationMs) / 1000 : 0),
         provider: String(item.track.source || item.track.provider || 'youtube'),
         source: String(item.track.source || item.track.provider || 'youtube'),
       },
-      addedByUserId: String(item.addedByUserId || ''),
+      addedByUserId: String(item.addedByUserId || item.addedBy || ''),
       addedByName: String(item.addedByName || 'Listener'),
       addedAtMs: Number(item.addedAtMs) || Date.now(),
     }));
@@ -107,9 +116,17 @@ class ListenTogetherRelay {
   private reconnectAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingInterval: ReturnType<typeof setInterval> | null = null;
+  private pingBurstTimers: Array<ReturnType<typeof setTimeout>> = [];
   private pendingInitialTrack: JamTrack | null = null;
   private pendingInitialAllowGuest = true;
   private latestSeqId = 0;
+  private localActionSeq = 0;
+  private recentSentActionSeqs = new Set<number>();
+  private inPeriodicRecalibration = false;
+  private pingBurstSamples: Array<{ rttMs: number; offsetMs: number }> = [];
+  private lastPreWarmedJamTrackId: string | null = null;
+  private seekCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingSeekPayload: { action: JamActionType; payload: any } | null = null;
 
   private clearTimers() {
     if (this.reconnectTimer) {
@@ -120,6 +137,55 @@ class ListenTogetherRelay {
       clearInterval(this.pingInterval);
       this.pingInterval = null;
     }
+    if (this.seekCoalesceTimer) {
+      clearTimeout(this.seekCoalesceTimer);
+      this.seekCoalesceTimer = null;
+      this.pendingSeekPayload = null;
+    }
+    for (const t of this.pingBurstTimers) {
+      clearTimeout(t);
+    }
+    this.pingBurstTimers = [];
+  }
+
+  private preWarmUpcomingJamTrack(track: JamTrack | undefined) {
+    if (!track) return;
+    const vid = String(track.providerTrackId || track.id || '').trim();
+    if (!vid || vid === this.lastPreWarmedJamTrackId) return;
+    this.lastPreWarmedJamTrackId = vid;
+    const playable = this.toPlayableTrack(track);
+    import('../hooks/useAudioPlayer')
+      .then(({ warmupStandbyTrack }) => {
+        warmupStandbyTrack(playable, { isSoleStandby: false });
+      })
+      .catch(() => {});
+  }
+
+  private sendPingBurst() {
+    for (const t of this.pingBurstTimers) {
+      clearTimeout(t);
+    }
+    this.pingBurstTimers = [];
+    for (let i = 0; i < 5; i += 1) {
+      if (i === 0) {
+        this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
+      } else {
+        const timer = setTimeout(() => {
+          this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
+        }, i * 110);
+        this.pingBurstTimers.push(timer);
+      }
+    }
+  }
+
+  private nextActionSeq(): number {
+    this.localActionSeq += 1;
+    this.recentSentActionSeqs.add(this.localActionSeq);
+    if (this.recentSentActionSeqs.size > 64) {
+      const oldest = this.recentSentActionSeqs.values().next().value;
+      if (oldest !== undefined) this.recentSentActionSeqs.delete(oldest);
+    }
+    return this.localActionSeq;
   }
 
   private closeSocket(intentional = true) {
@@ -211,10 +277,14 @@ class ListenTogetherRelay {
         platform: 'desktop',
       });
 
-      this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
+      this.inPeriodicRecalibration = false;
+      this.pingBurstSamples = [];
+      this.sendPingBurst();
       this.pingInterval = setInterval(() => {
-        this.sendRaw({ type: 'PING', clientTimeMs: Date.now() });
-      }, 20000);
+        this.inPeriodicRecalibration = true;
+        this.pingBurstSamples = [];
+        this.sendPingBurst();
+      }, 30000);
     };
 
     ws.onmessage = (event) => {
@@ -234,15 +304,41 @@ class ListenTogetherRelay {
         const sent = Number(msg.clientTimeMs) || now;
         const serverTime = Number(msg.serverTimeMs) || now;
         const rtt = Math.max(0, now - sent);
-        const offsetMs = serverTime - (sent + rtt / 2);
-        store.setLatency(Math.round(rtt / 2));
-        store.setClockOffsetMs(offsetMs);
+        const sampleOffset = serverTime - (sent + rtt / 2);
+        this.pingBurstSamples.push({ rttMs: rtt, offsetMs: sampleOffset });
+        if (this.pingBurstSamples.length > 5) {
+          this.pingBurstSamples.shift();
+        }
+        const sortedByRtt = [...this.pingBurstSamples].sort((a, b) => a.rttMs - b.rttMs);
+        const keepCount =
+          sortedByRtt.length <= 2 ? 1 : sortedByRtt.length >= 5 ? 3 : 2;
+        const keptOffsets = sortedByRtt
+          .slice(0, keepCount)
+          .map((s) => s.offsetMs)
+          .sort((a, b) => a - b);
+        const mid = Math.floor(keptOffsets.length / 2);
+        const medianOffset =
+          keptOffsets.length % 2 === 1
+            ? keptOffsets[mid]
+            : (keptOffsets[mid - 1] + keptOffsets[mid]) / 2;
+
+        const prevOffset = store.clockOffsetMs || 0;
+        const nextOffset =
+          !this.inPeriodicRecalibration || Math.abs(medianOffset - prevOffset) > 250
+            ? medianOffset
+            : prevOffset * 0.7 + medianOffset * 0.3;
+        store.setLatency(Math.round(sortedByRtt[0].rttMs / 2));
+        store.setClockOffsetMs(nextOffset);
         return;
       }
 
       if (msg.type === 'ROOM_SNAPSHOT') {
-        const incomingSeq = Number(msg.seqId) || 0;
-        this.latestSeqId = incomingSeq;
+        const incomingSeq = Number(msg.stateVersion ?? msg.seqId) || 0;
+        if (incomingSeq > this.latestSeqId) {
+          this.latestSeqId = incomingSeq;
+        } else if (incomingSeq > 0 && this.latestSeqId === 0) {
+          this.latestSeqId = incomingSeq;
+        }
 
         const hostId = String(msg.hostId || '');
         const amHost = Boolean(hostId && hostId === store.userId);
@@ -272,6 +368,7 @@ class ListenTogetherRelay {
           isPlaying: Boolean(msg.isPlaying),
           currentTime: (Number(msg.positionMs) || 0) / 1000,
           seqId: incomingSeq,
+          stateVersion: incomingSeq,
         });
         store.setConnecting(false);
         store.setConnected(true);
@@ -284,10 +381,15 @@ class ListenTogetherRelay {
           if (!initAllow) {
             this.sendRaw({ type: 'SET_CONTROL_MODE', sharedControl: false });
           }
+          const actionSeq = this.nextActionSeq();
+          const estServerNow = Date.now() + (store.clockOffsetMs || 0);
           this.sendRaw({
             type: 'TRACK_CHANGE',
             track: initTrack,
-            isPlaying: true,
+            isPlaying: usePlayerStore.getState().isPlaying,
+            positionMs: 0,
+            actionSeq,
+            executeAtServerMs: Math.round(estServerNow + 120),
           });
           return;
         }
@@ -298,8 +400,9 @@ class ListenTogetherRelay {
             track: msg.track,
             isPlaying: Boolean(msg.isPlaying),
             positionMs: Number(msg.positionMs) || 0,
-            updatedAtServerMs: Number(msg.updatedAtServerMs) || Date.now(),
+            updatedAtServerMs: Number(msg.updatedAtServerMs ?? msg.updatedAt) || Date.now(),
             seqId: incomingSeq,
+            stateVersion: incomingSeq,
           });
         }
         return;
@@ -324,7 +427,8 @@ class ListenTogetherRelay {
           msg.controlMode !== undefined
             ? msg.controlMode === 'shared'
             : Boolean(msg.sharedControl);
-        const incomingSeq = Number(msg.seqId) || 0;
+        const incomingSeq = Number(msg.stateSeq ?? msg.stateVersion ?? msg.seqId) || 0;
+        if (incomingSeq > 0 && incomingSeq < this.latestSeqId) return;
         if (incomingSeq > this.latestSeqId) {
           this.latestSeqId = incomingSeq;
           store.setSeqId(incomingSeq);
@@ -341,7 +445,8 @@ class ListenTogetherRelay {
       }
 
       if (msg.type === 'QUEUE_UPDATE') {
-        const incomingSeq = Number(msg.seqId) || 0;
+        const incomingSeq = Number(msg.stateSeq ?? msg.stateVersion ?? msg.seqId) || 0;
+        if (incomingSeq > 0 && incomingSeq < this.latestSeqId) return;
         if (incomingSeq >= this.latestSeqId) {
           this.latestSeqId = incomingSeq;
           store.setSeqId(incomingSeq);
@@ -349,21 +454,25 @@ class ListenTogetherRelay {
         const prevCount = store.jamQueue.length;
         const nextQueue = mapServerQueue(msg.queue);
         store.setJamQueue(nextQueue);
-        if (
-          nextQueue.length > prevCount &&
-          msg.senderId &&
-          msg.senderId !== store.userId
-        ) {
+        if (nextQueue.length > 0) {
+          this.preWarmUpcomingJamTrack(nextQueue[0].track);
+        }
+        const actorId = String(msg.actorId ?? msg.senderId ?? '');
+        if (nextQueue.length > prevCount && actorId && actorId !== store.userId) {
           toast.info(`Queued by ${msg.senderName || 'Listener'}`);
         }
         return;
       }
 
       if (msg.type === 'TRACK_CHANGE') {
-        const incomingSeq = Number(msg.seqId) || 0;
-        if (incomingSeq > 0 && incomingSeq <= this.latestSeqId) return;
-        this.latestSeqId = incomingSeq;
-        store.setSeqId(incomingSeq);
+        const incomingVersion = Number(msg.stateSeq ?? msg.stateVersion ?? msg.seqId) || 0;
+        if (incomingVersion > 0 && incomingVersion < this.latestSeqId) return;
+        const actorId = String(msg.actorId ?? msg.senderId ?? '');
+        const isSelfEcho = Boolean(actorId && actorId === store.userId);
+        if (incomingVersion > this.latestSeqId) {
+          this.latestSeqId = incomingVersion;
+          store.setStateVersion(incomingVersion);
+        }
 
         const canonical = buildCanonicalJamTrack(msg.track);
         if (canonical?.id) {
@@ -374,8 +483,7 @@ class ListenTogetherRelay {
           (Number(msg.positionMs) || 0) / 1000,
           canonical
         );
-        // Suppress local echo when server echoes back our own mutation
-        if (msg.senderId && msg.senderId === store.userId) {
+        if (isSelfEcho) {
           return;
         }
         this.dispatchSyncEvent(
@@ -385,8 +493,12 @@ class ListenTogetherRelay {
             isPlaying: Boolean(msg.isPlaying),
             positionMs: Number(msg.positionMs) || 0,
             updatedAtServerMs: Number(msg.updatedAtServerMs || msg.updatedAt) || Date.now(),
-            seqId: incomingSeq,
-            senderId: msg.senderId,
+            executeAtServerMs: typeof msg.executeAtServerMs === 'number' ? msg.executeAtServerMs : undefined,
+            seqId: incomingVersion,
+            stateSeq: incomingVersion,
+            stateVersion: incomingVersion,
+            actorId,
+            senderId: actorId,
           },
           msg.senderName
         );
@@ -394,10 +506,18 @@ class ListenTogetherRelay {
       }
 
       if (msg.type === 'PLAYBACK_STATE') {
-        const incomingSeq = Number(msg.seqId) || 0;
-        if (incomingSeq > 0 && incomingSeq <= this.latestSeqId) return;
-        this.latestSeqId = incomingSeq;
-        store.setSeqId(incomingSeq);
+        const incomingVersion = Number(msg.stateSeq ?? msg.stateVersion ?? msg.seqId) || 0;
+        const isHeartbeat = Boolean(msg.heartbeat);
+        if (incomingVersion > 0 && incomingVersion < this.latestSeqId) return;
+        if (!isHeartbeat && incomingVersion > 0 && incomingVersion === this.latestSeqId) {
+          return;
+        }
+        const actorId = String(msg.actorId ?? msg.senderId ?? '');
+        const isSelfEcho = Boolean(actorId && actorId === store.userId);
+        if (incomingVersion > this.latestSeqId) {
+          this.latestSeqId = incomingVersion;
+          store.setStateVersion(incomingVersion);
+        }
 
         const canonicalTrack = msg.track ? buildCanonicalJamTrack(msg.track) : undefined;
         store.setPlaybackState(
@@ -405,8 +525,7 @@ class ListenTogetherRelay {
           (Number(msg.positionMs) || 0) / 1000,
           canonicalTrack
         );
-        // Suppress local echo when server echoes back our own mutation
-        if (msg.senderId && msg.senderId === store.userId) {
+        if (isSelfEcho) {
           return;
         }
         this.dispatchSyncEvent(
@@ -416,10 +535,15 @@ class ListenTogetherRelay {
             isPlaying: Boolean(msg.isPlaying),
             positionMs: Number(msg.positionMs) || 0,
             trackId: msg.trackId,
-            heartbeat: Boolean(msg.heartbeat),
+            isSeek: Boolean(msg.isSeek),
+            heartbeat: isHeartbeat,
             updatedAtServerMs: Number(msg.updatedAtServerMs || msg.updatedAt) || Date.now(),
-            seqId: incomingSeq,
-            senderId: msg.senderId,
+            executeAtServerMs: typeof msg.executeAtServerMs === 'number' ? msg.executeAtServerMs : undefined,
+            seqId: incomingVersion,
+            stateSeq: incomingVersion,
+            stateVersion: incomingVersion,
+            actorId,
+            senderId: actorId,
           },
           msg.senderName
         );
@@ -517,7 +641,7 @@ class ListenTogetherRelay {
     store.setConnecting(true);
 
     this.openConnection(cleanCode, effectiveName);
-    toast.success(`Joining Jam room: ${cleanCode}`);
+    toast.success(`Joining Wavelength: ${cleanCode}`);
     return true;
   }
 
@@ -534,33 +658,13 @@ class ListenTogetherRelay {
 
   private lastPlaybackSendKey = '';
   private lastPlaybackSendAt = 0;
+  private lastSeekSentAt = 0;
   private lastTrackSendId = '';
   private lastTrackSendAt = 0;
 
-  sendAction(action: JamActionType, payload: any) {
+  private dispatchPlaybackActionNow(action: JamActionType, payload: any) {
     const store = useListenTogetherStore.getState();
     if (!store.isInRoom || !store.roomCode) return;
-    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
-    if (!canControlRoom) return;
-
-    if (action === 'TRACK_CHANGE' && payload?.track) {
-      const track = buildCanonicalJamTrack(payload.track);
-      if (!track) return;
-      const now = Date.now();
-      if (track.id === this.lastTrackSendId && now - this.lastTrackSendAt < 350) {
-        return;
-      }
-      this.lastTrackSendId = track.id;
-      this.lastTrackSendAt = now;
-      store.recordJamPlayedTrack(track.id);
-      this.sendRaw({
-        type: 'TRACK_CHANGE',
-        track,
-        isPlaying: payload.isPlaying !== undefined ? Boolean(payload.isPlaying) : true,
-        positionMs: Math.max(0, Math.round((Number(payload?.position) || 0) * 1000)),
-      });
-      return;
-    }
 
     const rawPosSec =
       typeof payload?.position === 'number'
@@ -576,13 +680,15 @@ class ListenTogetherRelay {
         ? false
         : typeof payload?.isPlaying === 'boolean'
         ? payload.isPlaying
-        : true;
+        : usePlayerStore.getState().isPlaying;
 
-    const dedupeKey = `${action}:${isPlaying}:${payload?.trackId || ''}`;
+    const isHeartbeat = Boolean(payload?.heartbeat);
+    const isSeek = action === 'SEEK' || Boolean(payload?.isSeek);
     const now = Date.now();
+    const dedupeKey = `${action}:${isPlaying}:${payload?.trackId || ''}`;
     if (
-      action !== 'SEEK' &&
-      !payload?.heartbeat &&
+      !isSeek &&
+      !isHeartbeat &&
       dedupeKey === this.lastPlaybackSendKey &&
       now - this.lastPlaybackSendAt < 180
     ) {
@@ -590,15 +696,99 @@ class ListenTogetherRelay {
     }
     this.lastPlaybackSendKey = dedupeKey;
     this.lastPlaybackSendAt = now;
+    if (isSeek) {
+      this.lastSeekSentAt = now;
+    }
+
+    const actionSeq = isHeartbeat ? undefined : this.nextActionSeq();
+    const estServerNow = now + (store.clockOffsetMs || 0);
 
     this.sendRaw({
       type: 'PLAYBACK_STATE',
       isPlaying,
       positionMs,
       trackId: payload?.trackId,
-      heartbeat: Boolean(payload?.heartbeat),
+      isSeek,
+      heartbeat: isHeartbeat,
+      stateSeq: store.stateVersion || this.latestSeqId,
+      stateVersion: store.stateVersion || this.latestSeqId,
       expectedSeqId: payload?.expectedSeqId ?? this.latestSeqId,
+      ...(actionSeq !== undefined
+        ? {
+            actionSeq,
+            executeAtServerMs: Math.round(estServerNow + 120),
+          }
+        : {}),
     });
+  }
+
+  sendAction(action: JamActionType, payload: any) {
+    const store = useListenTogetherStore.getState();
+    if (!store.isInRoom || !store.roomCode) return;
+    const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
+    if (!canControlRoom) return;
+
+    if (action === 'TRACK_CHANGE' && payload?.track) {
+      const track = buildCanonicalJamTrack(payload.track);
+      if (!track) return;
+      const now = Date.now();
+      if (track.id === this.lastTrackSendId && now - this.lastTrackSendAt < 350) {
+        return;
+      }
+      if (this.seekCoalesceTimer) {
+        clearTimeout(this.seekCoalesceTimer);
+        this.seekCoalesceTimer = null;
+        this.pendingSeekPayload = null;
+      }
+      this.lastTrackSendId = track.id;
+      this.lastTrackSendAt = now;
+      store.recordJamPlayedTrack(track.id);
+      const actionSeq = this.nextActionSeq();
+      const estServerNow = now + (store.clockOffsetMs || 0);
+      this.sendRaw({
+        type: 'TRACK_CHANGE',
+        track,
+        isPlaying: payload.isPlaying !== undefined ? Boolean(payload.isPlaying) : true,
+        positionMs: Math.max(0, Math.round((Number(payload?.position) || 0) * 1000)),
+        actionSeq,
+        stateSeq: store.stateVersion || this.latestSeqId,
+        stateVersion: store.stateVersion || this.latestSeqId,
+        executeAtServerMs: Math.round(estServerNow + 120),
+      });
+      return;
+    }
+
+    // Coalesce rapid seeks (150ms throttle + trailing flush) so scrubbing never floods peers
+    if (action === 'SEEK' || Boolean(payload?.isSeek)) {
+      const now = Date.now();
+      this.pendingSeekPayload = { action, payload };
+      const elapsed = now - this.lastSeekSentAt;
+      if (elapsed >= 150 && !this.seekCoalesceTimer) {
+        const current = this.pendingSeekPayload;
+        this.pendingSeekPayload = null;
+        this.dispatchPlaybackActionNow(current.action, current.payload);
+        return;
+      }
+      if (this.seekCoalesceTimer) {
+        clearTimeout(this.seekCoalesceTimer);
+      }
+      this.seekCoalesceTimer = setTimeout(() => {
+        this.seekCoalesceTimer = null;
+        const latest = this.pendingSeekPayload;
+        this.pendingSeekPayload = null;
+        if (latest) {
+          this.dispatchPlaybackActionNow(latest.action, latest.payload);
+        }
+      }, Math.max(25, 150 - Math.min(150, elapsed)));
+      return;
+    }
+
+    if (this.seekCoalesceTimer) {
+      clearTimeout(this.seekCoalesceTimer);
+      this.seekCoalesceTimer = null;
+      this.pendingSeekPayload = null;
+    }
+    this.dispatchPlaybackActionNow(action, payload);
   }
 
   private toPlayableTrack(jamTrack: JamTrack): Track {
@@ -637,7 +827,7 @@ class ListenTogetherRelay {
     if (!store.isInRoom || !store.roomCode) return false;
     const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
     if (!canControlRoom) {
-      toast.info('Host-only control is active in this room.');
+      toast.info('Host-only control is active in this Wavelength room.');
       return false;
     }
     const canonical = buildCanonicalJamTrack(track);
@@ -653,18 +843,19 @@ class ListenTogetherRelay {
     if (!store.isInRoom || !store.roomCode) return false;
     const canControlRoom = store.isHost || store.allowGuestControl || store.controlMode === 'shared';
     if (!canControlRoom) {
-      toast.info('Host-only control is active in this room.');
+      toast.info('Host-only control is active in this Wavelength room.');
       return false;
     }
     const canonical = buildCanonicalJamTrack(track);
     if (!canonical) return false;
-    const prevLen = store.jamQueue.length;
     const item = this.buildQueueItem(canonical);
     store.setJamQueue([item, ...store.jamQueue]);
-    this.sendRaw({ type: 'QUEUE_ADD', track: canonical });
-    if (prevLen > 0) {
-      this.sendRaw({ type: 'QUEUE_REORDER', fromIndex: prevLen, toIndex: 0 });
-    }
+    this.sendRaw({
+      type: 'QUEUE_ADD',
+      track: canonical,
+      atFront: true,
+      queueItemId: item.queueItemId,
+    });
     return true;
   }
 
@@ -879,7 +1070,7 @@ class ListenTogetherRelay {
     this.latestSeqId = 0;
     this.closeSocket(true);
     useListenTogetherStore.getState().leaveRoom();
-    toast.info('Left Jam session.');
+    toast.info('Left Wavelength.');
   }
 }
 

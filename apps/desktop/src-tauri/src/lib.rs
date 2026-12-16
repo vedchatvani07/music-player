@@ -677,6 +677,8 @@ async fn update_tray_menu(
 
 #[tauri::command]
 async fn exit_app(app: tauri::AppHandle) -> Result<(), String> {
+    let _ = app.emit("melo-cloud-flush", ());
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
     auro_overlay::destroy_auro_overlay(&app);
     app.exit(0);
     Ok(())
@@ -961,69 +963,79 @@ async fn ensure_fresh_ytdlp(app: &tauri::AppHandle) -> Option<PathBuf> {
 }
 
 fn resolve_ytdlp_binary_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    // 1. %APPDATA% writable copy
+    let bin_names: &[&str] = if cfg!(target_os = "windows") {
+        &["yt-dlp.exe", "yt-dlp-x86_64-pc-windows-msvc.exe"]
+    } else if cfg!(target_os = "macos") {
+        &[
+            "yt-dlp",
+            "yt-dlp-aarch64-apple-darwin",
+            "yt-dlp-universal-apple-darwin",
+            "yt-dlp-x86_64-apple-darwin",
+        ]
+    } else {
+        &["yt-dlp", "yt-dlp-x86_64-unknown-linux-gnu"]
+    };
+
+    // 1. Writable app_data_dir copy
     if let Ok(app_data) = app.path().app_data_dir() {
-        let p = app_data.join("yt-dlp.exe");
-        if p.exists() {
-            return Ok(p);
+        for name in bin_names {
+            let p = app_data.join(name);
+            if p.exists() {
+                return Ok(p);
+            }
         }
     }
 
-    // 2. Beside running executable (yt-dlp.exe)
+    // 2. Beside running executable & binaries/
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(parent) = exe_path.parent() {
-            let p1 = parent.join("yt-dlp.exe");
-            if p1.exists() {
-                return Ok(p1);
+            for name in bin_names {
+                let p = parent.join(name);
+                if p.exists() {
+                    return Ok(p);
+                }
+                let p_sub = parent.join("binaries").join(name);
+                if p_sub.exists() {
+                    return Ok(p_sub);
+                }
+            }
+            if cfg!(target_os = "macos") {
+                if let Some(contents) = parent.parent() {
+                    for name in bin_names {
+                        let mac_res = contents.join("Resources").join("binaries").join(name);
+                        if mac_res.exists() {
+                            return Ok(mac_res);
+                        }
+                    }
+                }
             }
         }
     }
 
-    // 3. Beside running executable (yt-dlp-x86_64-pc-windows-msvc.exe or in binaries/)
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(parent) = exe_path.parent() {
-            let p2 = parent.join("yt-dlp-x86_64-pc-windows-msvc.exe");
-            if p2.exists() {
-                return Ok(p2);
-            }
-            let p3 = parent.join("binaries").join("yt-dlp-x86_64-pc-windows-msvc.exe");
-            if p3.exists() {
-                return Ok(p3);
-            }
-            let p4 = parent.join("binaries").join("yt-dlp.exe");
-            if p4.exists() {
-                return Ok(p4);
-            }
-        }
-    }
-
-    // 4. Resource directory
+    // 3. Tauri Resource directory
     if let Ok(res_dir) = app.path().resource_dir() {
-        let r1 = res_dir.join("binaries").join("yt-dlp-x86_64-pc-windows-msvc.exe");
-        if r1.exists() {
-            return Ok(r1);
-        }
-        let r2 = res_dir.join("yt-dlp.exe");
-        if r2.exists() {
-            return Ok(r2);
-        }
-        let r3 = res_dir.join("yt-dlp-x86_64-pc-windows-msvc.exe");
-        if r3.exists() {
-            return Ok(r3);
-        }
-        let r4 = res_dir.join("binaries").join("yt-dlp.exe");
-        if r4.exists() {
-            return Ok(r4);
+        for name in bin_names {
+            let r_sub = res_dir.join("binaries").join(name);
+            if r_sub.exists() {
+                return Ok(r_sub);
+            }
+            let r_root = res_dir.join(name);
+            if r_root.exists() {
+                return Ok(r_root);
+            }
         }
     }
 
-    // 5. Dev project path
-    let dev_bin = PathBuf::from(r"g:\music-player\apps\desktop\src-tauri\binaries\yt-dlp-x86_64-pc-windows-msvc.exe");
-    if dev_bin.exists() {
-        return Ok(dev_bin);
+    // 4. Dev project fallback
+    #[cfg(target_os = "windows")]
+    {
+        let dev_bin = PathBuf::from(r"g:\music-player\apps\desktop\src-tauri\binaries\yt-dlp-x86_64-pc-windows-msvc.exe");
+        if dev_bin.exists() {
+            return Ok(dev_bin);
+        }
     }
 
-    Err("yt-dlp.exe not found in any expected directory".to_string())
+    Err("yt-dlp binary not found in any expected directory".to_string())
 }
 
 fn find_ytdlp_bin(app: &tauri::AppHandle) -> Option<PathBuf> {
@@ -2658,7 +2670,8 @@ async fn get_search_suggestions(query: String) -> Result<Vec<String>, String> {
 
 #[tauri::command]
 async fn search_ytdlp(app: tauri::AppHandle, query: String, limit: Option<usize>) -> Result<Vec<YtDlpSearchResult>, String> {
-    let bin_path = find_ytdlp_bin(&app).unwrap_or_else(|| PathBuf::from("yt-dlp.exe"));
+    let fallback_bin = if cfg!(target_os = "windows") { "yt-dlp.exe" } else { "yt-dlp" };
+    let bin_path = find_ytdlp_bin(&app).unwrap_or_else(|| PathBuf::from(fallback_bin));
     let n = limit.unwrap_or(10);
     let search_arg = format!("ytsearch{}:{}", n, query);
 
@@ -2697,7 +2710,8 @@ async fn search_ytdlp(app: tauri::AppHandle, query: String, limit: Option<usize>
 
 #[tauri::command]
 async fn import_ytdlp_playlist(app: tauri::AppHandle, url: String) -> Result<YtDlpPlaylistResult, String> {
-    let bin_path = find_ytdlp_bin(&app).unwrap_or_else(|| PathBuf::from("yt-dlp.exe"));
+    let fallback_bin = if cfg!(target_os = "windows") { "yt-dlp.exe" } else { "yt-dlp" };
+    let bin_path = find_ytdlp_bin(&app).unwrap_or_else(|| PathBuf::from(fallback_bin));
 
     let mut cmd = std::process::Command::new(bin_path);
     cmd.args(&[
@@ -2910,6 +2924,8 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
@@ -3057,9 +3073,11 @@ pub fn run() {
                         };
 
                         if close_to_tray == "true" {
+                            let _ = app_handle.emit("melo-cloud-flush", ());
                             api.prevent_close();
                             let _ = window_clone.hide();
                         } else {
+                            let _ = app_handle.emit("melo-cloud-flush", ());
                             auro_overlay::destroy_auro_overlay(&app_handle);
                         }
                     } else if let tauri::WindowEvent::Destroyed = event {
@@ -3118,8 +3136,13 @@ pub fn run() {
                                 auro_overlay::toggle_auro_overlay(app);
                             }
                             "quit" => {
-                                auro_overlay::destroy_auro_overlay(app);
-                                app.exit(0);
+                                let _ = app.emit("melo-cloud-flush", ());
+                                let app_quit = app.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                                    auro_overlay::destroy_auro_overlay(&app_quit);
+                                    app_quit.exit(0);
+                                });
                             }
                             "play_pause" => {
                                 let _ = app.emit("tray-play-pause", ());
@@ -3287,7 +3310,12 @@ pub fn run() {
             rec_candidates::fetch_similar_tracks,
             screensaver_bridge::update_screensaver_state,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                let _ = app_handle.emit("melo-cloud-flush", ());
+            }
+        });
 }
 

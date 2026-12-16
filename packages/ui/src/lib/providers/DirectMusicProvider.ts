@@ -279,8 +279,9 @@ export async function fetchJioSaavnApi(url: string): Promise<any> {
       'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
       'Referer': 'https://www.jiosaavn.com/',
       'Accept': 'application/json, text/plain, */*',
+      'Connection': 'keep-alive',
     },
-    signal: AbortSignal.timeout(4000),
+    signal: AbortSignal.timeout(3500),
   });
   if (res.ok) {
     try {
@@ -401,6 +402,8 @@ function formatJioSaavnTrack(item: any): Track | null {
       : undefined,
     albumArt: highResArt,
     duration,
+    language:
+      String(item.language || item.more_info?.language || '').trim().toLowerCase() || undefined,
     provider: 'jiosaavn',
     audioUrl: '',
   };
@@ -1760,26 +1763,38 @@ export class DirectMusicProvider {
     const trackId = track.providerTrackId || track.id;
     const title = track.title?.trim();
     const artist = track.artist?.trim() || '';
+    const metaCacheKey = title
+      ? `meta:${title.toLowerCase()}|${artist.split(/[,&/]/)[0]?.trim().toLowerCase() || ''}`
+      : '';
 
-    // Fast-path 0ms: Check direct cache
-    if (trackId && directAudioCache.has(trackId)) {
-      const cached = directAudioCache.get(trackId)!;
-      if (Date.now() < cached.expires) {
-        return cached.url;
+    // Fast-path 0ms: Check direct 30-min cache by trackId or title+artist metadata key
+    for (const key of [trackId, track.id, track.providerTrackId, metaCacheKey]) {
+      if (key && directAudioCache.has(key)) {
+        const cached = directAudioCache.get(key)!;
+        if (Date.now() < cached.expires) {
+          return cached.url;
+        }
+        directAudioCache.delete(key);
       }
     }
 
     const timeoutPromise = new Promise<null>((resolve) =>
       setTimeout(() => {
         resolve(null);
-      }, 5000)
+      }, 3000)
     );
 
     const resolveInternal = async (): Promise<string | null> => {
       // Check if we already have the encrypted media URL in memory
       let encryptedMediaUrl = trackId ? encryptedMediaUrlMap.get(trackId) : undefined;
+      if (!encryptedMediaUrl && track.id) {
+        encryptedMediaUrl = encryptedMediaUrlMap.get(track.id);
+      }
       if (!encryptedMediaUrl && track.providerTrackId) {
         encryptedMediaUrl = encryptedMediaUrlMap.get(track.providerTrackId);
+      }
+      if (!encryptedMediaUrl && metaCacheKey) {
+        encryptedMediaUrl = encryptedMediaUrlMap.get(metaCacheKey);
       }
 
       // If not cached, search JioSaavn for the encrypted media URL
@@ -1817,6 +1832,7 @@ export class DirectMusicProvider {
                 if (enc) {
                   encryptedMediaUrl = enc;
                   if (trackId) encryptedMediaUrlMap.set(trackId, enc);
+                  if (metaCacheKey) encryptedMediaUrlMap.set(metaCacheKey, enc);
                   break;
                 }
               }
@@ -1827,13 +1843,17 @@ export class DirectMusicProvider {
         }
       }
 
-      // Decrypt or generate 320kbps direct CDN URL
+      // Decrypt or generate 320kbps direct CDN URL (30-min cache TTL)
+      const cacheExpiresAt = Date.now() + 30 * 60 * 1000;
       if (encryptedMediaUrl) {
         // Fast-path: Pure DES-ECB in 0ms!
         const directDecrypted = decryptJioSaavnMediaUrl(encryptedMediaUrl);
         if (directDecrypted) {
           if (trackId) {
-            directAudioCache.set(trackId, { url: directDecrypted, expires: Date.now() + 24 * 60 * 60 * 1000 });
+            directAudioCache.set(trackId, { url: directDecrypted, expires: cacheExpiresAt });
+          }
+          if (metaCacheKey) {
+            directAudioCache.set(metaCacheKey, { url: directDecrypted, expires: cacheExpiresAt });
           }
           return directDecrypted;
         }
@@ -1848,12 +1868,18 @@ export class DirectMusicProvider {
               const u = new URL(authUrl);
               const cleanCdnUrl = `https://aac.saavncdn.com${u.pathname}`;
               if (trackId) {
-                directAudioCache.set(trackId, { url: cleanCdnUrl, expires: Date.now() + 24 * 60 * 60 * 1000 });
+                directAudioCache.set(trackId, { url: cleanCdnUrl, expires: cacheExpiresAt });
+              }
+              if (metaCacheKey) {
+                directAudioCache.set(metaCacheKey, { url: cleanCdnUrl, expires: cacheExpiresAt });
               }
               return cleanCdnUrl;
             } catch {
               if (trackId) {
-                directAudioCache.set(trackId, { url: authUrl, expires: Date.now() + 2 * 60 * 60 * 1000 });
+                directAudioCache.set(trackId, { url: authUrl, expires: cacheExpiresAt });
+              }
+              if (metaCacheKey) {
+                directAudioCache.set(metaCacheKey, { url: authUrl, expires: cacheExpiresAt });
               }
               return authUrl;
             }

@@ -1,6 +1,18 @@
 /* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
-import React, { Component, ReactNode, useEffect } from "react";
-import { MainLayout, Providers, useNavigationStore, useAuthStore, useLocalMusicStore, api, sqliteGetSetting, AuroOverlayApp } from "@melo/ui";
+import React, { Component, ReactNode, useEffect, useState } from "react";
+import {
+  MainLayout,
+  Providers,
+  PrivacyPolicyModal,
+  hasAcceptedMeloPolicy,
+  checkDesktopForUpdates,
+  useNavigationStore,
+  useAuthStore,
+  useLocalMusicStore,
+  api,
+  sqliteGetSetting,
+  AuroOverlayApp,
+} from "@melo/ui";
 import { HomePage } from "./pages/HomePage";
 import { SearchPage } from "./pages/SearchPage";
 import { LibraryPage } from "./pages/LibraryPage";
@@ -16,7 +28,7 @@ import { NowPlayingPage } from "./pages/NowPlayingPage";
 import { LyricsPage } from "./pages/LyricsPage";
 import { LoginPage } from "./pages/LoginPage";
 import { AnimatePresence, motion } from "framer-motion";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 import "./App.css";
 
 class AppErrorBoundary extends Component<
@@ -145,6 +157,37 @@ function App() {
 
   const { token, user, setAuth, updateUser } = useAuthStore();
   const navigate = useNavigationStore((s) => s.navigate);
+  const [policyAccepted, setPolicyAccepted] = useState<boolean>(() => hasAcceptedMeloPolicy());
+
+  useEffect(() => {
+    if (!policyAccepted) return;
+    const timer = setTimeout(() => {
+      checkDesktopForUpdates({ manual: false })
+        .then((handle) => {
+          if (!handle.available) return;
+          toast.info(`MELØ v${handle.version || 'update'} is ready`, {
+            duration: 12000,
+            action: {
+              label: 'Update Now',
+              onClick: () => {
+                const id = toast.loading('Downloading update...');
+                handle
+                  .install((pct) => {
+                    if (pct !== null) {
+                      toast.loading(`Downloading update... ${pct}%`, { id });
+                    }
+                  })
+                  .catch(() => {
+                    toast.error('Could not install update right now.', { id });
+                  });
+              },
+            },
+          });
+        })
+        .catch(() => {});
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [policyAccepted]);
 
   useEffect(() => {
     // Check if user has an existing saved session
@@ -203,11 +246,19 @@ function App() {
 
   return (
     <Providers>
-      <AppErrorBoundary resetKey={currentPath}>
-        <MainLayout>
-          <AppRouter />
-        </MainLayout>
-      </AppErrorBoundary>
+      {!policyAccepted ? (
+        <PrivacyPolicyModal
+          isOpen
+          isGate
+          onAccept={() => setPolicyAccepted(true)}
+        />
+      ) : (
+        <AppErrorBoundary resetKey={currentPath}>
+          <MainLayout>
+            <AppRouter />
+          </MainLayout>
+        </AppErrorBoundary>
+      )}
       <Toaster 
         theme="dark" 
         position="top-center"

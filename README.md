@@ -4,58 +4,53 @@
 
 **Listen Differently.**
 
-A clean, modern desktop music player — **100% free**, with **zero ads**, **zero logins**, and **zero subscriptions**.
+A local-first desktop & mobile music player for **Windows, macOS & Android** — **100% free**, with **zero ads**, **zero subscriptions**, and **instant offline & synced playback**.
 
-[![Latest Release](https://img.shields.io/github/v/release/vedchatvani07/music-player?style=for-the-badge&label=Download&color=1DB954)](https://github.com/vedchatvani07/music-player/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-0078D6?style=for-the-badge)](https://github.com/vedchatvani07/music-player/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/vedchatvani07/music-player?style=for-the-badge&label=Download%20v1.0.0&color=1DB954)](https://github.com/vedchatvani07/music-player/releases/latest)
+[![Platforms](https://img.shields.io/badge/Platforms-Windows%20%7C%20macOS%20%7C%20Android-0078D6?style=for-the-badge)](https://github.com/vedchatvani07/music-player/releases/latest)
 
 </div>
 
 ---
 
-## Download & Install (Windows)
+## Download & Install
 
-1. Head to the [**Latest Release**](https://github.com/vedchatvani07/music-player/releases/latest) page.
-2. Download **`MELO_setup.exe`** from the **Assets** section.
-3. Double-click the installer to set up MELØ.
+Grab installers for your devices on the [**Latest Release**](https://github.com/vedchatvani07/music-player/releases/latest) page:
 
-> **Note:** Because MELØ is an independent open-source app, Windows Defender SmartScreen may appear on first launch. Click **More info** → **Run anyway** to continue.
-
----
-
-## Highlights
-
-- **Stream & Offline Listening:** Play millions of tracks instantly, download favorites for offline playback, or listen to your own local music files.
-- **Live Radio:** Explore live radio stations across moods, genres, and countries right from the **Radio** tab.
-- **Seamless Transitions:** Built-in crossfade keeps your playlists flowing smoothly from one song to the next.
-- **Smart Library & Stats:** Organize playlists, pin favorites, rediscover forgotten tracks, and view your listening history in **Stats & Wrapped**.
-- **Listen Together:** Share sessions and listen along with friends in real time.
-- **Fast & Minimal:** Native desktop performance with a clean, distraction-free interface.
+- **Windows (x64):** Download **`MELØ_setup.exe`** and run the installer. *(If Windows Defender SmartScreen appears on first launch, click **More info** → **Run anyway**.)*
+- **macOS (Universal Apple Silicon & Intel):** Download **`MELØ_universal.dmg`**, drag **MELØ** to Applications.
+- **Android (ARM64):** Download **`app-release.apk`** and install. Both Desktop and Android include automatic release update checks.
 
 ---
 
-## Keyboard Shortcuts
+## Key Features
 
-| Key | Action |
-| :--- | :--- |
-| `Space` | Play / Pause |
-| `Arrow Up` / `Arrow Down` | Navigate search suggestions |
-| `Enter` | Select / Play highlighted result |
-| `Esc` | Close active popup or search |
+- **Stream & Offline Downloads:** Instant playback with smart caching, one-tap offline downloads, and local device audio scanning.
+- **Wavelength:** Shared listening rooms connecting Desktop and Android listeners in real time with shared queues and low-latency playback sync.
+- **MELØ Cloud Sync (Optional):** Sign in optionally to synchronize favorites, followed artists, playlists, music taste preferences, and lyric styles across all your devices.
+- **OLED Cinema Mode & Living Cover:** Animated ambient artwork paired with 13 interactive synced lyric styles and AURØ edge ambience on Desktop.
+- **Local Privacy:** Zero ads, zero behavioral analytics, and full offline library retention even if you sign out.
 
 ---
 
-<details>
-<summary><strong>For Developers — Tech Stack & Local Setup</strong></summary>
+## For Developers
 
-### Tech Stack
-- **Desktop Shell & Backend:** Tauri (Rust)
-- **Frontend:** React, TypeScript, Vite, Tailwind CSS
+### Workspace Layout
+- `apps/desktop` — Tauri v2 + Rust audio/SQLite backend & React frontend
+- `packages/ui` — Shared React UI components, Cloud Sync client, and Wavelength relay
+- `apps/mobile` — Pure Dart / Flutter pitch-black OLED Android app (`just_audio`, `audio_service`, Drift SQLite)
+- `workers/jam-room` — Cloudflare Worker + Durable Object Wavelength relay + D1 Cloud Sync API
 
-### Running Locally
+### Local Commands
 ```bash
-# 1. Install dependencies
-npm install
+# Desktop UI tests, typecheck & Vite build
+npm install --workspaces --include-workspace-root --ignore-scripts
+npm run test:ui
+npm --workspace=apps/desktop run build
 
-# 2. Start the desktop app in development mode
-npm run tauri dev --prefix apps/desktop
+# Cloudflare Worker tests & deploy dry-run
+cd workers/jam-room && npx vitest run && npx wrangler deploy --dry-run
+
+# Mobile static analysis & tests
+cd apps/mobile && flutter analyze --no-fatal-infos && flutter test
+```

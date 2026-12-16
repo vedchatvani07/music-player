@@ -435,13 +435,13 @@ export class YoutubeStreamProvider {
 
     const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
 
-    // Stage 0: Check in-memory session cache (< 25 min old) with multi-key alias lookup (0ms instant return!)
+    // Stage 0: Check in-memory session cache (< 30 min old) with multi-key alias lookup (0ms instant return!)
     if (!options?.forceRefresh) {
       const idCandidates = [trackId, strippedYtId, `yt-${strippedYtId}`, track.id, track.providerTrackId].filter(Boolean) as string[];
       for (const cid of idCandidates) {
         if (this.memoryCache.has(cid)) {
           const cached = this.memoryCache.get(cid)!;
-          if (Date.now() - cached.timestamp < 25 * 60 * 1000) {
+          if (Date.now() - cached.timestamp < 30 * 60 * 1000) {
             if (!isTauri || !cached.url.includes('googlevideo.com')) {
               return {
                 streamUrl: cached.url,
@@ -467,7 +467,7 @@ export class YoutubeStreamProvider {
       sanitizedTrack.streamUrl = undefined;
     }
 
-    // Stage 0.2: Direct JioSaavn CDN Check (5000ms strict timeout)
+    // Stage 0.2: Direct JioSaavn CDN Check (capped to 3000ms for snappy YT fallback)
     const directCdnPromise = !ProviderCircuitBreaker.canExecute('jiosaavn')
       ? Promise.resolve(null)
       : withTimeout(
@@ -485,7 +485,7 @@ export class YoutubeStreamProvider {
             ProviderCircuitBreaker.recordFailure('jiosaavn');
             return null;
           })(),
-          5000,
+          3000,
           null
         );
 
@@ -493,10 +493,10 @@ export class YoutubeStreamProvider {
     let resolvedVideoId = hasValidYoutubeId ? strippedYtId : '';
 
     if (hasValidYoutubeId) {
-      // Direct YouTube Music ID: Try JioSaavn direct CDN first (5000ms timeout)
-      // If JioSaavn resolves with 320k CDN, return immediately and NEVER spawn yt-dlp!
+      // Give fast JioSaavn 320k CDN an 1800ms head start before launching yt-dlp in parallel,
+      // eliminating 5s sequential dead-wait on YT-only tracks while still skipping yt-dlp on hits!
       if (ProviderCircuitBreaker.canExecute('jiosaavn')) {
-        const fastCdn = await directCdnPromise;
+        const fastCdn = await withTimeout(directCdnPromise, 1800, null);
         if (fastCdn) {
           const playableUrl = (await toPlayableStreamUrl(fastCdn)) || fastCdn;
           if (trackId) this.memoryCache.set(trackId, { url: playableUrl, timestamp: Date.now() });
@@ -508,7 +508,7 @@ export class YoutubeStreamProvider {
         }
       }
 
-      // If JioSaavn did not resolve, proceed to yt-dlp
+      // Launch yt-dlp alongside any remaining directCdnPromise (whichever succeeds first wins!)
       if (isTauri && ProviderCircuitBreaker.canExecute('ytdlp')) {
         const ytdlpPromise = withTimeout(
           (async () => {
@@ -535,9 +535,31 @@ export class YoutubeStreamProvider {
             ProviderCircuitBreaker.recordFailure('ytdlp');
             return null;
           })(),
-          14000,
+          12000,
           null
         );
+
+        const raceWinner = await Promise.race<StreamResolutionResult | null>([
+          directCdnPromise.then(async (fastCdn) => {
+            if (!fastCdn) return null;
+            const playableUrl = (await toPlayableStreamUrl(fastCdn)) || fastCdn;
+            if (trackId) this.memoryCache.set(trackId, { url: playableUrl, timestamp: Date.now() });
+            return {
+              streamUrl: playableUrl,
+              source: 'jiosaavn-direct' as const,
+              format: 'mp4/320k',
+            };
+          }),
+          ytdlpPromise.then((url) => {
+            if (!url) return null;
+            return {
+              streamUrl: url,
+              source: 'local-daemon' as const,
+              format: 'm4a/audio',
+            };
+          }),
+        ]);
+        if (raceWinner) return raceWinner;
 
         ytdlpUrl = await ytdlpPromise;
         if (ytdlpUrl) {

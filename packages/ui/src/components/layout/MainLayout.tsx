@@ -18,10 +18,13 @@ import { THEME_PALETTES, colorToRgba } from '../../lib/themePalettes';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { sqliteGetSetting } from '../../lib/sqliteBridge';
 import { ListenTogetherModal } from '../sync/ListenTogetherModal';
+import { CloudSyncModal } from '../sync/CloudSyncModal';
 import { FloatingReactionOverlay } from '../sync/FloatingReactionOverlay';
 import { useListenTogetherSync } from '../../hooks/useListenTogetherSync';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import { useCloudSyncStore } from '../../store/useCloudSyncStore';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
+import { useQueryClient } from '@tanstack/react-query';
 import { initDownloadProgressListener } from '../../store/useDownloadProgressStore';
 import { useAuroStore } from '../../store/useAuroStore';
 import { useAuroAudioTap } from '../../hooks/useAuroAudioTap';
@@ -61,6 +64,58 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
 
   // Sync live playback + synced lyrics to localhost-only screensaver bridge
   useScreensaverBridgeSync();
+
+  const queryClient = useQueryClient();
+
+  // Optional MELØ Cloud Sync lifecycle (auto pull on open, dirty flush on close)
+  useEffect(() => {
+    const store = useCloudSyncStore.getState();
+    store.syncOnOpen().catch(() => {});
+
+    const onBeforeUnload = () => {
+      useCloudSyncStore.getState().flushOnClose().catch(() => {});
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        useCloudSyncStore.getState().flushOnClose().catch(() => {});
+      }
+    };
+    const onMetaChanged = () => {
+      useCloudSyncStore.getState().refreshMeta();
+    };
+    const onSyncApplied = () => {
+      queryClient.invalidateQueries({ queryKey: ['favorites'] });
+      queryClient.invalidateQueries({ queryKey: ['playlists'] });
+      useCloudSyncStore.getState().refreshMeta();
+    };
+    let unlistenFlush: (() => void) | null = null;
+    const isTauri = Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+    if (isTauri) {
+      import('@tauri-apps/api/event')
+        .then(({ listen }) =>
+          listen('melo-cloud-flush', () => {
+            useCloudSyncStore.getState().flushOnClose().catch(() => {});
+          })
+        )
+        .then((fn) => {
+          unlistenFlush = fn;
+        })
+        .catch(() => {});
+    }
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('melo_cloud_sync_meta_changed', onMetaChanged);
+    window.addEventListener('melo_cloud_sync_applied', onSyncApplied);
+    return () => {
+      unlistenFlush?.();
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('melo_cloud_sync_meta_changed', onMetaChanged);
+      window.removeEventListener('melo_cloud_sync_applied', onSyncApplied);
+    };
+  }, [queryClient]);
 
   // Activate real-time synced playback for Listen Together / Jam sessions
   useListenTogetherSync();
@@ -141,7 +196,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
         }
         const savedSponsorBlock = await sqliteGetSetting('melo_sponsorblock_enabled');
         if (savedSponsorBlock !== null) {
-          useUIStore.getState().setSponsorBlockEnabled(savedSponsorBlock !== 'false');
+          useUIStore.getState().setSponsorBlockEnabled(savedSponsorBlock === 'true');
         }
         const savedLosslessUrl = await sqliteGetSetting('melo_external_lossless_url');
         if (savedLosslessUrl) {
@@ -313,6 +368,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
       <QueueDrawer />
       <SettingsModal />
       <ListenTogetherModal />
+      <CloudSyncModal />
       <FloatingReactionOverlay />
 
       {/* AURØ In-Window Edge Lighting */}

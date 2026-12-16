@@ -14,9 +14,16 @@ import {
   Download,
   DownloadCloud,
   Disc,
+  Radio,
+  Ban,
 } from 'lucide-react';
 import { usePlayerStore, getTrackId, Track } from '../../store/usePlayerStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
+import {
+  startTrackRadio,
+  markTrackNotInterested,
+  undoTrackNotInterested,
+} from '../../lib/recEngine';
 import {
   useDownloadProgressStore,
   getActiveDownloadForTrack,
@@ -206,14 +213,14 @@ function TrackMenuPortal({
           triggerFly(e);
           playNext(track);
           if (canModifyJamQueue) {
-            toast.success(isJamInRoom ? 'Playing next in Jam Queue' : 'Playing next');
+            toast.success(isJamInRoom ? 'Playing next in Wavelength Queue' : 'Playing next');
           }
           onClose();
         }}
         className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left group cursor-pointer"
       >
         <CornerDownRight className="w-3.5 h-3.5 text-primary" />
-        <span>{isJamInRoom ? 'Play Next in Jam' : 'Play Next'}</span>
+        <span>{isJamInRoom ? 'Play Next in Wavelength' : 'Play Next'}</span>
       </button>
 
       <button
@@ -222,15 +229,29 @@ function TrackMenuPortal({
           triggerFly(e);
           addToQueue(track);
           if (canModifyJamQueue) {
-            toast.success(isJamInRoom ? 'Added to Jam Queue' : 'Added to queue');
+            toast.success(isJamInRoom ? 'Added to Wavelength Queue' : 'Added to queue');
           }
           onClose();
         }}
         className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
       >
         <ListPlus className="w-3.5 h-3.5 text-zinc-400" />
-        <span>{isJamInRoom ? 'Add to Jam Queue' : 'Add to Queue'}</span>
+        <span>{isJamInRoom ? 'Add to Wavelength Queue' : 'Add to Queue'}</span>
       </button>
+
+      {!isJamInRoom && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onClose();
+            void startTrackRadio(track);
+          }}
+          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+        >
+          <Radio className="w-3.5 h-3.5 text-cyan-400" />
+          <span>Start Radio</span>
+        </button>
+      )}
 
       {(track.albumId || (track.album && typeof track.album === 'object' && (track.album as any).id)) && (
         <button
@@ -366,6 +387,27 @@ function TrackMenuPortal({
       >
         <Plus className="w-3.5 h-3.5 text-zinc-400" />
         <span>Add to Playlist</span>
+      </button>
+
+      <button
+        onClick={(e) => {
+          e.stopPropagation();
+          const { undo } = markTrackNotInterested(track);
+          usePlayerStore.getState().dismissTrackFromQueue(track);
+          onClose();
+          toast('Removed from recommendations', {
+            action: {
+              label: 'Undo',
+              onClick: () => {
+                undoTrackNotInterested(undo);
+              },
+            },
+          });
+        }}
+        className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-rose-300 hover:bg-rose-500/10 transition-colors text-left cursor-pointer"
+      >
+        <Ban className="w-3.5 h-3.5 text-zinc-400" />
+        <span>Not Interested</span>
       </button>
 
       <div className="my-1 border-t border-white/10" />

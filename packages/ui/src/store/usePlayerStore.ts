@@ -5,6 +5,7 @@ import { filterRecommendedTracks } from '../lib/recommendationFilter';
 import { recordFeedback, normalizeArtistKey } from '../lib/recEngine';
 import { useListenTogetherStore } from './useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
+import type { TransitionMode } from '../lib/osmosisEngine';
 
 export interface Track {
   provider: string;
@@ -16,6 +17,7 @@ export interface Track {
   album?: string;
   albumId?: string;
   duration?: number;
+  language?: string;
   bpm?: number;
   genres?: string[];
   trackNumber?: number;
@@ -113,7 +115,9 @@ export interface PlayerState {
   preferredAudioProfile: AudioProfile;
   strictSourceMode: boolean;
   crossfadeDuration: number; // in seconds: 0 (off), 3, 5 (default), 7, 10
+  transitionMode: TransitionMode;
   queueSource: QueueSource | null;
+  vibeDirective: any | null;
   dominantColors: [string, string] | null; // Extracted from current track album art
 
   // Core Actions
@@ -134,16 +138,21 @@ export interface PlayerState {
   playPrevious: () => void; // Backward compatibility
   jumpToIndex: (index: number) => void;
   removeFromQueue: (index: number) => void;
+  dismissTrackFromQueue: (track: Track) => void;
   clearQueue: () => void;
   toggleShuffle: () => void;
   advanceToPreloadedTrack: (nextTrack: Track) => void;
   toggleRepeatMode: () => void;
   setRepeatMode: (mode: RepeatMode) => void;
   appendAutoplayTracks: (tracks: Track[]) => void;
+  replaceUpcomingAutoplayTracks: (tracks: Track[]) => void;
+  setVibeDirective: (directive: any | null) => void;
   reorderQueue: (startIndex: number, endIndex: number) => void;
   setIsPlaying: (playing: boolean) => void;
   setVolume: (volume: number) => void;
   setCrossfadeDuration: (seconds: number) => void;
+  setTransitionMode: (mode: TransitionMode) => void;
+  cycleTransitionMode: () => TransitionMode;
   toggleAutoplay: () => void;
   toggleLoudnessNormalization: () => void;
   setLoudnessNormalization: (enabled: boolean) => void;
@@ -214,7 +223,13 @@ export const usePlayerStore = create<PlayerState>()(
       preferredAudioProfile: 'studio_hd',
       strictSourceMode: true,
       crossfadeDuration: typeof initialSavedSession?.crossfadeDuration === 'number' ? initialSavedSession.crossfadeDuration : 5,
+      transitionMode:
+        typeof initialSavedSession?.crossfadeDuration === 'number' &&
+        initialSavedSession.crossfadeDuration === 0
+          ? 'off'
+          : 'osmosis',
   queueSource: null,
+  vibeDirective: null,
   dominantColors: null,
 
   setActiveStreamSource: (source) => set({ activeStreamSource: source }),
@@ -593,7 +608,11 @@ export const usePlayerStore = create<PlayerState>()(
       const seedArtist = currentTrack.artist || currentTrack.title || 'Trending Music';
       
       const applyTracks = (newTracks: Track[]) => {
-        const clean = filterRecommendedTracks(newTracks, { maxPerArtist: 4, maxPerArtwork: 1 });
+        const clean = filterRecommendedTracks(newTracks, {
+          maxPerArtist: 4,
+          maxPerArtwork: 1,
+          requireCleanRadio: true,
+        });
         if (!clean || clean.length === 0) return;
         appendAutoplayTracks(clean);
         const updatedQueue = get().queue;
@@ -696,6 +715,80 @@ export const usePlayerStore = create<PlayerState>()(
     });
   },
 
+  dismissTrackFromQueue: (track: Track) => {
+    const { queue, originalQueue, currentIndex, currentTrack, isAutoplayEnabled } = get();
+    const targetId = getTrackId(track);
+    if (!targetId) return;
+
+    const isMatch = (t: Track | null | undefined) => {
+      if (!t) return false;
+      const tid = getTrackId(t);
+      return tid === targetId || (t.providerTrackId && track.providerTrackId && t.providerTrackId === track.providerTrackId);
+    };
+
+    const wasCurrent = isMatch(currentTrack);
+    const filteredQueue: Track[] = [];
+    let adjustedCurrentIndex = -1;
+
+    queue.forEach((item, idx) => {
+      // Keep non-matching tracks; remove upcoming/past matches, and if current matches only remove after advancing or clearing
+      if (!isMatch(item) || (idx === currentIndex && wasCurrent)) {
+        if (idx === currentIndex) {
+          adjustedCurrentIndex = filteredQueue.length;
+        }
+        filteredQueue.push(item);
+      }
+    });
+
+    const filteredOriginal = originalQueue.filter((t) => !isMatch(t));
+
+    if (!wasCurrent) {
+      set({
+        queue: filteredQueue,
+        originalQueue: filteredOriginal,
+        currentIndex: filteredQueue.length === 0 ? -1 : adjustedCurrentIndex,
+      });
+      return;
+    }
+
+    // Current track itself was marked Not Interested: remove it too and advance cleanly
+    const remaining = filteredQueue.filter((_, idx) => idx !== adjustedCurrentIndex);
+    if (remaining.length > adjustedCurrentIndex && adjustedCurrentIndex >= 0) {
+      set({
+        queue: remaining,
+        originalQueue: filteredOriginal,
+        currentIndex: adjustedCurrentIndex,
+        currentTrack: remaining[adjustedCurrentIndex],
+        isPlaying: true,
+      });
+    } else if (remaining.length > 0) {
+      const nextIdx = Math.max(0, Math.min(adjustedCurrentIndex - 1, remaining.length - 1));
+      set({
+        queue: remaining,
+        originalQueue: filteredOriginal,
+        currentIndex: nextIdx,
+        currentTrack: remaining[nextIdx],
+        isPlaying: true,
+      });
+    } else if (!isAutoplayEnabled) {
+      set({
+        queue: [],
+        originalQueue: [],
+        currentIndex: -1,
+        currentTrack: null,
+        isPlaying: false,
+      });
+    } else {
+      // Autoplay will fetch a non-dismissed next track via nextTrack()
+      set({
+        queue: filteredQueue,
+        originalQueue: filteredOriginal,
+        currentIndex: adjustedCurrentIndex,
+      });
+      get().nextTrack();
+    }
+  },
+
   clearQueue: () => {
     const { currentTrack } = get();
     set({
@@ -775,6 +868,31 @@ export const usePlayerStore = create<PlayerState>()(
     });
   },
 
+  replaceUpcomingAutoplayTracks: (newTracks: Track[]) => {
+    set((state) => {
+      const headEnd = state.currentIndex >= 0 ? state.currentIndex + 1 : 0;
+      const head = state.queue.slice(0, headEnd);
+      const manualUpcoming = state.queue.slice(headEnd).filter((t) => !t.isAutoplay);
+      const keepIds = new Set([...head, ...manualUpcoming].map(getTrackId).filter(Boolean));
+      const freshAuto = (newTracks || [])
+        .filter((t) => {
+          const id = getTrackId(t);
+          if (!id || keepIds.has(id)) return false;
+          keepIds.add(id);
+          return true;
+        })
+        .map((t) => ({ ...t, isAutoplay: true }));
+      const nextQueue = [...head, ...manualUpcoming, ...freshAuto];
+      return {
+        queue: nextQueue,
+        originalQueue: nextQueue,
+        autoplaySessionId: (state.autoplaySessionId || 0) + 1,
+      };
+    });
+  },
+
+  setVibeDirective: (directive: any | null) => set({ vibeDirective: directive }),
+
   reorderQueue: (startIndex: number, endIndex: number) => {
     set((state) => {
       const result = Array.from(state.queue);
@@ -797,12 +915,28 @@ export const usePlayerStore = create<PlayerState>()(
   setVolume: (volume: number) => set({ volume }),
   setCrossfadeDuration: (seconds: number) => {
     const val = Math.max(0, seconds);
-    set({ crossfadeDuration: val });
+    set((state) => ({
+      crossfadeDuration: val,
+      transitionMode: val === 0 ? 'off' : state.transitionMode === 'off' ? 'osmosis' : state.transitionMode,
+    }));
     if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
         invoke('engine_set_crossfade_duration', { durationSecs: val }).catch(() => {});
       }).catch(() => {});
     }
+  },
+  setTransitionMode: (mode: TransitionMode) => {
+    set((state) => {
+      const nextDuration = mode === 'off' ? 0 : state.crossfadeDuration > 0 ? state.crossfadeDuration : 5;
+      return { transitionMode: mode, crossfadeDuration: nextDuration };
+    });
+  },
+  cycleTransitionMode: () => {
+    const order: TransitionMode[] = ['osmosis', 'timed', 'off'];
+    const cur = get().transitionMode;
+    const next = order[(order.indexOf(cur) + 1) % order.length];
+    get().setTransitionMode(next);
+    return next;
   },
   toggleAutoplay: () =>
     set((state) => {

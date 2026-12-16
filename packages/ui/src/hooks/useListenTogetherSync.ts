@@ -1,23 +1,68 @@
 import { useEffect, useRef } from 'react';
 import { useListenTogetherStore } from '../store/useListenTogetherStore';
 import { usePlayerStore, getTrackId } from '../store/usePlayerStore';
-import { useAudioPlayer, getCurrentAudioTime } from './useAudioPlayer';
+import {
+  useAudioPlayer,
+  getCurrentAudioTime,
+  forceSyncRemotePlaybackPause,
+} from './useAudioPlayer';
 import { listenTogetherRelay, buildCanonicalJamTrack } from '../lib/listenTogetherRelay';
 import { toast } from 'sonner';
 
 // Anti-Echo sync lock timestamp (module-level guard against ping-pong playback loops)
 let isApplyingRemoteSyncUntil = 0;
+let pendingRemoteSyncTimer: ReturnType<typeof setTimeout> | null = null;
+let lastHardSeekAtMs = 0;
+let rateNudgeStartedAtMs = 0;
+
+export function clearPendingRemoteSyncTimer(): void {
+  if (pendingRemoteSyncTimer !== null) {
+    clearTimeout(pendingRemoteSyncTimer);
+    pendingRemoteSyncTimer = null;
+  }
+}
 
 export function isApplyingRemoteSync(): boolean {
   return Date.now() < isApplyingRemoteSyncUntil;
 }
 
 export function resetRemoteSyncLockForTests(): void {
+  clearPendingRemoteSyncTimer();
   isApplyingRemoteSyncUntil = 0;
+  lastHardSeekAtMs = 0;
+  rateNudgeStartedAtMs = 0;
 }
 
 export function engageRemoteSyncLock(durationMs = 350) {
   isApplyingRemoteSyncUntil = Math.max(isApplyingRemoteSyncUntil, Date.now() + durationMs);
+}
+
+export function resolveScheduledDelayMs(payload: any): number {
+  const execAt = Number(payload?.executeAtServerMs);
+  if (!Number.isFinite(execAt) || execAt <= 0) return 0;
+  const clockOffsetMs = useListenTogetherStore.getState().clockOffsetMs || 0;
+  const targetLocalMs = execAt - clockOffsetMs;
+  const delay = targetLocalMs - Date.now();
+  return delay > 5 && delay <= 300 ? Math.round(delay) : 0;
+}
+
+export function computeDriftRateNudge(driftMs: number, isCurrentlyNudging = false): number {
+  const absDrift = Math.abs(driftMs);
+  if (isCurrentlyNudging ? absDrift <= 25 : absDrift <= 50) return 1.0;
+  if (absDrift > 200) return 1.0;
+  return driftMs > 0 ? 1.02 : 0.98;
+}
+
+function applyAudioPlaybackRateNudge(rate: number) {
+  if (typeof document === 'undefined') return;
+  const clamped = Math.max(0.95, Math.min(1.05, rate));
+  try {
+    document.querySelectorAll('audio').forEach((el) => {
+      if (Math.abs((el.playbackRate || 1) - clamped) > 0.005) {
+        el.playbackRate = clamped;
+      }
+    });
+  } catch {}
 }
 
 export function computeJamTargetSec(payload: any): number | null {
@@ -157,12 +202,24 @@ export function applyIncomingJamAction(
       true,
       syncTrackState
     );
-    const targetSec = computeJamTargetSec(payload);
-    if (res.switched && targetSec !== null && targetSec > 0.6) {
-      setTimeout(() => {
+    const delayMs = resolveScheduledDelayMs(payload);
+    const applySeekNow = () => {
+      const targetSec = computeJamTargetSec(payload);
+      if (targetSec !== null && targetSec > 0.25) {
         engageRemoteSyncLock(350);
         seek(targetSec);
-      }, 550);
+      }
+    };
+    if (res.switched) {
+      clearPendingRemoteSyncTimer();
+      if (delayMs > 5 && payload?.isPlaying !== false) {
+        pendingRemoteSyncTimer = setTimeout(() => {
+          pendingRemoteSyncTimer = null;
+          applySeekNow();
+        }, delayMs);
+      } else {
+        applySeekNow();
+      }
     }
     return res.switched;
   }
@@ -187,43 +244,118 @@ export function applyIncomingJamAction(
       }
     }
 
-    const updatedPlayer = usePlayerStore.getState();
     const storeUserId = useListenTogetherStore.getState().userId;
-    if (
-      typeof payload?.isPlaying === 'boolean' &&
-      payload.isPlaying !== updatedPlayer.isPlaying
-    ) {
-      engageRemoteSyncLock(350);
-      lastPlayingRef.current = payload.isPlaying;
-      updatedPlayer.setIsPlaying(payload.isPlaying);
-      lastRemoteMutationAtRef.current = Date.now();
-      mutated = true;
 
+    const applyTransportDelta = () => {
+      const latestPlayer = usePlayerStore.getState();
+      const targetSec = computeJamTargetSec(payload);
       const isRemotePeer = Boolean(payload?.senderId && payload.senderId !== storeUserId);
-      if (action === 'PLAYBACK_STATE' && !payload?.heartbeat && isRemotePeer) {
-        const actor = senderName || 'Listener';
-        toast.info(payload.isPlaying ? `Resumed by ${actor}` : `Paused by ${actor}`);
-      }
-    } else if (typeof payload?.isPlaying === 'boolean') {
-      lastPlayingRef.current = payload.isPlaying;
-    }
 
-    const targetSec = computeJamTargetSec(payload);
-    if (targetSec !== null) {
-      const localMs = (getCurrentTimeSec() || 0) * 1000;
-      const targetMs = targetSec * 1000;
-      if (trackSwitched && targetSec > 0.6) {
-        setTimeout(() => {
-          engageRemoteSyncLock(350);
+      if (payload?.isPlaying === false) {
+        const wasPlaying = latestPlayer.isPlaying;
+        engageRemoteSyncLock(450);
+        lastPlayingRef.current = false;
+        applyAudioPlaybackRateNudge(1.0);
+        if (typeof document !== 'undefined') {
+          try {
+            document.querySelectorAll('audio').forEach((el) => {
+              if (!el.paused) el.pause();
+            });
+          } catch {}
+        }
+        forceSyncRemotePlaybackPause(targetSec !== null ? targetSec : undefined);
+        if (targetSec !== null) {
           seek(targetSec);
-        }, 550);
-      } else if (!trackSwitched && Math.abs(localMs - targetMs) > 450) {
-        engageRemoteSyncLock(350);
-        seek(targetSec);
+        }
         lastRemoteMutationAtRef.current = Date.now();
         mutated = true;
+
+        if (wasPlaying && action === 'PLAYBACK_STATE' && !payload?.heartbeat && isRemotePeer) {
+          toast.info(`Paused by ${senderName || 'Listener'}`);
+        }
+        return;
       }
+
+      if (
+        typeof payload?.isPlaying === 'boolean' &&
+        payload.isPlaying !== latestPlayer.isPlaying
+      ) {
+        engageRemoteSyncLock(350);
+        lastPlayingRef.current = payload.isPlaying;
+        latestPlayer.setIsPlaying(payload.isPlaying);
+        lastRemoteMutationAtRef.current = Date.now();
+        mutated = true;
+
+        if (action === 'PLAYBACK_STATE' && !payload?.heartbeat && isRemotePeer) {
+          toast.info(`Resumed by ${senderName || 'Listener'}`);
+        }
+      } else if (typeof payload?.isPlaying === 'boolean') {
+        lastPlayingRef.current = payload.isPlaying;
+      }
+
+      if (targetSec !== null) {
+        const localMs = (getCurrentTimeSec() || 0) * 1000;
+        const targetMs = targetSec * 1000;
+        const driftMs = targetMs - localMs;
+        const nowMs = Date.now();
+        if (trackSwitched && targetSec > 0.25) {
+          engageRemoteSyncLock(350);
+          rateNudgeStartedAtMs = 0;
+          applyAudioPlaybackRateNudge(1.0);
+          lastHardSeekAtMs = nowMs;
+          seek(targetSec);
+        } else if (
+          !trackSwitched &&
+          (Boolean(payload?.isSeek) ||
+            (Math.abs(driftMs) > 200 && nowMs - lastHardSeekAtMs >= 1500))
+        ) {
+          engageRemoteSyncLock(350);
+          rateNudgeStartedAtMs = 0;
+          applyAudioPlaybackRateNudge(1.0);
+          lastHardSeekAtMs = nowMs;
+          seek(targetSec);
+          lastRemoteMutationAtRef.current = nowMs;
+          mutated = true;
+        } else if (!trackSwitched && payload?.isPlaying) {
+          const isNudging = rateNudgeStartedAtMs > 0;
+          const nextRate = computeDriftRateNudge(driftMs, isNudging);
+          if (Math.abs(nextRate - 1.0) > 0.005) {
+            if (!isNudging) {
+              rateNudgeStartedAtMs = nowMs;
+            }
+            if (nowMs - rateNudgeStartedAtMs <= 2000) {
+              applyAudioPlaybackRateNudge(nextRate);
+            } else {
+              rateNudgeStartedAtMs = 0;
+              applyAudioPlaybackRateNudge(1.0);
+            }
+          } else {
+            rateNudgeStartedAtMs = 0;
+            applyAudioPlaybackRateNudge(1.0);
+          }
+        }
+      }
+    };
+
+    clearPendingRemoteSyncTimer();
+    const isImmediatePause = payload?.isPlaying === false;
+    const isImmediateSeek = Boolean(payload?.isSeek);
+    const delayMs =
+      action === 'PLAYBACK_STATE' &&
+      !payload?.heartbeat &&
+      !isImmediatePause &&
+      !isImmediateSeek
+        ? resolveScheduledDelayMs(payload)
+        : 0;
+    if (delayMs > 5) {
+      pendingRemoteSyncTimer = setTimeout(() => {
+        pendingRemoteSyncTimer = null;
+        applyTransportDelta();
+      }, delayMs);
+      return true;
     }
+
+    applyTransportDelta();
     return mutated;
   }
 
@@ -242,13 +374,15 @@ export function useListenTogetherSync() {
   const latestAppliedSeqRef = useRef<number>(0);
   const lastRemoteMutationAtRef = useRef<number>(0);
 
-  // Reset guards when joining or leaving a room
+  // Reset guards and restore 1.0x speed when leaving a room or switching tracks
   useEffect(() => {
     if (!isInRoom) {
       lastTrackId.current = null;
       lastPlayingRef.current = usePlayerStore.getState().isPlaying;
       latestAppliedSeqRef.current = 0;
       lastRemoteMutationAtRef.current = 0;
+      rateNudgeStartedAtMs = 0;
+      applyAudioPlaybackRateNudge(1.0);
       return;
     }
     const cur = usePlayerStore.getState().currentTrack;
@@ -345,12 +479,12 @@ export function useListenTogetherSync() {
       if (!data) return;
 
       const { action, payload, senderName } = data;
-      const seqId = Number(payload?.seqId) || 0;
-      if (seqId > 0 && seqId < latestAppliedSeqRef.current) {
+      const version = Number(payload?.stateVersion ?? payload?.seqId) || 0;
+      if (version > 0 && version < latestAppliedSeqRef.current) {
         return;
       }
-      if (seqId > latestAppliedSeqRef.current) {
-        latestAppliedSeqRef.current = seqId;
+      if (version > latestAppliedSeqRef.current) {
+        latestAppliedSeqRef.current = version;
       }
 
       try {

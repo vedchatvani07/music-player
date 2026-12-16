@@ -22,6 +22,24 @@ async function triggerSync() {
   }
 }
 
+async function notifyCloudDirty(
+  bucket: 'favorites' | 'playlists' | 'settings',
+  itemId: string,
+  deleted = false
+) {
+  try {
+    const { markCloudSyncItemDirty, isApplyingCloudSync } = await import('./cloudSync');
+    if (isApplyingCloudSync()) return;
+    markCloudSyncItemDirty(bucket, itemId, deleted);
+  } catch {}
+}
+
+const SYNCED_SETTING_KEY_MAP: Record<string, string> = {
+  melo_theme_palette: 'themePalette',
+  melo_bg_style: 'backgroundStyle',
+  melo_external_lossless_url: 'externalLosslessUrl',
+};
+
 export function isTauriEnvironment(): boolean {
   if (typeof window === 'undefined') return false;
   const w = window as any;
@@ -57,6 +75,10 @@ export async function sqliteSetSetting(key: string, value: string): Promise<void
   const invoke = await getInvoke();
   if (!invoke) return;
   await invoke('db_set_setting', { key, value });
+  const mappedKey = SYNCED_SETTING_KEY_MAP[key];
+  if (mappedKey) {
+    notifyCloudDirty('settings', mappedKey);
+  }
 }
 
 // ── Playlists ────────────────────────────────────────────────────────────────
@@ -182,6 +204,7 @@ export async function sqliteSavePlaylist(params: {
     description: params.description || null,
     coverImage: params.coverImage || null,
   });
+  notifyCloudDirty('playlists', saved.id || id);
 
   return {
     id: saved.id,
@@ -200,6 +223,7 @@ export async function sqliteDeletePlaylist(id: string): Promise<boolean> {
   const invoke = await getInvoke();
   if (!invoke) return false;
   const res = await invoke('db_delete_playlist', { id });
+  notifyCloudDirty('playlists', id, true);
   triggerSync();
   return res;
 }
@@ -211,6 +235,7 @@ export async function sqliteRenamePlaylist(playlistId: string, newName: string):
   if (!invoke) return false;
   try {
     await invoke('update_playlist_name', { playlistId, newName: trimmed });
+    notifyCloudDirty('playlists', playlistId);
     triggerSync();
     return true;
   } catch (e) {
@@ -231,6 +256,19 @@ export async function sqliteAddTrackToPlaylist(playlistId: string, track: Track)
     trackId,
     trackJson: JSON.stringify(cleanTrack),
   });
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('melo_playlist_track_mutation', {
+        detail: {
+          playlistId,
+          track: cleanTrack,
+          deleted: false,
+          timestampMs: Date.now(),
+        },
+      })
+    );
+  }
+  notifyCloudDirty('playlists', playlistId);
   triggerSync();
 }
 
@@ -238,6 +276,19 @@ export async function sqliteRemoveTrackFromPlaylist(playlistId: string, trackId:
   const invoke = await getInvoke();
   if (!invoke) return false;
   const res = await invoke('db_remove_track_from_playlist', { playlistId, trackId });
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(
+      new CustomEvent('melo_playlist_track_mutation', {
+        detail: {
+          playlistId,
+          trackId,
+          deleted: true,
+          timestampMs: Date.now(),
+        },
+      })
+    );
+  }
+  notifyCloudDirty('playlists', playlistId);
   triggerSync();
   return res;
 }
@@ -255,6 +306,7 @@ export async function sqliteSetPlaylistTracks(playlistId: string, tracks: Track[
   });
   const tracksJson = cleanTracks.map((t) => JSON.stringify(t));
   await invoke('db_set_playlist_tracks', { playlistId, tracks: tracksJson });
+  notifyCloudDirty('playlists', playlistId);
   triggerSync();
 }
 
@@ -282,6 +334,7 @@ export async function sqliteToggleFavorite(track: Track): Promise<boolean> {
     trackId,
     trackJson: JSON.stringify(cleanTrack),
   });
+  notifyCloudDirty('favorites', trackId, !res);
   triggerSync();
   return res;
 }

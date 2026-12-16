@@ -1,5 +1,6 @@
 import { Track } from '../store/usePlayerStore';
 import { getPrimaryArtistKey } from './trackDeduplication';
+import { isTrackNotInterested, type TasteProfile } from './recEngine/tasteStore';
 
 export const RECOMMENDATION_MUSIC_WHITELIST_REGEX =
   /\b(mashup|medley|bhajan|aarti|arti|chalisa|mantra|stotra|kirtan|qawwali|unplugged|lofi|lo-fi|mix|jukebox)\b/i;
@@ -61,9 +62,8 @@ export function isRecommendedTrackEligible(track: Track | null | undefined): boo
   if (!track || !track.title) return false;
 
   const durationSec = Number(track.duration) || 0;
-  if (durationSec > 0) {
-    if (durationSec < 60) return false;
-    if (durationSec > 1500) return false;
+  if (durationSec <= 0 || durationSec < 60 || durationSec > 1500) {
+    return false;
   }
 
   const albumText = getTrackAlbumText(track);
@@ -94,9 +94,112 @@ export function isRecommendedTrackEligible(track: Track | null | undefined): boo
   return true;
 }
 
+const RADIO_DIRTY_TOKENS = [
+  'remix',
+  'mashup',
+  'megamix',
+  'nonstop',
+  'non-stop',
+  'non stop',
+  'jukebox',
+  'dj mix',
+  'club mix',
+  'bootleg',
+  'reverb',
+  'slowed',
+  'sped up',
+  'nightcore',
+  '8d',
+  '16d',
+  'bass boosted',
+  'lofi flip',
+  'lo-fi version',
+  'trap mix',
+  'tiktok version',
+  'reels version',
+  'whatsapp status',
+  'status video',
+  'ringtone',
+  'karaoke',
+  'instrumental cover',
+  'cover by',
+  'fan made',
+  'fan video',
+  'amv',
+  'edit audio',
+  'shorts',
+  'full album',
+  'audio jukebox',
+  '1 hour',
+  'looped',
+  'reaction',
+  'concert',
+  'live performance',
+  'live at',
+  'unplugged',
+];
+
+const RADIO_DIRTY_PATTERN_LIST = RADIO_DIRTY_TOKENS.map((tok) => ({
+  tok,
+  re: new RegExp(`\\b${tok.replace(/[.*+?^${}()|[\\]\\\\]/g, '\\$&')}\\b`, 'i'),
+}));
+
+const OFFICIAL_RADIO_LABEL_TOKENS = [
+  '- topic',
+  't-series',
+  'speed records',
+  'desi melodies',
+  'sony music india',
+  'zee music',
+  'saregama',
+  'yrf',
+  'tips',
+  'vevo',
+];
+
+/**
+ * Ironclad Anti-Dirt Filter applied strictly to Radio mixes across all languages:
+ * rejects remixes, mashups, slowed/reverb, 8D, fan uploads, status clips (<90s)
+ * and jukeboxes (>9 min) unless the seed track itself carries that exact token.
+ */
+export function isCleanRadioTrack(
+  track: Track | null | undefined,
+  seedTrack?: Track | null,
+  options?: { allowAcousticUnplugged?: boolean }
+): boolean {
+  if (!track || !track.title || !track.artist) return false;
+  if (!isRecommendedTrackEligible(track)) return false;
+  if (isTrackNotInterested(track)) return false;
+
+  const dur = Number(track.duration) || 0;
+  if (dur <= 0 || dur < 90 || dur > 540) return false;
+
+  const seedText = `${seedTrack?.title || ''} ${seedTrack?.artist || ''}`.toLowerCase();
+  const albumText = getTrackAlbumText(track);
+  const combined = `${track.title} ${track.artist} ${albumText}`.toLowerCase();
+
+  for (const { tok, re } of RADIO_DIRTY_PATTERN_LIST) {
+    if (options?.allowAcousticUnplugged && tok === 'unplugged') continue;
+    if (seedText && re.test(seedText)) continue;
+    if (re.test(combined)) return false;
+  }
+
+  return true;
+}
+
+export function radioOfficialStudioScore(track: Track): number {
+  let score = 0;
+  const artistLower = (track.artist || '').toLowerCase();
+  if (track.provider === 'jiosaavn') score += 1.2;
+  if (OFFICIAL_RADIO_LABEL_TOKENS.some((t) => artistLower.includes(t))) score += 1.0;
+  return score;
+}
+
 export interface RecommendationShelfFilterOptions {
   maxPerArtwork?: number;
   maxPerArtist?: number;
+  requireCleanRadio?: boolean;
+  profile?: TasteProfile;
 }
 
 export function filterRecommendedTracks<T extends Track>(
@@ -114,6 +217,8 @@ export function filterRecommendedTracks<T extends Track>(
 
   for (const track of tracks) {
     if (!isRecommendedTrackEligible(track)) continue;
+    if (isTrackNotInterested(track, options.profile)) continue;
+    if (options.requireCleanRadio && !isCleanRadioTrack(track)) continue;
 
     const rawArtwork =
       track.albumArt || (track as any).thumbnail || (track as any).coverUrl || '';

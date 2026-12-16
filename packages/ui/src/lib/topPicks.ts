@@ -1,9 +1,29 @@
 import { getTrackArt, getTrackId, Track } from '../store/usePlayerStore';
 import type { PinnedSidebarItem } from '../store/useUIStore';
 import { getPrimaryArtistKey, getNormalizedTitleKey, deduplicateTracks } from './trackDeduplication';
-import { getSeedArtistsForColdStart, loadTasteProfile, rankRecommendations, TasteProfile, MoodDial } from './recEngine';
+import {
+  getSeedArtistsForColdStart,
+  isTrackNotInterested,
+  loadTasteProfile,
+  rankRecommendations,
+  TasteProfile,
+  MoodDial,
+} from './recEngine';
+import { isCleanRadioTrack } from './recommendationFilter';
 import { sqliteFetchCleanRecCandidates, type SqlitePlaylist } from './sqliteBridge';
 import { YtMusicProvider } from './providers/YtMusicProvider';
+import {
+  isOfficialSquareArtworkUrl,
+  isVideoOrFallbackArt,
+  upgradeSquareCdnUrl,
+} from './artworkUtils';
+
+function sanitizeTopPickArt(raw?: string | null): string {
+  if (!raw || isVideoOrFallbackArt(raw) || !isOfficialSquareArtworkUrl(raw)) {
+    return '';
+  }
+  return upgradeSquareCdnUrl(raw);
+}
 
 export const TOP_PICKS_CACHE_KEY = 'melo_top_picks_cache_v1';
 export const TOP_PICKS_CACHE_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
@@ -148,13 +168,16 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
     limit = 16,
   } = input;
 
+  const cleanHistory = history.filter((t) => !isTrackNotInterested(t, profile));
+  const cleanFavorites = favorites.filter((t) => !isTrackNotInterested(t, profile));
+
   const targetTotal = Math.max(4, Math.min(16, limit));
   const targetRotation = Math.round(targetTotal * 0.6); // e.g. 10 of 16, 7 of 12
   const targetDiscovery = targetTotal - targetRotation; // e.g. 6 of 16, 5 of 12
 
   const seenTrackKeys = new Set<string>();
   const historyTrackKeys = new Set<string>();
-  for (const h of history) {
+  for (const h of cleanHistory) {
     markTrackSeen(historyTrackKeys, h);
   }
 
@@ -180,7 +203,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
     }
   }
 
-  for (const track of history) {
+  for (const track of cleanHistory) {
     const albumName = extractAlbumName(track);
     if (!albumName) continue;
     const key = normalizeAlbumKey(albumName, track.artist || '');
@@ -211,7 +234,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
       kind: 'album',
       title: entry.title,
       subtitle: `${entry.artist} • Album`,
-      artwork: entry.artwork || (repTrack ? getTrackArt(repTrack) : ''),
+      artwork: sanitizeTopPickArt(entry.artwork || (repTrack ? getTrackArt(repTrack) : '')),
       sourceBucket: 'rotation',
       track: repTrack,
       tracks: uniqueAlbumTracks,
@@ -241,7 +264,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
       kind: 'playlist',
       title,
       subtitle: `Playlist • ${countLabel}`,
-      artwork: artwork || (cleanTracks[0] ? getTrackArt(cleanTracks[0]) : ''),
+      artwork: sanitizeTopPickArt(artwork || (cleanTracks[0] ? getTrackArt(cleanTracks[0]) : '')),
       sourceBucket: 'rotation',
       track: cleanTracks[0],
       tracks: cleanTracks,
@@ -265,7 +288,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
 
   // Score high-replay & recent local tracks + favorites for Rotation track picks
   const freqMap = new Map<string, { track: Track; score: number }>();
-  history.forEach((track, idx) => {
+  cleanHistory.forEach((track, idx) => {
     if (!track || !track.title) return;
     const idKey = getTrackId(track) || `${getNormalizedTitleKey(track.title)}::${getPrimaryArtistKey(track.artist || '')}`;
     if (!idKey) return;
@@ -277,7 +300,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
       freqMap.set(idKey, { track, score: 1 + recencyWeight });
     }
   });
-  for (const fav of favorites) {
+  for (const fav of cleanFavorites) {
     if (!fav || !fav.title) continue;
     const idKey = getTrackId(fav) || `${getNormalizedTitleKey(fav.title)}::${getPrimaryArtistKey(fav.artist || '')}`;
     if (!idKey) continue;
@@ -302,7 +325,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
       kind: 'track',
       title: track.title,
       subtitle: track.artist || 'Unknown Artist',
-      artwork: getTrackArt(track),
+      artwork: sanitizeTopPickArt(getTrackArt(track)),
       sourceBucket: 'rotation',
       track,
     });
@@ -325,6 +348,8 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
   // ── 2. Fresh Discovery (~40%): Unplayed Personalized Candidates ──────────────
   const unplayedRaw = [...discoveryCandidates, ...fallbackTracks].filter((t) => {
     if (!t || !t.title) return false;
+    if (isTrackNotInterested(t, profile)) return false;
+    if (!isCleanRadioTrack(t)) return false;
     return !hasSeenTrack(historyTrackKeys, t) && !hasSeenTrack(seenTrackKeys, t);
   });
 
@@ -352,7 +377,7 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
       kind: 'track',
       title: track.title,
       subtitle: track.artist || 'Fresh Find',
-      artwork: getTrackArt(track),
+      artwork: sanitizeTopPickArt(getTrackArt(track)),
       sourceBucket: 'discovery',
       track,
     });
@@ -374,13 +399,14 @@ export function buildTopPicksMix(input: BuildTopPicksInput): TopPickItem[] {
     for (const track of deduplicateTracks(fallbackTracks, targetTotal)) {
       if (selectedRotation.length + selectedDiscovery.length >= targetTotal) break;
       if (!track || !track.title || hasSeenTrack(seenTrackKeys, track)) continue;
+      if (isTrackNotInterested(track, profile) || !isCleanRadioTrack(track)) continue;
       markTrackSeen(seenTrackKeys, track);
       selectedDiscovery.push({
         id: `top-fallback-${getTrackId(track) || selectedDiscovery.length}`,
         kind: 'track',
         title: track.title,
         subtitle: track.artist || 'Fresh Find',
-        artwork: getTrackArt(track),
+        artwork: sanitizeTopPickArt(getTrackArt(track)),
         sourceBucket: 'discovery',
         track,
       });
@@ -467,7 +493,16 @@ export function readTopPicksCache(
     if (typeof parsed.createdAt !== 'number' || now - parsed.createdAt >= TOP_PICKS_CACHE_TTL_MS) {
       return null;
     }
-    return parsed.items;
+    return parsed.items
+      .filter((item) => {
+        if (item.track) return !isTrackNotInterested(item.track);
+        if (item.artistName) return !isTrackNotInterested({ artist: item.artistName });
+        return true;
+      })
+      .map((item) => {
+        const clean = sanitizeTopPickArt(item.artwork);
+        return clean === item.artwork ? item : { ...item, artwork: clean };
+      });
   } catch {
     return null;
   }
@@ -482,8 +517,12 @@ export function writeTopPicksCache(
   if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
   if (!items || items.length === 0) return;
   try {
+    const sanitizedItems = items.map((item) => {
+      const clean = sanitizeTopPickArt(item.artwork);
+      return clean === item.artwork ? item : { ...item, artwork: clean };
+    });
     const payload: TopPicksCachePayload = {
-      items,
+      items: sanitizedItems,
       mood,
       seedKey,
       createdAt: now,
@@ -492,6 +531,32 @@ export function writeTopPicksCache(
   } catch {
     // Ignore storage quota / private mode errors cleanly
   }
+}
+
+export function patchTopPickCachedArtwork(itemId: string, verifiedArt: string): void {
+  if (!isOfficialSquareArtworkUrl(verifiedArt)) return;
+  if (typeof window === 'undefined' || typeof localStorage === 'undefined') return;
+  try {
+    const raw = localStorage.getItem(TOP_PICKS_CACHE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw) as TopPicksCachePayload;
+    if (!parsed || !Array.isArray(parsed.items)) return;
+    let mutated = false;
+    parsed.items = parsed.items.map((item) => {
+      if (item.id === itemId && item.artwork !== verifiedArt) {
+        mutated = true;
+        return {
+          ...item,
+          artwork: verifiedArt,
+          track: item.track ? { ...item.track, albumArt: verifiedArt } : item.track,
+        };
+      }
+      return item;
+    });
+    if (mutated) {
+      localStorage.setItem(TOP_PICKS_CACHE_KEY, JSON.stringify(parsed));
+    }
+  } catch {}
 }
 
 export function clearTopPicksCache(): void {

@@ -32,6 +32,7 @@ import {
   getCurrentAudioTime,
   useListenTogetherStore,
   listenTogetherRelay,
+  startTrackRadio,
 } from '@melo/ui';
 import {
   Play,
@@ -53,7 +54,6 @@ import {
   Check,
   Volume2,
   VolumeX,
-  Waves,
   Sliders,
   Moon,
   ChevronUp,
@@ -99,6 +99,8 @@ export function NowPlayingPage() {
     playPrevious,
     crossfadeDuration,
     setCrossfadeDuration,
+    transitionMode,
+    setTransitionMode,
     dominantColors,
     setDominantColors,
     repeatMode,
@@ -188,7 +190,6 @@ export function NowPlayingPage() {
 
   const {
     openPlaylistModal,
-    openVisualizer,
     previousPath,
     isNowPlayingClosing,
     setIsNowPlayingClosing,
@@ -196,6 +197,7 @@ export function NowPlayingPage() {
     setNowPlayingVisualizer,
     areAnimationsEnabled,
   } = useUIStore();
+  const isRadioActive = usePlayerStore((s) => s.queueSource?.type === 'radio');
   const [isExiting, setIsExiting] = useState(false);
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
   const {
@@ -293,16 +295,14 @@ export function NowPlayingPage() {
     setIsDraggingVolume(false);
   };
 
+  const [isTransitionPopoverOpen, setIsTransitionPopoverOpen] = useState(false);
+
   const cycleCrossfade = () => {
-    const durations = [0, 3, 5, 7, 10];
+    const durations = [3, 5, 7, 10];
     const curIdx = durations.indexOf(crossfadeDuration);
     const nextDuration = durations[(curIdx + 1) % durations.length];
     setCrossfadeDuration(nextDuration);
-    if (nextDuration === 0) {
-      toast.info('MELØ Osmosis disabled');
-    } else {
-      toast.success(`MELØ Osmosis set to ${nextDuration}s`);
-    }
+    toast.success(`Transition overlap set to ${nextDuration}s`);
   };
 
   const handleExitNowPlaying = () => {
@@ -848,32 +848,100 @@ export function NowPlayingPage() {
           {/* Audio Source Switcher */}
           <AudioSourceSwitcher />
 
-          {/* MELØ Osmosis Seamless Crossfade */}
-          <motion.button
-            whileHover={{ scale: 1.08, y: -1 }}
-            whileTap={{ scale: 0.92 }}
-            onClick={cycleCrossfade}
-            className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-all cursor-pointer ${
-              crossfadeDuration > 0
-                ? 'bg-white/10 text-white border-white/20'
-                : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
-            }`}
-            title={crossfadeDuration === 0 ? 'Crossfade: Off' : `Crossfade: ${crossfadeDuration}s`}
-          >
-            <Sparkles className="w-3 h-3 text-zinc-300" />
-            <span className="font-semibold">{crossfadeDuration === 0 ? 'Fade Off' : `Fade ${crossfadeDuration}s`}</span>
-          </motion.button>
+          {/* MELØ Osmosis / Fade Transition Selector */}
+          <div className="relative">
+            <motion.button
+              whileHover={{ scale: 1.08, y: -1 }}
+              whileTap={{ scale: 0.92 }}
+              onClick={() => setIsTransitionPopoverOpen((v) => !v)}
+              className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-all cursor-pointer ${
+                transitionMode === 'osmosis' && crossfadeDuration > 0
+                  ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35'
+                  : crossfadeDuration > 0
+                  ? 'bg-white/10 text-white border-white/20'
+                  : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
+              }`}
+              title="Playback Transitions: Off / Fade / Intelligent Osmosis"
+            >
+              <Sparkles className={`w-3 h-3 ${transitionMode === 'osmosis' && crossfadeDuration > 0 ? 'text-cyan-300' : 'text-zinc-300'}`} />
+              <span className="font-semibold">
+                {transitionMode === 'off' || crossfadeDuration === 0
+                  ? 'Fade Off'
+                  : transitionMode === 'timed'
+                  ? `Fade ${crossfadeDuration}s`
+                  : 'Osmosis'}
+              </span>
+            </motion.button>
 
-          {/* Real-time Fullscreen Visualizer Modal Button */}
-          <motion.button
-            whileHover={{ scale: 1.15, y: -1 }}
-            whileTap={{ scale: 0.9 }}
-            onClick={openVisualizer}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all cursor-pointer"
-            title="Visualizer Studio"
-          >
-            <Waves className="w-4 h-4" />
-          </motion.button>
+            {isTransitionPopoverOpen && (
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="absolute bottom-full right-0 mb-2 w-52 p-2.5 rounded-2xl bg-zinc-950/95 border border-white/15 shadow-2xl backdrop-blur-xl z-50 space-y-2"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-white">Playback Transitions</span>
+                  {transitionMode !== 'off' && (
+                    <button
+                      onClick={cycleCrossfade}
+                      className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-primary/20 text-amber-200 border border-primary/30 cursor-pointer"
+                    >
+                      {crossfadeDuration}s
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/50 border border-white/10">
+                  {(
+                    [
+                      { id: 'off', label: 'Off' },
+                      { id: 'timed', label: 'Fade' },
+                      { id: 'osmosis', label: 'Osmosis' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      onClick={() => {
+                        setTransitionMode(opt.id);
+                        toast.success(
+                          opt.id === 'osmosis'
+                            ? 'Intelligent Osmosis active'
+                            : opt.id === 'timed'
+                            ? `Timed Fade (${crossfadeDuration || 5}s) active`
+                            : 'Gapless transitions active'
+                        );
+                        setIsTransitionPopoverOpen(false);
+                      }}
+                      className={`py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
+                        transitionMode === opt.id
+                          ? opt.id === 'osmosis'
+                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
+                            : 'bg-white/15 text-white'
+                          : 'text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Start Radio */}
+          {!isJamInRoom && currentTrack && (
+            <motion.button
+              whileHover={{ scale: 1.12, y: -1 }}
+              whileTap={{ scale: 0.9 }}
+              onClick={() => void startTrackRadio(currentTrack)}
+              className={`p-1.5 rounded-lg transition-all cursor-pointer ${
+                isRadioActive
+                  ? 'text-cyan-400 bg-cyan-500/15'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+              title={isRadioActive ? 'Radio Mix Active' : 'Start Radio from this song'}
+            >
+              <Radio className="w-4 h-4" />
+            </motion.button>
+          )}
         </motion.div>
       </div>
 
@@ -1002,13 +1070,13 @@ export function NowPlayingPage() {
               </div>
             </div>
 
-            {/* Collaborative Jam Queue (Visible During Active Jam) */}
+            {/* Collaborative Wavelength Queue (Visible During Active Session) */}
             {isJamInRoom && (
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   <span className="flex items-center gap-1.5">
                     <Radio className="w-3.5 h-3.5" />
-                    Jam Queue ({jamQueue.length})
+                    Wavelength Queue ({jamQueue.length})
                   </span>
                   {(isJamHost || isJamShared) && jamQueue.length > 0 && (
                     <span className="text-[10px] font-medium normal-case text-zinc-400">
@@ -1019,7 +1087,7 @@ export function NowPlayingPage() {
 
                 {jamQueue.length === 0 ? (
                   <div className="p-3 rounded-xl bg-white/[0.03] border border-white/5 text-xs text-zinc-400">
-                    Jam Queue is empty. Add songs from any track menu.
+                    Wavelength Queue is empty. Add songs from any track menu.
                   </div>
                 ) : (
                   <div className="space-y-1.5">
@@ -1087,7 +1155,7 @@ export function NowPlayingPage() {
                 )}
 
                 <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-[11px] text-zinc-400">
-                  Personal queue is paused while listening together. Queuing any song adds it to the shared Jam Queue.
+                  Personal queue is paused during Wavelength. Queuing any song adds it to the Wavelength Queue.
                 </div>
               </div>
             )}
@@ -1135,8 +1203,8 @@ export function NowPlayingPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 ml-2">
-                        <span className="text-xs text-zinc-500 group-hover:hidden font-mono">
+                      <div className="flex items-center gap-1.5 ml-2 shrink-0">
+                        <span className="text-xs text-zinc-500 font-mono">
                           {formatDuration(track.duration)}
                         </span>
 
@@ -1177,17 +1245,19 @@ export function NowPlayingPage() {
                           >
                             <CornerDownRight className="w-3.5 h-3.5" />
                           </button>
-                          <button
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              removeFromQueue(actualIndex);
-                            }}
-                            className="p-1.5 rounded-md hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
-                            title="Remove from Queue"
-                          >
-                            <X className="w-3.5 h-3.5" />
-                          </button>
                         </div>
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeFromQueue(actualIndex);
+                          }}
+                          className="p-1.5 rounded-md opacity-70 group-hover:opacity-100 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                          title="Remove from Queue"
+                          aria-label="Remove from Queue"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))}
@@ -1249,8 +1319,8 @@ export function NowPlayingPage() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1.5 ml-2">
-                        <span className="text-xs text-zinc-500 group-hover:hidden font-mono">
+                      <div className="flex items-center gap-1.5 ml-2 shrink-0">
+                        <span className="text-xs text-zinc-500 font-mono">
                           {formatDuration(track.duration)}
                         </span>
 
@@ -1266,6 +1336,18 @@ export function NowPlayingPage() {
                             <CornerDownRight className="w-3.5 h-3.5" />
                           </button>
                         </div>
+
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeFromQueue(actualIndex);
+                          }}
+                          className="p-1.5 rounded-md opacity-70 group-hover:opacity-100 hover:bg-rose-500/20 text-zinc-400 hover:text-rose-400 transition-colors cursor-pointer"
+                          title="Remove from Queue"
+                          aria-label="Remove from Queue"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   ))}

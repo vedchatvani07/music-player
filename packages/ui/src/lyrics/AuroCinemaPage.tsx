@@ -428,7 +428,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
             <button
               onClick={openJamModal}
               className="flex items-center gap-1.5 text-xs font-semibold text-white/90 hover:text-white cursor-pointer"
-              title="Open Listen Together (Jam) Room"
+              title="Open Wavelength Room"
             >
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shadow-[0_0_8px_#34d399]" />
               <span className="font-mono tracking-wider">{jamRoomCode}</span>

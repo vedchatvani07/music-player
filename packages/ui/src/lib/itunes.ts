@@ -1,3 +1,5 @@
+import { isOfficialSquareArtworkUrl, isVideoOrFallbackArt } from './artworkUtils';
+
 const artworkCache = new Map<string, string>();
 
 /**
@@ -23,13 +25,22 @@ export function getCachedArtwork(title: string, artist?: string): string | null 
   if (!cacheKey) return null;
 
   if (artworkCache.has(cacheKey)) {
-    return artworkCache.get(cacheKey)!;
+    const mem = artworkCache.get(cacheKey)!;
+    if (isVideoOrFallbackArt(mem)) {
+      artworkCache.delete(cacheKey);
+    } else {
+      return mem;
+    }
   }
 
   if (typeof window !== 'undefined' && window.localStorage) {
     try {
       const stored = localStorage.getItem(`melo_art_${cacheKey}`);
       if (stored) {
+        if (isVideoOrFallbackArt(stored) || !isOfficialSquareArtworkUrl(stored)) {
+          localStorage.removeItem(`melo_art_${cacheKey}`);
+          return null;
+        }
         artworkCache.set(cacheKey, stored);
         return stored;
       }

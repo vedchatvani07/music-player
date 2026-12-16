@@ -21,6 +21,7 @@ import {
   selectTopResult,
   resolveSpellingSuggestion,
   matchLocalLibrarySuggestions,
+  startTrackRadio,
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
 import { useRouter, useSearchParams } from '../../../../packages/ui/src/shims/navigation';
@@ -37,6 +38,7 @@ import {
   Sparkles,
   TrendingUp,
   History,
+  Radio,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -609,6 +611,17 @@ export function SearchPage() {
                         >
                           <Play className="w-3.5 h-3.5 fill-current" />
                           <span>Play Now</span>
+                        </button>
+                        <button
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void startTrackRadio(topResult as Track);
+                          }}
+                          className="w-fit px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 font-bold text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                          title="Start Radio from this song"
+                        >
+                          <Radio className="w-3.5 h-3.5 text-cyan-400" />
+                          <span>Start Radio</span>
                         </button>
                         <div
                           onClick={(e) => e.stopPropagation()}

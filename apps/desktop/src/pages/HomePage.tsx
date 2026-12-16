@@ -15,6 +15,7 @@ import {
   useHomeShelves,
   useFavorites,
   usePlaylists,
+  useForgottenFavorites,
   warmupStandbyTrack,
   sqliteGetHistory,
   sqliteGetSetting,
@@ -27,6 +28,15 @@ import {
   seedTasteFromOnboarding,
   getSeedArtistsForColdStart,
   rankRecommendations,
+  filterAndRankRadioCandidates,
+  syncTasteFromHistoryAndFavorites,
+  buildDesktopDailyMixes,
+  buildDesktopMoodMixes,
+  classifyRadioCohort,
+  isHardAllowedRadioCohort,
+  isTrackNotInterested,
+  TASTE_DISMISS_EVENT,
+  type RadioCohort,
   getTrackId,
   buildTopPicksMix,
   fetchTopPicksDiscovery,
@@ -195,13 +205,16 @@ export function HomePage() {
   const [hasCompletedOnboarding, setHasCompletedOnboarding] = useState(false);
   const [isCheckingOnboarding, setIsCheckingOnboarding] = useState(true);
   const [userPreferences, setUserPreferences] = useState<UserPreferences>({
-    languages: ['Hindi', 'Punjabi', 'English'],
-    favoriteArtists: [
-      { id: 'arijit', name: 'Arijit Singh', thumbnail: '' },
-      { id: 'diljit', name: 'Diljit Dosanjh', thumbnail: '' },
-      { id: 'sidhu', name: 'Sidhu Moose Wala', thumbnail: '' },
-    ],
+    languages: [],
+    favoriteArtists: [],
   });
+  const [dismissRevision, setDismissRevision] = useState(0);
+
+  useEffect(() => {
+    const onDismissChanged = () => setDismissRevision((n) => n + 1);
+    window.addEventListener(TASTE_DISMISS_EVENT, onDismissChanged);
+    return () => window.removeEventListener(TASTE_DISMISS_EVENT, onDismissChanged);
+  }, []);
 
   // Local History + Library Data for Library-First Seeding
   const [localHistory, setLocalHistory] = useState<Track[]>([]);
@@ -212,6 +225,7 @@ export function HomePage() {
   const queryClient = useQueryClient();
   const { data: favoritesList } = useFavorites();
   const { data: userPlaylists } = usePlaylists();
+  const { data: forgottenFavorites } = useForgottenFavorites();
 
   const [topPicksItems, setTopPicksItems] = useState<TopPickItem[]>(() => {
     return (
@@ -325,16 +339,68 @@ export function HomePage() {
     }
   }, [currentTrack]);
 
+  const hasUserTaste = React.useMemo(() => {
+    const favCount = favoritesList?.length || 0;
+    const plTrackCount = (userPlaylists || []).reduce(
+      (sum, pl) => sum + (Array.isArray(pl?.tracks) ? pl.tracks.length : 0),
+      0
+    );
+    const prefArtists = userPreferences.favoriteArtists?.length || 0;
+    const profile = loadTasteProfile();
+    return (
+      localHistory.length > 0 ||
+      favCount > 0 ||
+      plTrackCount > 0 ||
+      prefArtists > 0 ||
+      (profile.onboardingArtists?.length || 0) > 0 ||
+      Object.keys(profile.artists || {}).length > 0
+    );
+  }, [localHistory.length, favoritesList, userPlaylists, userPreferences.favoriteArtists, dismissRevision]);
+
+  const userTasteCohorts = React.useMemo(() => {
+    const cohorts = new Set<RadioCohort>();
+    const playlistTracks = (userPlaylists || []).flatMap((p) => (Array.isArray(p?.tracks) ? p.tracks : []));
+    const tasteTracks = [...localHistory, ...(favoritesList || []), ...playlistTracks];
+    for (const track of tasteTracks) {
+      if (isTrackNotInterested(track)) continue;
+      cohorts.add(classifyRadioCohort(track, tasteTracks));
+    }
+    const profile = loadTasteProfile();
+    const prefLangs = [
+      ...(userPreferences.languages || []),
+      ...(profile.preferredLanguages || []),
+    ];
+    for (const lang of prefLangs) {
+      const l = String(lang || '').toLowerCase();
+      if (l.includes('hindi') || l.includes('bollywood') || l.includes('urdu')) cohorts.add('hindi_bollywood');
+      else if (l.includes('punjabi')) cohorts.add('punjabi');
+      else if (l.includes('english') || l.includes('pop') || l.includes('rock') || l.includes('hip hop')) cohorts.add('english_western');
+      else if (l.includes('haryanvi') || l.includes('bhojpuri') || l.includes('tamil') || l.includes('telugu') || l.includes('marathi')) cohorts.add('regional_indian');
+    }
+    const prefArtistNames = [
+      ...(userPreferences.favoriteArtists?.map((a) => a.name) || []),
+      ...(profile.onboardingArtists || []),
+    ];
+    for (const name of prefArtistNames) {
+      if (!name) continue;
+      cohorts.add(classifyRadioCohort({ provider: 'youtube', title: '', artist: name, duration: 200 }));
+    }
+    return cohorts;
+  }, [localHistory, favoritesList, userPlaylists, userPreferences.languages, userPreferences.favoriteArtists, dismissRevision]);
+
+  const showHindiTrending = !hasUserTaste || userTasteCohorts.has('hindi_bollywood');
+  const showPunjabiTrending = !hasUserTaste || userTasteCohorts.has('punjabi');
+
   const librarySeeds = React.useMemo(
     () =>
       buildLibraryFirstSeeds({
-        history: localHistory,
-        favorites: favoritesList || [],
+        history: localHistory.filter((t) => !isTrackNotInterested(t)),
+        favorites: (favoritesList || []).filter((t) => !isTrackNotInterested(t)),
         playlists: userPlaylists || [],
         preferredArtists: userPreferences.favoriteArtists?.map((a) => a.name) || [],
-        fallbackArtists: ['Arijit Singh', 'Diljit Dosanjh'],
+        fallbackArtists: hasUserTaste ? [] : ['The Weeknd', 'Arijit Singh'],
       }),
-    [localHistory, favoritesList, userPlaylists, userPreferences.favoriteArtists]
+    [localHistory, favoritesList, userPlaylists, userPreferences.favoriteArtists, hasUserTaste, dismissRevision]
   );
 
   // Library-First Seeded Artists & Track (Recently Played -> Favorites -> Playlists -> Onboarding)
@@ -366,6 +432,13 @@ export function HomePage() {
     };
   }, [seedArtistsKey]);
 
+  // Keep Desktop SQLite history + favorites synced into Osmosis TasteProfile for Home & Cloud Sync
+  useEffect(() => {
+    if (localHistory.length > 0 || (favoritesList && favoritesList.length > 0)) {
+      syncTasteFromHistoryAndFavorites(localHistory, favoritesList || []);
+    }
+  }, [localHistory, favoritesList]);
+
   // Set of overplayed track identifiers (heard 3 or more times locally)
   const overplayedSet = React.useMemo(() => {
     const counts: Record<string, number> = {};
@@ -384,14 +457,27 @@ export function HomePage() {
     return set;
   }, [localHistory]);
 
-  // Filter non-music/podcast/clip noise FIRST, exclude overplayed tracks, then apply 5-stage Hybrid Ranker
+  // Filter non-music/podcast/clip/0:00/dismissed noise FIRST, enforce user taste cohort if known, then rank
   const filterOutOverplayed = React.useCallback((tracks: Track[]): Track[] => {
-    const cleanTracks = filterRecommendedTracks(tracks);
+    const profile = loadTasteProfile();
+    const cleanTracks = filterRecommendedTracks(tracks, {
+      requireCleanRadio: true,
+      profile,
+    });
     if (cleanTracks.length === 0) return cleanTracks;
 
-    let pool = cleanTracks;
+    const cohortFiltered =
+      hasUserTaste && userTasteCohorts.size > 0
+        ? cleanTracks.filter((t) => {
+            const candCohort = classifyRadioCohort(t);
+            return Array.from(userTasteCohorts).some((uc) => isHardAllowedRadioCohort(uc, candCohort));
+          })
+        : cleanTracks;
+    const basePool = cohortFiltered.length > 0 ? cohortFiltered : cleanTracks;
+
+    let pool = basePool;
     if (overplayedSet.size > 0) {
-      const filtered = cleanTracks.filter((t) => {
+      const filtered = basePool.filter((t) => {
         const id = t.providerTrackId || t.id;
         const norm = normalizeTrackTitle(t.title);
         if (id && overplayedSet.has(id)) return false;
@@ -399,10 +485,9 @@ export function HomePage() {
         return true;
       });
       // Fallback safeguard preserves recommendation quality filter (only relaxes overplayed filter)
-      pool = filtered.length >= 3 ? filtered : cleanTracks;
+      pool = filtered.length >= 3 ? filtered : basePool;
     }
 
-    const profile = loadTasteProfile();
     const ranked = rankRecommendations(pool, {
       profile,
       anchorTrack: topRecentTrack || currentTrack || null,
@@ -411,18 +496,34 @@ export function HomePage() {
       limit: 20,
     });
     return ranked.length > 0 ? ranked : pool;
-  }, [overplayedSet, moodDial, topRecentTrack, currentTrack]);
+  }, [overplayedSet, moodDial, topRecentTrack, currentTrack, hasUserTaste, userTasteCohorts, dismissRevision]);
 
   // ── Categorized Searches for Rich Shelves ──────────────────────────────
-  const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch('Trending Songs 2024 Hits', 'song');
-  const { data: hindiResults } = useCategorizedSearch('Trending Hindi Songs 2024 Bollywood', 'song');
-  const { data: punjabiResults } = useCategorizedSearch('Trending Punjabi Songs 2024 Top Hits', 'song');
-  const { data: dailyMix1Results } = useCategorizedSearch(`${primaryArtist} new songs latest hits`, 'song');
-  const { data: dailyMix2Results } = useCategorizedSearch(`${secondaryArtist} new songs latest hits`, 'song');
+  const featuredQuery =
+    hasUserTaste && !showHindiTrending && !showPunjabiTrending
+      ? `${primaryArtist || 'Global Pop'} top hits official audio`
+      : 'Trending Songs 2024 Hits';
+  const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch(featuredQuery, 'song');
+  const { data: hindiResults } = useCategorizedSearch(
+    showHindiTrending ? 'Trending Hindi Songs 2024 Bollywood' : '',
+    'song'
+  );
+  const { data: punjabiResults } = useCategorizedSearch(
+    showPunjabiTrending ? 'Trending Punjabi Songs 2024 Top Hits' : '',
+    'song'
+  );
+  const { data: dailyMix1Results } = useCategorizedSearch(
+    primaryArtist ? `${primaryArtist} top songs official audio` : '',
+    'song'
+  );
+  const { data: dailyMix2Results } = useCategorizedSearch(
+    secondaryArtist ? `${secondaryArtist} top songs official audio` : '',
+    'song'
+  );
   
   // "Similar to this song" search
   const similarQuery = topRecentTrack 
-    ? `${topRecentTrack.artist} ${topRecentTrack.title} songs`
+    ? `${topRecentTrack.artist} ${topRecentTrack.title}`
     : `${primaryArtist} hits`;
   const { data: similarResults } = useCategorizedSearch(similarQuery, 'song');
 
@@ -435,38 +536,197 @@ export function HomePage() {
   }, [featuredResults, filterOutOverplayed]);
 
   const hindiSongs = React.useMemo(() => {
+    if (!showHindiTrending) return [];
     const raw = hindiResults?.songs?.length ? hindiResults.songs : CURATED_HINDI_TRENDING;
     return filterOutOverplayed(raw);
-  }, [hindiResults, filterOutOverplayed]);
+  }, [showHindiTrending, hindiResults, filterOutOverplayed]);
 
   const punjabiSongs = React.useMemo(() => {
+    if (!showPunjabiTrending) return [];
     const raw = punjabiResults?.songs?.length ? punjabiResults.songs : CURATED_PUNJABI_TRENDING;
     return filterOutOverplayed(raw);
-  }, [punjabiResults, filterOutOverplayed]);
+  }, [showPunjabiTrending, punjabiResults, filterOutOverplayed]);
 
   const dailyMix1Songs = React.useMemo(() => {
-    const base = dailyMix1Results?.songs?.length ? dailyMix1Results.songs : hindiSongs;
+    const base = dailyMix1Results?.songs?.length
+      ? dailyMix1Results.songs
+      : showHindiTrending
+      ? hindiSongs
+      : featuredSongs;
     const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...cleanDeezerTracks, ...base], 40) : base;
     return filterOutOverplayed(merged);
-  }, [dailyMix1Results, hindiSongs, cleanDeezerTracks, filterOutOverplayed]);
+  }, [dailyMix1Results, showHindiTrending, hindiSongs, featuredSongs, cleanDeezerTracks, filterOutOverplayed]);
 
   const dailyMix2Songs = React.useMemo(() => {
-    const raw = dailyMix2Results?.songs?.length ? dailyMix2Results.songs : punjabiSongs;
+    const raw = dailyMix2Results?.songs?.length
+      ? dailyMix2Results.songs
+      : showPunjabiTrending
+      ? punjabiSongs
+      : [];
     return filterOutOverplayed(raw);
-  }, [dailyMix2Results, punjabiSongs, filterOutOverplayed]);
+  }, [dailyMix2Results, showPunjabiTrending, punjabiSongs, filterOutOverplayed]);
 
   const similarSongs = React.useMemo(() => {
     const base = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
     const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...base, ...cleanDeezerTracks], 40) : base;
+    if (topRecentTrack) {
+      const { tracks: cohortLocked } = filterAndRankRadioCandidates(merged, {
+        seedTrack: topRecentTrack,
+        profile: loadTasteProfile(),
+        overplayedKeys: overplayedSet,
+        limit: 20,
+      });
+      if (cohortLocked.length >= 4) return cohortLocked;
+    }
     return filterOutOverplayed(merged);
-  }, [similarResults, featuredSongs, cleanDeezerTracks, filterOutOverplayed]);
+  }, [similarResults, featuredSongs, cleanDeezerTracks, topRecentTrack, overplayedSet, filterOutOverplayed, dismissRevision]);
+
+  // Mobile-parity personalized shelves: Unheard from Your Taste + Heavy Rotation
+  const unheardFromTasteSongs = React.useMemo(() => {
+    const historyIds = new Set(localHistory.map((t) => getTrackId(t)).filter(Boolean));
+    const historyNorms = new Set(localHistory.map((t) => normalizeTrackTitle(t.title)).filter(Boolean));
+    const pool = deduplicateTracks(
+      [...cleanDeezerTracks, ...dailyMix1Songs, ...dailyMix2Songs],
+      40
+    ).filter((t) => {
+      const id = getTrackId(t);
+      const norm = normalizeTrackTitle(t.title);
+      return id && !historyIds.has(id) && (!norm || !historyNorms.has(norm));
+    });
+    return filterOutOverplayed(pool).slice(0, 15);
+  }, [localHistory, cleanDeezerTracks, dailyMix1Songs, dailyMix2Songs, filterOutOverplayed]);
+
+  const heavyRotationSongs = React.useMemo(() => {
+    const profile = loadTasteProfile();
+    const counts = new Map<string, { track: Track; hits: number }>();
+    for (const t of [...localHistory, ...(favoritesList || [])]) {
+      if (isTrackNotInterested(t, profile)) continue;
+      const id = getTrackId(t);
+      if (!id) continue;
+      const cur = counts.get(id);
+      if (cur) {
+        cur.hits += 1;
+      } else {
+        counts.set(id, { track: t, hits: 1 });
+      }
+    }
+    return Array.from(counts.values())
+      .sort((a, b) => b.hits - a.hits)
+      .map((entry) => entry.track)
+      .slice(0, 15);
+  }, [localHistory, favoritesList, dismissRevision]);
+
+  // Mobile-parity Daily Mixes (Daily Mix 1–4) & Mood Mixes
+  const desktopDailyMixes = React.useMemo(() => {
+    const profile = loadTasteProfile();
+    const comfortPool = [...localHistory, ...(favoritesList || [])];
+    const rawDiscovery = [
+      ...cleanDeezerTracks,
+      ...topPicksRemotePool,
+      ...(dailyMix1Results?.songs || []),
+      ...(dailyMix2Results?.songs || []),
+      ...(showHindiTrending ? hindiResults?.songs || [] : []),
+      ...(showPunjabiTrending ? punjabiResults?.songs || [] : []),
+      ...(featuredResults?.songs || []),
+      ...(hasUserTaste && !showHindiTrending && !showPunjabiTrending
+        ? CURATED_TRENDING
+        : hasUserTaste
+        ? []
+        : [...CURATED_TRENDING, ...CURATED_HINDI_TRENDING, ...CURATED_PUNJABI_TRENDING]),
+      ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
+      ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
+    ];
+    const discoveryPool =
+      hasUserTaste && userTasteCohorts.size > 0
+        ? rawDiscovery.filter((t) =>
+            Array.from(userTasteCohorts).some((uc) =>
+              isHardAllowedRadioCohort(uc, classifyRadioCohort(t))
+            )
+          )
+        : rawDiscovery;
+
+    return buildDesktopDailyMixes({
+      comfortPool,
+      discoveryPool,
+      seedArtists: [
+        ...librarySeeds.topArtists,
+        ...(userPreferences.favoriteArtists?.map((a) => a.name) || []),
+        primaryArtist,
+        secondaryArtist,
+      ].filter(Boolean),
+      profile,
+      mood: moodDial,
+      maxMixes: 4,
+    });
+  }, [
+    localHistory,
+    favoritesList,
+    cleanDeezerTracks,
+    topPicksRemotePool,
+    dailyMix1Results,
+    dailyMix2Results,
+    hindiResults,
+    punjabiResults,
+    featuredResults,
+    showHindiTrending,
+    showPunjabiTrending,
+    hasUserTaste,
+    userTasteCohorts,
+    librarySeeds.topArtists,
+    userPreferences.favoriteArtists,
+    primaryArtist,
+    secondaryArtist,
+    moodDial,
+    dismissRevision,
+  ]);
+
+  const desktopMoodMixes = React.useMemo(() => {
+    const profile = loadTasteProfile();
+    const rawPool = [
+      ...localHistory,
+      ...(favoritesList || []),
+      ...cleanDeezerTracks,
+      ...topPicksRemotePool,
+      ...hindiSongs,
+      ...punjabiSongs,
+      ...featuredSongs,
+    ];
+    const cohortPool =
+      hasUserTaste && userTasteCohorts.size > 0
+        ? rawPool.filter((t) =>
+            Array.from(userTasteCohorts).some((uc) =>
+              isHardAllowedRadioCohort(uc, classifyRadioCohort(t))
+            )
+          )
+        : rawPool;
+    return buildDesktopMoodMixes(cohortPool, profile);
+  }, [
+    localHistory,
+    favoritesList,
+    cleanDeezerTracks,
+    topPicksRemotePool,
+    hindiSongs,
+    punjabiSongs,
+    featuredSongs,
+    hasUserTaste,
+    userTasteCohorts,
+    dismissRevision,
+  ]);
+
+  const rediscoverFavorites = React.useMemo(() => {
+    const profile = loadTasteProfile();
+    const raw = forgottenFavorites && forgottenFavorites.length > 0 ? forgottenFavorites : [];
+    return filterRecommendedTracks(raw, { profile, requireCleanRadio: true }).slice(0, 15);
+  }, [forgottenFavorites, dismissRevision]);
 
   const filteredApiShelves = React.useMemo(() => {
     if (!apiShelves) return [];
-    return apiShelves.map((shelf) => ({
-      ...shelf,
-      items: filterOutOverplayed(shelf.items),
-    }));
+    return apiShelves
+      .map((shelf) => ({
+        ...shelf,
+        items: filterOutOverplayed(shelf.items),
+      }))
+      .filter((shelf) => shelf.items.length > 0);
   }, [apiShelves, filterOutOverplayed]);
 
   // Speculative prefetching: preheat top featured songs without standby clash
@@ -487,21 +747,36 @@ export function HomePage() {
     setQueue(tracks, 0, title ? { type: 'custom', name: title } : undefined);
   };
 
-  // Top Picks 4-hour cached smart mix (hydrates instantly, refreshes cleanly in background or on manual Refresh / moodDial change)
+  // Top Picks 4-hour cached smart mix (hydrates instantly, refreshes cleanly in background or on manual Refresh / moodDial change / Not Interested)
   useEffect(() => {
-    const cached = topPicksRefreshNonce === 0 ? readTopPicksCache(moodDial) : null;
-    if (cached && cached.length > 0) {
+    const profile = loadTasteProfile();
+    const cached =
+      topPicksRefreshNonce === 0 && dismissRevision === 0 ? readTopPicksCache(moodDial) : null;
+    if (cached && cached.length > 0 && !hasUserTaste) {
       setTopPicksItems(cached);
       return;
     }
 
     let cancelled = false;
     const preferredArtists = userPreferences.favoriteArtists?.map((a) => a.name) || [];
-    const fallbackPool = [...CURATED_TRENDING, ...CURATED_HINDI_TRENDING, ...CURATED_PUNJABI_TRENDING];
+    const fallbackPool = [
+      ...CURATED_TRENDING,
+      ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
+      ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
+    ];
 
     const buildAndCommit = (remotePool: Track[], persistCache: boolean) => {
       if (cancelled) return;
-      const combinedDiscovery = [...remotePool, ...cleanDeezerTracks];
+      const rawDiscovery = [...remotePool, ...cleanDeezerTracks];
+      const cohortDiscovery =
+        hasUserTaste && userTasteCohorts.size > 0
+          ? rawDiscovery.filter((t) =>
+              Array.from(userTasteCohorts).some((uc) =>
+                isHardAllowedRadioCohort(uc, classifyRadioCohort(t))
+              )
+            )
+          : rawDiscovery;
+      const combinedDiscovery = cohortDiscovery.length > 0 ? cohortDiscovery : rawDiscovery;
       const offset =
         topPicksRefreshNonce > 0 && combinedDiscovery.length > 3
           ? (topPicksRefreshNonce * 4) % combinedDiscovery.length
@@ -518,7 +793,7 @@ export function HomePage() {
         pinnedItems,
         discoveryCandidates: rotatedDiscovery,
         fallbackTracks: fallbackPool,
-        profile: loadTasteProfile(),
+        profile,
         mood: moodDial,
         limit: 16,
       });
@@ -532,6 +807,10 @@ export function HomePage() {
     // Instant local/offline render before async network discovery finishes
     buildAndCommit(topPicksRemotePool, false);
 
+    if (cached && cached.length > 0 && topPicksRemotePool.length === 0) {
+      // Even when cached exists with taste, let fresh discovery run if remote pool is empty
+    }
+
     if (typeof navigator !== 'undefined' && navigator.onLine === false) {
       setIsRefreshingTopPicks(false);
       return;
@@ -541,7 +820,7 @@ export function HomePage() {
       history: localHistory,
       favorites: favoritesList || [],
       preferredArtists,
-      profile: loadTasteProfile(),
+      profile,
     })
       .then((freshDiscovery) => {
         if (cancelled) return;
@@ -571,6 +850,11 @@ export function HomePage() {
     pinnedItems,
     cleanDeezerTracks,
     seedArtistsKey,
+    dismissRevision,
+    hasUserTaste,
+    showHindiTrending,
+    showPunjabiTrending,
+    userTasteCohorts,
   ]);
 
   const handleRefreshTopPicks = () => {
@@ -610,7 +894,7 @@ export function HomePage() {
             </h1>
 
             <p className="font-data text-sm sm:text-base text-zinc-300 leading-relaxed max-w-xl">
-              Instant playback with background buffering, synchronized lyrics, audio visualizer, Daily Mixes, and regional trending charts.
+              Instant playback with background buffering, synchronized lyrics, Living Cover backdrop, Daily Mixes, and regional trending charts.
             </p>
           </div>
 
@@ -786,6 +1070,7 @@ export function HomePage() {
       </section>
 
       {/* ── Section: Your Daily Mix 1 ────────────────────────────────────── */}
+      {dailyMix1Songs.length > 0 && (
       <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -829,8 +1114,10 @@ export function HomePage() {
           ))}
         </CarouselShelf>
       </section>
+      )}
 
       {/* ── Section: Your Daily Mix 2 ────────────────────────────────────── */}
+      {dailyMix2Songs.length > 0 && (
       <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -874,8 +1161,245 @@ export function HomePage() {
           ))}
         </CarouselShelf>
       </section>
+      )}
+
+      {/* ── Section: Your Daily Mixes (Mobile-Parity Playlists) ──────────── */}
+      {desktopDailyMixes.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Music2 className="w-5 h-5 text-cyan-400" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Your Daily Mixes
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Personalized playlists tuned by your artists, language, and listening vibe
+                </p>
+              </div>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {desktopDailyMixes.map((mix) => (
+              <div
+                key={mix.id}
+                onClick={() => handlePlayAll(mix.tracks, mix.title)}
+                className="group relative p-4 rounded-2xl bg-zinc-900/85 hover:bg-zinc-800/90 border border-white/10 hover:border-white/25 transition-all cursor-pointer shadow-xl flex flex-col gap-3"
+              >
+                <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-zinc-950 grid grid-cols-2 grid-rows-2 gap-0.5">
+                  {[0, 1, 2, 3].map((slot) => {
+                    const art = mix.covers[slot % Math.max(1, mix.covers.length)] || '';
+                    return art ? (
+                      <img
+                        key={slot}
+                        src={art}
+                        alt={mix.title}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div key={slot} className="w-full h-full bg-zinc-800 flex items-center justify-center">
+                        <Disc3 className="w-6 h-6 text-zinc-600" />
+                      </div>
+                    );
+                  })}
+                  <span className="absolute bottom-2.5 right-2.5 w-10 h-10 rounded-full bg-white text-zinc-950 flex items-center justify-center shadow-xl opacity-90 group-hover:opacity-100 group-hover:scale-105 transition-all">
+                    <Play className="w-4 h-4 fill-current ml-0.5" />
+                  </span>
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="font-bold text-sm text-white truncate">{mix.title}</h3>
+                    <span className="text-[10px] font-semibold text-zinc-400 shrink-0">
+                      {mix.tracks.length} songs
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-400 truncate mt-0.5">{mix.subtitle}</p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* ── Section: Mood Mixes ──────────────────────────────────────────── */}
+      {desktopMoodMixes.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center gap-2.5">
+            <Sliders className="w-5 h-5 text-amber-400" />
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Mood Mixes
+              </h2>
+              <p className="text-xs text-zinc-400">Coherent playlists matched by energy and tone</p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            {desktopMoodMixes.map((mix) => (
+              <div
+                key={mix.id}
+                onClick={() => handlePlayAll(mix.tracks, mix.title)}
+                className="group p-4 rounded-2xl bg-zinc-900/75 hover:bg-zinc-800/90 border border-white/10 hover:border-white/25 transition-all cursor-pointer flex items-center gap-3.5"
+              >
+                <div className="w-16 h-16 rounded-xl overflow-hidden bg-zinc-950 shrink-0 grid grid-cols-2 grid-rows-2 gap-0.5">
+                  {[0, 1, 2, 3].map((slot) => {
+                    const art = mix.covers[slot % Math.max(1, mix.covers.length)] || '';
+                    return art ? (
+                      <img key={slot} src={art} alt={mix.title} className="w-full h-full object-cover" />
+                    ) : (
+                      <div key={slot} className="w-full h-full bg-zinc-800" />
+                    );
+                  })}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-bold text-sm text-white truncate">{mix.title}</h3>
+                  <p className="text-xs text-zinc-400 truncate mt-0.5">{mix.subtitle}</p>
+                  <p className="text-[10px] text-zinc-500 mt-1">{mix.tracks.length} songs</p>
+                </div>
+                <span className="w-9 h-9 rounded-full bg-white/10 group-hover:bg-white text-white group-hover:text-zinc-950 flex items-center justify-center transition-all shrink-0">
+                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                </span>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* ── Section: Forgotten Favorites (Rediscover) ────────────────────── */}
+      {rediscoverFavorites.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="w-5 h-5 text-amber-300" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Rediscover Favorites
+                </h2>
+                <p className="text-xs text-zinc-400">Saved tracks you haven&apos;t spun in a while</p>
+              </div>
+            </div>
+            <button
+              onClick={() => handlePlayAll(rediscoverFavorites, 'Rediscover Favorites')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play All</span>
+            </button>
+          </div>
+          <CarouselShelf
+            title=""
+            endCardTitle="Favorites"
+            endCardSubtitle="View all saved"
+            onEndCardClick={() => router.push('/favorites')}
+          >
+            {rediscoverFavorites.map((track, idx) => (
+              <div
+                key={`rediscover-${getTrackId(track)}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={rediscoverFavorites}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Rediscover Favorites' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        </section>
+      )}
+
+      {/* ── Section: Unheard from Your Taste ────────────────────────────── */}
+      {unheardFromTasteSongs.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Unheard from Your Taste
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Fresh cuts tailored to your favorite artists you haven&apos;t spun yet
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => handlePlayAll(unheardFromTasteSongs, 'Unheard from Your Taste')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Fresh</span>
+            </button>
+          </div>
+          <CarouselShelf
+            title=""
+            endCardTitle="Discover More"
+            endCardSubtitle="Search new music"
+            onEndCardClick={() => router.push('/search')}
+          >
+            {unheardFromTasteSongs.map((track, idx) => (
+              <div
+                key={`unheard-${track.providerTrackId || track.id}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={unheardFromTasteSongs}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Unheard from Your Taste' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        </section>
+      )}
+
+      {/* ── Section: Heavy Rotation ─────────────────────────────────────── */}
+      {heavyRotationSongs.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Flame className="w-5 h-5 text-rose-400" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Heavy Rotation
+                </h2>
+                <p className="text-xs text-zinc-400">Your most replayed songs and saved staples</p>
+              </div>
+            </div>
+            <button
+              onClick={() => handlePlayAll(heavyRotationSongs, 'Heavy Rotation')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/30 text-rose-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play All</span>
+            </button>
+          </div>
+          <CarouselShelf
+            title=""
+            endCardTitle="Full History"
+            endCardSubtitle="View play history"
+            onEndCardClick={() => router.push('/history')}
+          >
+            {heavyRotationSongs.map((track, idx) => (
+              <div
+                key={`heavy-${track.providerTrackId || track.id}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={heavyRotationSongs}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Heavy Rotation' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        </section>
+      )}
 
       {/* ── Section: Trending in Hindi ───────────────────────────────────── */}
+      {showHindiTrending && hindiSongs.length > 0 && (
       <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -919,8 +1443,10 @@ export function HomePage() {
           ))}
         </CarouselShelf>
       </section>
+      )}
 
       {/* ── Section: Trending in Punjabi ─────────────────────────────────── */}
+      {showPunjabiTrending && punjabiSongs.length > 0 && (
       <section className="space-y-4 melo-scroll-section">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2.5">
@@ -964,6 +1490,7 @@ export function HomePage() {
           ))}
         </CarouselShelf>
       </section>
+      )}
 
       {/* ── Section: Featured & Global Trending ─────────────────────────── */}
       <section className="space-y-4 melo-scroll-section">

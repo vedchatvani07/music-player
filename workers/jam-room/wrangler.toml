@@ -1,0 +1,19 @@
+name = "melo-jam"
+main = "src/index.ts"
+compatibility_date = "2025-04-01"
+
+[[durable_objects.bindings]]
+name = "JAM_ROOM"
+class_name = "JamRoom"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["JamRoom"]
+
+# Free-Plan D1 Database for optional Desktop <-> Mobile Library & Taste Sync.
+# Replace database_id after running: npx wrangler d1 create melo-sync-db
+[[d1_databases]]
+binding = "SYNC_DB"
+database_name = "melo-sync-db"
+database_id = "ccc72f08-40d7-44ae-a6fb-0a7fa924f435"
+migrations_dir = "migrations"

@@ -23,7 +23,6 @@ import {
   User,
   Sliders,
   Moon,
-  Waves,
   Download,
   DownloadCloud,
   Radio,
@@ -49,7 +48,6 @@ import { ZigzagProgressBar } from '../../components/ui/ZigzagProgressBar';
 import { FluidWavyProgressBar } from '../../components/ui/FluidWavyProgressBar';
 import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
-import { AudioVisualizerModal } from '../../components/visualizer/AudioVisualizerModal';
 import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
 import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
@@ -77,7 +75,6 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
     toggleModal: toggleSleepTimerModal,
   } = useSleepTimerStore();
   const {
-    openVisualizer,
     openPlaylistModal,
     previousPath,
     setPreviousPath,
@@ -105,6 +102,9 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
     toggleQueue,
     crossfadeDuration,
     setCrossfadeDuration,
+    transitionMode,
+    setTransitionMode,
+    cycleTransitionMode,
     setDominantColors,
     repeatMode,
     toggleRepeatMode,
@@ -746,30 +746,6 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
 
         {/* ── Right Section: Audio Tools & Utilities ────────────── */}
         <div className="flex items-center justify-end gap-1.5 sm:gap-2.5 min-w-0 shrink-0">
-          {/* Audio Visualizer Button - Always 1-click accessible! */}
-          <button
-            onClick={() => {
-              if (!currentTrack) {
-                usePlayerStore.setState({
-                  currentTrack: {
-                    id: 'trending-1',
-                    providerTrackId: '4NRHQqQn3Xw',
-                    provider: 'youtube',
-                    title: 'Starboy',
-                    artist: 'The Weeknd ft. Daft Punk',
-                    albumArt: 'https://images.unsplash.com/photo-1514525253161-7a46d19cd819?w=500&auto=format&fit=crop&q=80',
-                    duration: 230,
-                  }
-                });
-              }
-              openVisualizer();
-            }}
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all hover:scale-110 active:scale-95 cursor-pointer"
-            title="Visualizer"
-          >
-            <Waves className="w-4.5 h-4.5" />
-          </button>
-
           {/* Active Audio Stream Source Switcher Popover */}
           <div className="hidden sm:block">
             <AudioSourceSwitcher />
@@ -780,15 +756,21 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
             <button
               onClick={() => setIsAudioFxOpen(!isAudioFxOpen)}
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer ${
-                crossfadeDuration > 0 || isEqEnabled || isSleepTimerActive
+                transitionMode === 'osmosis' && crossfadeDuration > 0
+                  ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/30'
+                  : crossfadeDuration > 0 || isEqEnabled || isSleepTimerActive
                   ? 'bg-white/10 text-white border-white/20'
                   : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
               }`}
-              title="Audio Settings"
+              title="Audio Transitions & Sound Studio"
             >
-              <Sparkles className="w-3.5 h-3.5 text-zinc-300" />
+              <Sparkles className={`w-3.5 h-3.5 ${transitionMode === 'osmosis' && crossfadeDuration > 0 ? 'text-cyan-300' : 'text-zinc-300'}`} />
               <span className="font-semibold text-[11px]">
-                {crossfadeDuration > 0 ? `Fade ${crossfadeDuration}s` : 'Audio FX'}
+                {transitionMode === 'off' || crossfadeDuration === 0
+                  ? 'Fade Off'
+                  : transitionMode === 'timed'
+                  ? `Fade ${crossfadeDuration}s`
+                  : 'Osmosis'}
               </span>
               {(isEqEnabled || isSleepTimerActive) && (
                 <span className="w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse" />
@@ -818,19 +800,50 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                   </div>
 
                   {/* Osmosis Crossfade */}
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
-                    <div>
-                      <p className="text-xs font-semibold text-white">MELØ Osmosis</p>
-                      <p className="text-[10px] text-zinc-400">
-                        {crossfadeDuration === 0 ? 'Smooth crossfade off' : `${crossfadeDuration}s overlap transition`}
-                      </p>
+                  <div className="p-2 rounded-xl bg-white/[0.04] space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-white">Intelligent Osmosis</p>
+                        <p className="text-[10px] text-zinc-400">
+                          {transitionMode === 'off' || crossfadeDuration === 0
+                            ? 'Off · Instant gapless switches'
+                            : transitionMode === 'timed'
+                            ? `Fade · Fixed ${crossfadeDuration}s overlap`
+                            : `Beat & album-aware (${crossfadeDuration}s max)`}
+                        </p>
+                      </div>
+                      {transitionMode !== 'off' && (
+                        <button
+                          onClick={cycleCrossfade}
+                          className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-primary/20 text-amber-200 border border-primary/30 hover:bg-primary/30 transition-all cursor-pointer shrink-0"
+                        >
+                          {crossfadeDuration}s
+                        </button>
+                      )}
                     </div>
-                    <button
-                      onClick={cycleCrossfade}
-                      className="px-2.5 py-1 rounded-lg text-xs font-bold bg-primary/20 text-amber-200 border border-primary/30 hover:bg-primary/30 transition-all cursor-pointer"
-                    >
-                      {crossfadeDuration === 0 ? 'Off' : `${crossfadeDuration}s`}
-                    </button>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/40 border border-white/10">
+                      {(
+                        [
+                          { id: 'off', label: 'Off' },
+                          { id: 'timed', label: 'Fade' },
+                          { id: 'osmosis', label: 'Osmosis' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          onClick={() => setTransitionMode(opt.id)}
+                          className={`py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
+                            transitionMode === opt.id
+                              ? opt.id === 'osmosis'
+                                ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
+                                : 'bg-white/15 text-white'
+                              : 'text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
 
                   {/* 10-Band Graphic Equalizer */}
@@ -1002,7 +1015,6 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
       {/* Feature Modals */}
       <EqualizerModal />
       <SleepTimerModal />
-      <AudioVisualizerModal />
     </div>
   );
 }

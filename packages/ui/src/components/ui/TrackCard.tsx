@@ -51,7 +51,7 @@ export const TrackCard = React.memo(function TrackCard({
 
     const jamState = useListenTogetherStore.getState();
     if (jamState.isInRoom && !jamState.isHost && !jamState.allowGuestControl && jamState.controlMode !== 'shared') {
-      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Jam room')).catch(() => {});
+      import('sonner').then(({ toast }) => toast.info('Host-only control is active in this Wavelength room')).catch(() => {});
       return;
     }
 

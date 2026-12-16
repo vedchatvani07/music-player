@@ -106,6 +106,9 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
           delete current[keys[0]];
         }
         set({ pinnedTrackStyles: current });
+        import('../lib/cloudSync')
+          .then(({ markCloudSyncItemDirty }) => markCloudSyncItemDirty('pinned_styles', trackId))
+          .catch(() => {});
       },
 
       unpinTrackStyle: (trackId) => {
@@ -113,6 +116,11 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
         const current = { ...get().pinnedTrackStyles };
         delete current[trackId];
         set({ pinnedTrackStyles: current });
+        import('../lib/cloudSync')
+          .then(({ markCloudSyncItemDirty }) =>
+            markCloudSyncItemDirty('pinned_styles', trackId, true)
+          )
+          .catch(() => {});
       },
 
       setViewMode: (viewMode) => set({ viewMode }),
@@ -189,3 +197,15 @@ export const useLyricsStyleStore = create<LyricsStyleState>()(
     }
   )
 );
+
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('melo_cloud_pinned_styles_applied', (ev: any) => {
+    const incoming = ev?.detail;
+    if (!incoming || typeof incoming !== 'object') return;
+    const sanitized: Record<string, LyricStyleId> = {};
+    for (const [k, v] of Object.entries(incoming)) {
+      if (typeof v === 'string') sanitized[k] = sanitizeLyricStyleId(v);
+    }
+    useLyricsStyleStore.setState({ pinnedTrackStyles: sanitized });
+  });
+}

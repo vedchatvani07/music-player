@@ -134,3 +134,178 @@ export async function fetchHighResCoverArt(
 export function clearHighResCoverArtCache(): void {
   highResCoverCache.clear();
 }
+
+const SQUARE_CDN_HOSTS = [
+  'lh3.googleusercontent.com',
+  'yt3.ggpht.com',
+  'yt3.googleusercontent.com',
+  'saavncdn.com',
+  'mzstatic.com',
+  'dzcdn.net',
+  'sndcdn.com',
+  'scdn.co',
+];
+
+export function isVideoOrFallbackArt(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return true;
+  const trimmed = url.trim().toLowerCase();
+  if (!trimmed) return true;
+  if (
+    trimmed.startsWith('data:') ||
+    trimmed.startsWith('blob:') ||
+    trimmed.includes('organic') ||
+    trimmed.includes('placeholder')
+  ) {
+    return true;
+  }
+  return (
+    trimmed.includes('i.ytimg.com') ||
+    trimmed.includes('img.youtube.com') ||
+    trimmed.includes('i9.ytimg.com') ||
+    trimmed.includes('youtube.com/vi/')
+  );
+}
+
+export function isOfficialSquareArtworkUrl(url?: string | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed || isVideoOrFallbackArt(trimmed)) return false;
+  if (!/^https?:\/\//i.test(trimmed)) return false;
+  try {
+    const host = new URL(trimmed).hostname.toLowerCase();
+    if (SQUARE_CDN_HOSTS.some((cdn) => host.includes(cdn))) {
+      return true;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+export function upgradeSquareCdnUrl(url?: string | null): string {
+  if (!url || typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed || isVideoOrFallbackArt(trimmed)) return '';
+  if (
+    trimmed.includes('lh3.googleusercontent.com') ||
+    trimmed.includes('yt3.ggpht.com') ||
+    trimmed.includes('yt3.googleusercontent.com')
+  ) {
+    if (/=w\d+-h\d+[^\s]*/i.test(trimmed)) {
+      return trimmed.replace(/=w\d+-h\d+[^\s]*/i, '=w544-h544-l90-rj');
+    }
+    if (/=s\d+[^\s]*/i.test(trimmed)) {
+      return trimmed.replace(/=s\d+[^\s]*/i, '=w544-h544-l90-rj');
+    }
+  }
+  if (trimmed.includes('saavncdn.com')) {
+    return trimmed.replace(/50x50/g, '500x500').replace(/150x150/g, '500x500');
+  }
+  if (trimmed.includes('mzstatic.com')) {
+    return trimmed.replace(/\d+x\d+bb/i, '600x600bb');
+  }
+  return trimmed;
+}
+
+const selfHealInFlight = new Map<string, Promise<string | null>>();
+const selfHealRetryCounts = new Map<string, number>();
+
+export function resetArtworkSelfHealStateForTests(): void {
+  selfHealInFlight.clear();
+  selfHealRetryCounts.clear();
+}
+
+export async function selfHealTrackArtwork(
+  title: string,
+  artist?: string,
+  currentUrl?: string | null,
+  options?: { force?: boolean; maxRetries?: number }
+): Promise<string | null> {
+  if (!options?.force && isOfficialSquareArtworkUrl(currentUrl)) {
+    return upgradeSquareCdnUrl(currentUrl);
+  }
+
+  const cleanTitle = cleanCoverSearchTerm(title || '');
+  const primaryArtist = (artist || '')
+    .split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0]
+    .trim();
+  if (!cleanTitle) return null;
+
+  const trackKey = `${primaryArtist.toLowerCase()}::${cleanTitle.toLowerCase()}`;
+  const maxRetries = options?.maxRetries ?? 2;
+  const attempts = selfHealRetryCounts.get(trackKey) ?? 0;
+  if (attempts >= maxRetries) return null;
+
+  const existingPromise = selfHealInFlight.get(trackKey);
+  if (existingPromise) return existingPromise;
+
+  const task = (async (): Promise<string | null> => {
+    const query = `${cleanTitle} ${primaryArtist}`.trim();
+    try {
+      // 1. iTunes official square 600x600bb artwork
+      const res = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(query)}&entity=song&limit=3`,
+        { signal: AbortSignal.timeout(3500) }
+      ).catch(() => null);
+      if (res?.ok) {
+        const data = (await res.json()) as {
+          results?: Array<{ artworkUrl100?: string; artworkUrl60?: string }>;
+        };
+        const raw = data?.results?.[0]?.artworkUrl100 || data?.results?.[0]?.artworkUrl60;
+        if (raw) {
+          const upgraded = upgradeSquareCdnUrl(raw);
+          if (isOfficialSquareArtworkUrl(upgraded)) {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              try {
+                window.localStorage.setItem(
+                  `melo_art_${cleanTitle.toLowerCase()} ${primaryArtist.toLowerCase()}`.trim(),
+                  upgraded
+                );
+              } catch {}
+            }
+            return upgraded;
+          }
+        }
+      }
+
+      // 2. JioSaavn 500x500 square fallback
+      const jioRes = await fetch(
+        `https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&n=3&p=1&q=${encodeURIComponent(
+          query
+        )}`,
+        { signal: AbortSignal.timeout(3500) }
+      ).catch(() => null);
+      if (jioRes?.ok) {
+        const jioData = (await jioRes.json()) as {
+          results?: Array<{ image?: string }>;
+        };
+        const rawImg = jioData?.results?.[0]?.image;
+        if (rawImg) {
+          const upgraded = upgradeSquareCdnUrl(rawImg);
+          if (isOfficialSquareArtworkUrl(upgraded)) {
+            if (typeof window !== 'undefined' && window.localStorage) {
+              try {
+                window.localStorage.setItem(
+                  `melo_art_${cleanTitle.toLowerCase()} ${primaryArtist.toLowerCase()}`.trim(),
+                  upgraded
+                );
+              } catch {}
+            }
+            return upgraded;
+          }
+        }
+      }
+
+      selfHealRetryCounts.set(trackKey, attempts + 1);
+      return null;
+    } catch {
+      selfHealRetryCounts.set(trackKey, attempts + 1);
+      return null;
+    } finally {
+      selfHealInFlight.delete(trackKey);
+    }
+  })();
+
+  selfHealInFlight.set(trackKey, task);
+  return task;
+}

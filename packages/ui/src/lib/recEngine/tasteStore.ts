@@ -54,6 +54,16 @@ export interface TasteProfile {
   onboardingArtists?: string[];
   onboardingCompletedAt?: number;
   sessionHistory?: SessionTrackSnapshot[];
+  notInterestedTrackIds?: string[];
+  notInterestedArtists?: string[];
+}
+
+export const TASTE_DISMISS_EVENT = 'melo_taste_dismissed_changed';
+
+function notifyDismissalChanged(): void {
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new CustomEvent(TASTE_DISMISS_EVENT));
+  }
 }
 
 const STORAGE_KEY = 'melo_taste_profile_v1';
@@ -114,6 +124,8 @@ export function createEmptyTasteProfile(): TasteProfile {
     preferredLanguages: [],
     onboardingArtists: [],
     sessionHistory: [],
+    notInterestedTrackIds: [],
+    notInterestedArtists: [],
   };
 }
 
@@ -213,6 +225,9 @@ function capProfileSize(profile: TasteProfile): TasteProfile {
     ? profile.sessionHistory.slice(0, MAX_SESSION_HISTORY)
     : [];
 
+  const notInterestedTrackIds = normalizeStringList(profile.notInterestedTrackIds).slice(0, 300);
+  const notInterestedArtists = normalizeStringList(profile.notInterestedArtists).slice(0, 120);
+
   return {
     artists: cappedArtists,
     tracks: cappedTracks,
@@ -224,6 +239,8 @@ function capProfileSize(profile: TasteProfile): TasteProfile {
     onboardingCompletedAt:
       typeof profile.onboardingCompletedAt === 'number' ? profile.onboardingCompletedAt : undefined,
     sessionHistory,
+    notInterestedTrackIds,
+    notInterestedArtists,
   };
 }
 
@@ -256,6 +273,8 @@ export function loadTasteProfile(): TasteProfile {
       sessionHistory: Array.isArray(parsed.sessionHistory)
         ? parsed.sessionHistory.slice(0, MAX_SESSION_HISTORY)
         : [],
+      notInterestedTrackIds: normalizeStringList(parsed.notInterestedTrackIds),
+      notInterestedArtists: normalizeStringList(parsed.notInterestedArtists),
     };
   } catch {
     return createEmptyTasteProfile();
@@ -270,6 +289,13 @@ export function saveTasteProfile(profile: TasteProfile): TasteProfile {
     } catch {
       // Ignore quota errors cleanly
     }
+    import('../cloudSync')
+      .then(({ markCloudSyncItemDirty, isApplyingCloudSync }) => {
+        if (!isApplyingCloudSync()) {
+          markCloudSyncItemDirty('taste_profile', 'profile');
+        }
+      })
+      .catch(() => {});
   }
   return capped;
 }
@@ -479,4 +505,235 @@ export function getSeedArtistsForColdStart(
   }
 
   return seeds;
+}
+
+/**
+ * Gently folds Desktop SQLite history & favorites into the local TasteProfile so
+ * Desktop recommendations and cloud `taste_profile` sync share Mobile's adaptive signal base.
+ */
+export function syncTasteFromHistoryAndFavorites(
+  history: Array<{ id?: string; providerTrackId?: string; title?: string; artist?: string }> = [],
+  favorites: Array<{ id?: string; providerTrackId?: string; title?: string; artist?: string }> = [],
+  now = Date.now()
+): TasteProfile {
+  const profile = loadTasteProfile();
+  let dirty = false;
+
+  const ensureSeedBoost = (
+    item: { id?: string; providerTrackId?: string; title?: string; artist?: string },
+    minArtistScore: number,
+    minTrackScore: number
+  ) => {
+    const id = String(item.providerTrackId || item.id || '').trim();
+    const artistKey = normalizeArtistKey(item.artist);
+    if (artistKey) {
+      const existing = profile.artists[artistKey];
+      if (!existing) {
+        profile.artists[artistKey] = {
+          positiveScore: minArtistScore,
+          skipScore: 0,
+          lastUpdated: now,
+          buckets: createEmptyBuckets(),
+        };
+        dirty = true;
+      } else if (existing.positiveScore < minArtistScore) {
+        existing.positiveScore = minArtistScore;
+        existing.lastUpdated = Math.max(existing.lastUpdated, now);
+        dirty = true;
+      }
+    }
+    if (id) {
+      const existingTr = profile.tracks[id];
+      if (!existingTr) {
+        profile.tracks[id] = {
+          positiveScore: minTrackScore,
+          skipScore: 0,
+          playCount: 1,
+          lastPlayed: now,
+        };
+        dirty = true;
+      } else if (existingTr.positiveScore < minTrackScore) {
+        existingTr.positiveScore = minTrackScore;
+        dirty = true;
+      }
+    }
+  };
+
+  for (const fav of favorites.slice(0, 120)) {
+    ensureSeedBoost(fav, 3.0, 3.0);
+  }
+  for (const hist of history.slice(0, 60)) {
+    ensureSeedBoost(hist, 1.0, 1.0);
+  }
+
+  return dirty ? saveTasteProfile(profile) : profile;
+}
+
+export interface NotInterestedUndoSnapshot {
+  addedTrackIds: string[];
+  addedArtistKey: string | null;
+  artistKeyInStats: string | null;
+  trackKeyInStats: string | null;
+  prevArtistStats: ArtistStats | null;
+  prevTrackStats: TrackStats | null;
+}
+
+function collectDismissTrackIds(track: {
+  id?: string;
+  providerTrackId?: string;
+}): string[] {
+  const out: string[] = [];
+  const pId = String(track.providerTrackId || '').trim().toLowerCase();
+  const id = String(track.id || '').trim().toLowerCase();
+  if (pId) out.push(pId);
+  if (id && !out.includes(id)) out.push(id);
+  return out;
+}
+
+export function isTrackNotInterested(
+  track: { id?: string; providerTrackId?: string; artist?: string } | null | undefined,
+  profile?: TasteProfile
+): boolean {
+  if (!track) return false;
+  const resolved = profile || loadTasteProfile();
+  const blockedIds = resolved.notInterestedTrackIds || [];
+  const blockedArtists = resolved.notInterestedArtists || [];
+  if (blockedIds.length === 0 && blockedArtists.length === 0) return false;
+
+  const trackIds = collectDismissTrackIds(track);
+  if (trackIds.some((id) => blockedIds.includes(id))) {
+    return true;
+  }
+  const artistKey = normalizeArtistKey(track.artist);
+  if (artistKey && blockedArtists.includes(artistKey)) {
+    return true;
+  }
+  return false;
+}
+
+export function markTrackNotInterested(
+  track: { id?: string; providerTrackId?: string; title?: string; artist?: string },
+  options?: { blockArtist?: boolean }
+): { profile: TasteProfile; undo: NotInterestedUndoSnapshot } {
+  const profile = loadTasteProfile();
+  const now = Date.now();
+
+  const candidateIds = collectDismissTrackIds(track);
+  const existingBlockedIds = new Set(normalizeStringList(profile.notInterestedTrackIds));
+  const addedTrackIds: string[] = [];
+  for (const cid of candidateIds) {
+    if (!existingBlockedIds.has(cid)) {
+      addedTrackIds.push(cid);
+    }
+  }
+  profile.notInterestedTrackIds = [
+    ...candidateIds,
+    ...(profile.notInterestedTrackIds || []).filter((id) => !candidateIds.includes(id.toLowerCase())),
+  ].slice(0, 300);
+
+  const artistKey = normalizeArtistKey(track.artist);
+  const existingArtist = artistKey ? profile.artists[artistKey] || null : null;
+  const prevArtistStats = existingArtist
+    ? { ...existingArtist, buckets: { ...existingArtist.buckets } }
+    : null;
+
+  let addedArtistKey: string | null = null;
+  const existingBlockedArtists = new Set(normalizeStringList(profile.notInterestedArtists));
+  // Block artist by default unless explicitly disabled or deeply embedded in user's positive library
+  const shouldBlockArtist =
+    options?.blockArtist === true ||
+    (options?.blockArtist !== false && (!existingArtist || existingArtist.positiveScore < 6));
+
+  if (artistKey) {
+    const baseArtist = existingArtist || {
+      positiveScore: 0,
+      skipScore: 0,
+      lastUpdated: now,
+      buckets: createEmptyBuckets(),
+    };
+    profile.artists[artistKey] = {
+      ...baseArtist,
+      skipScore: baseArtist.skipScore + 4.5,
+      lastUpdated: now,
+    };
+    if (shouldBlockArtist) {
+      if (!existingBlockedArtists.has(artistKey)) {
+        addedArtistKey = artistKey;
+      }
+      profile.notInterestedArtists = [
+        artistKey,
+        ...(profile.notInterestedArtists || []).filter((a) => a.toLowerCase() !== artistKey),
+      ].slice(0, 120);
+    }
+  }
+
+  const primaryTrackKey = String(track.providerTrackId || track.id || '').trim();
+  const prevTrackStats = primaryTrackKey && profile.tracks[primaryTrackKey]
+    ? { ...profile.tracks[primaryTrackKey] }
+    : null;
+  if (primaryTrackKey) {
+    const baseTrack = profile.tracks[primaryTrackKey] || {
+      positiveScore: 0,
+      skipScore: 0,
+      playCount: 0,
+      lastPlayed: now,
+    };
+    profile.tracks[primaryTrackKey] = {
+      ...baseTrack,
+      skipScore: baseTrack.skipScore + 5.0,
+      lastPlayed: now,
+    };
+  }
+
+  const saved = saveTasteProfile(profile);
+  notifyDismissalChanged();
+  return {
+    profile: saved,
+    undo: {
+      addedTrackIds,
+      addedArtistKey,
+      artistKeyInStats: artistKey || null,
+      trackKeyInStats: primaryTrackKey || null,
+      prevArtistStats,
+      prevTrackStats,
+    },
+  };
+}
+
+export function undoTrackNotInterested(undo: NotInterestedUndoSnapshot): TasteProfile {
+  const profile = loadTasteProfile();
+
+  if (undo.addedTrackIds.length > 0 && Array.isArray(profile.notInterestedTrackIds)) {
+    const removeSet = new Set(undo.addedTrackIds.map((id) => id.toLowerCase()));
+    profile.notInterestedTrackIds = profile.notInterestedTrackIds.filter(
+      (id) => !removeSet.has(id.toLowerCase())
+    );
+  }
+
+  if (undo.addedArtistKey && Array.isArray(profile.notInterestedArtists)) {
+    const removeArtist = undo.addedArtistKey.toLowerCase();
+    profile.notInterestedArtists = profile.notInterestedArtists.filter(
+      (a) => a.toLowerCase() !== removeArtist
+    );
+  }
+
+  if (undo.artistKeyInStats) {
+    if (undo.prevArtistStats) {
+      profile.artists[undo.artistKeyInStats] = undo.prevArtistStats;
+    } else {
+      delete profile.artists[undo.artistKeyInStats];
+    }
+  }
+
+  if (undo.trackKeyInStats) {
+    if (undo.prevTrackStats) {
+      profile.tracks[undo.trackKeyInStats] = undo.prevTrackStats;
+    } else {
+      delete profile.tracks[undo.trackKeyInStats];
+    }
+  }
+
+  const saved = saveTasteProfile(profile);
+  notifyDismissalChanged();
+  return saved;
 }

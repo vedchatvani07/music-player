@@ -21,12 +21,19 @@ import {
   Save,
   RotateCcw,
   Plus,
+  Sparkles,
+  ArrowUp,
 } from 'lucide-react';
 import { usePlayerStore, getTrackId, getTrackArt, Track } from '../../store/usePlayerStore';
 import { useUIStore, SavedQueueSession } from '../../store/useUIStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 import { getCurrentAudioTime } from '../../hooks/useAudioPlayer';
+import { steerDesktopRadioVibe } from '../../hooks/useAutoplay';
+import {
+  formatVibeSteeringPill,
+  VIBE_STEERING_QUICK_SUGGESTIONS,
+} from '../../lib/recEngine/vibeSteerer';
 import { EqualizerBars } from './EqualizerBars';
 import { toast } from 'sonner';
 
@@ -37,6 +44,187 @@ function formatDuration(seconds?: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
+export interface UpcomingQueueTrackRowProps {
+  track: Track;
+  actualIndex: number;
+  displayIndex?: number;
+  isSelected?: boolean;
+  isDragOver?: boolean;
+  canMoveUp?: boolean;
+  canMoveDown?: boolean;
+  onSelectToggle?: (e: React.MouseEvent) => void;
+  onRowClick?: () => void;
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+  onPlayNext?: () => void;
+  onRemove: () => void;
+  onDragStart?: (e: React.DragEvent) => void;
+  onDragOver?: (e: React.DragEvent) => void;
+  onDrop?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
+}
+
+/**
+ * Shared upcoming queue row used by QueueDrawer for both manual Up Next and Autoplay tracks.
+ */
+export const UpcomingQueueTrackRow: React.FC<UpcomingQueueTrackRowProps> = ({
+  track,
+  displayIndex,
+  isSelected = false,
+  isDragOver = false,
+  canMoveUp = false,
+  canMoveDown = false,
+  onSelectToggle,
+  onRowClick,
+  onMoveUp,
+  onMoveDown,
+  onPlayNext,
+  onRemove,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+}) => {
+  return (
+    <div
+      draggable={displayIndex !== undefined}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      onClick={onRowClick}
+      className={`group flex items-center justify-between p-2 rounded-xl transition-all border cursor-pointer select-none ${
+        isDragOver ? 'border-primary bg-primary/10' : ''
+      } ${
+        isSelected
+          ? 'bg-primary/15 border-primary/40'
+          : 'hover:bg-white/[0.06] border-transparent hover:border-white/5'
+      }`}
+    >
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        {displayIndex !== undefined && (
+          <div
+            className="flex items-center gap-1 shrink-0"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={onSelectToggle}
+              className={`p-0.5 rounded transition-colors ${
+                isSelected
+                  ? 'text-primary'
+                  : 'text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100'
+              }`}
+              title={isSelected ? 'Deselect track' : 'Select track for batch action'}
+            >
+              {isSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
+            </button>
+            <div
+              className="cursor-grab active:cursor-grabbing text-zinc-600 hover:text-zinc-300 p-0.5"
+              title="Drag to reorder"
+            >
+              <GripVertical className="w-3.5 h-3.5" />
+            </div>
+          </div>
+        )}
+
+        {displayIndex !== undefined ? (
+          <>
+            <div className="w-5 text-center text-xs text-muted-foreground group-hover:hidden font-mono">
+              {displayIndex}
+            </div>
+            <div className="w-5 text-center hidden group-hover:flex items-center justify-center text-white">
+              <Play className="w-3.5 h-3.5 fill-white" />
+            </div>
+          </>
+        ) : (
+          <div className="w-5 text-center flex items-center justify-center text-muted-foreground group-hover:text-white">
+            <Play className="w-3.5 h-3.5 group-hover:fill-current opacity-70 group-hover:opacity-100" />
+          </div>
+        )}
+
+        {getTrackArt(track) ? (
+          <img
+            src={getTrackArt(track)}
+            alt={track.title}
+            className="w-10 h-10 rounded-lg object-cover flex-shrink-0"
+          />
+        ) : (
+          <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center flex-shrink-0">
+            <Music2 className="w-4 h-4 text-white/30" />
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1">
+          <h5 className="text-xs font-semibold text-white truncate group-hover:text-primary transition-colors">
+            {track.title}
+          </h5>
+          <p className="text-[11px] text-zinc-400 truncate">{track.artist}</p>
+        </div>
+      </div>
+
+      {/* Right actions: Duration, Up/Down, Play Next, Remove */}
+      <div className="flex items-center gap-1.5 ml-2 shrink-0">
+        <span className="text-xs text-muted-foreground">
+          {formatDuration(track.duration)}
+        </span>
+
+        <div className="hidden group-hover:flex items-center gap-1">
+          {displayIndex !== undefined && (
+            <>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveUp?.();
+                }}
+                disabled={!canMoveUp}
+                className="p-1 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white disabled:opacity-25 transition-colors cursor-pointer"
+                title="Move Up in Queue"
+              >
+                <ChevronUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onMoveDown?.();
+                }}
+                disabled={!canMoveDown}
+                className="p-1 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white disabled:opacity-25 transition-colors cursor-pointer"
+                title="Move Down in Queue"
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+          {onPlayNext && (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onPlayNext();
+              }}
+              className="p-1 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white transition-colors cursor-pointer"
+              title="Play Immediately Next"
+            >
+              <CornerDownRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="p-1.5 rounded-md opacity-70 group-hover:opacity-100 hover:bg-rose-500/20 text-muted-foreground hover:text-rose-400 transition-colors cursor-pointer"
+          title="Remove from Queue"
+          aria-label="Remove from Queue"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+};
+
 export const QueueDrawer: React.FC = () => {
   const {
     queue,
@@ -45,6 +233,8 @@ export const QueueDrawer: React.FC = () => {
     isPlaying,
     isShuffle,
     isAutoplayEnabled,
+    queueSource,
+    vibeDirective,
     isQueueOpen,
     setIsQueueOpen,
     toggleShuffle,
@@ -76,6 +266,36 @@ export const QueueDrawer: React.FC = () => {
   const [isSavingSession, setIsSavingSession] = useState(false);
   const [newSessionName, setNewSessionName] = useState('');
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [showVibeBar, setShowVibeBar] = useState(false);
+  const [vibePrompt, setVibePrompt] = useState('');
+  const [isSteeringVibe, setIsSteeringVibe] = useState(false);
+
+  const handleSubmitVibe = async (rawPrompt: string) => {
+    const clean = rawPrompt.trim();
+    if (!clean || isSteeringVibe) return;
+    setIsSteeringVibe(true);
+    try {
+      const count = await steerDesktopRadioVibe(clean);
+      setVibePrompt('');
+      setShowVibeBar(false);
+      if (count > 0) {
+        toast.success(`Steered upcoming Radio (${count} tracks)`);
+      }
+    } finally {
+      setIsSteeringVibe(false);
+    }
+  };
+
+  const handleClearVibe = async () => {
+    if (isSteeringVibe) return;
+    setIsSteeringVibe(true);
+    try {
+      await steerDesktopRadioVibe(null);
+      toast.success('Reset to seed Radio');
+    } finally {
+      setIsSteeringVibe(false);
+    }
+  };
 
   const drawerRef = useRef<HTMLDivElement>(null);
   const draggedIdxRef = useRef<number | null>(null);
@@ -197,160 +417,42 @@ export const QueueDrawer: React.FC = () => {
     setActiveTab('queue');
   };
 
-  const renderTrackItem = (track: Track, actualIndex: number, displayIndex?: number) => {
-    const isSelected = selectedIndices.has(actualIndex);
-    const isDragOver = dragOverIdx === actualIndex;
-
-    return (
-      <div
-        key={`${getTrackId(track)}-${actualIndex}`}
-        draggable={displayIndex !== undefined}
-        onDragStart={(e) => handleDragStart(actualIndex, e)}
-        onDragOver={(e) => handleDragOver(actualIndex, e)}
-        onDrop={(e) => handleDrop(actualIndex, e)}
-        onDragEnd={() => setDragOverIdx(null)}
-        onClick={() => {
-          if (selectedIndices.size > 0) {
-            toggleSelectIndex(actualIndex);
-          } else {
-            jumpToIndex(actualIndex);
-          }
-        }}
-        className={`group flex items-center justify-between p-2 rounded-xl transition-all border cursor-pointer select-none ${
-          isDragOver ? 'border-primary bg-primary/10' : ''
-        } ${
-          isSelected
-            ? 'bg-primary/15 border-primary/40'
-            : 'hover:bg-white/[0.06] border-transparent hover:border-white/5'
-        }`}
-      >
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-          {/* Drag Handle & Checkbox */}
-          {displayIndex !== undefined && (
-            <div
-              className="flex items-center gap-1 shrink-0"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={(e) => toggleSelectIndex(actualIndex, e)}
-                className={`p-0.5 rounded transition-colors ${
-                  isSelected
-                    ? 'text-primary'
-                    : 'text-zinc-600 hover:text-zinc-300 opacity-0 group-hover:opacity-100'
-                }`}
-                title={isSelected ? 'Deselect track' : 'Select track for batch action'}
-              >
-                {isSelected ? <CheckSquare className="w-3.5 h-3.5" /> : <Square className="w-3.5 h-3.5" />}
-              </button>
-              <div
-                className="cursor-grab active:cursor-grabbing text-zinc-600 hover:text-zinc-300 p-0.5"
-                title="Drag to reorder"
-              >
-                <GripVertical className="w-3.5 h-3.5" />
-              </div>
-            </div>
-          )}
-
-          {displayIndex !== undefined ? (
-            <>
-              <div className="w-5 text-center text-xs text-muted-foreground group-hover:hidden font-mono">
-                {displayIndex}
-              </div>
-              <div className="w-5 text-center hidden group-hover:flex items-center justify-center text-white">
-                <Play className="w-3.5 h-3.5 fill-white" />
-              </div>
-            </>
-          ) : (
-            <div className="w-5 text-center flex items-center justify-center text-muted-foreground group-hover:text-white">
-              <Play className="w-3.5 h-3.5 group-hover:fill-current opacity-70 group-hover:opacity-100" />
-            </div>
-          )}
-
-          {/* Thumbnail */}
-          {getTrackArt(track) ? (
-            <img
-              src={getTrackArt(track)}
-              alt={track.title}
-              className="w-10 h-10 rounded-lg object-cover flex-shrink-0"
-            />
-          ) : (
-            <div className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center flex-shrink-0">
-              <Music2 className="w-4 h-4 text-white/30" />
-            </div>
-          )}
-
-          {/* Title & Artist */}
-          <div className="min-w-0 flex-1">
-            <h5 className="text-xs font-semibold text-white truncate group-hover:text-primary transition-colors">
-              {track.title}
-            </h5>
-            <p className="text-[11px] text-zinc-400 truncate">{track.artist}</p>
-          </div>
-        </div>
-
-        {/* Right actions: Duration, Up/Down, Play Next, Remove */}
-        <div className="flex items-center gap-1.5 ml-2">
-          <span className="text-xs text-muted-foreground group-hover:hidden">
-            {formatDuration(track.duration)}
-          </span>
-
-          <div className="hidden group-hover:flex items-center gap-1">
-            {displayIndex !== undefined && (
-              <>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (actualIndex > currentIndex + 1) {
-                      reorderQueue(actualIndex, actualIndex - 1);
-                    }
-                  }}
-                  disabled={actualIndex <= currentIndex + 1}
-                  className="p-1 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white disabled:opacity-25 transition-colors cursor-pointer"
-                  title="Move Up in Queue"
-                >
-                  <ChevronUp className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    if (actualIndex < queue.length - 1) {
-                      reorderQueue(actualIndex, actualIndex + 1);
-                    }
-                  }}
-                  disabled={actualIndex >= queue.length - 1}
-                  className="p-1 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white disabled:opacity-25 transition-colors cursor-pointer"
-                  title="Move Down in Queue"
-                >
-                  <ChevronDown className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                playNext(track);
-              }}
-              className="p-1.5 rounded-md hover:bg-white/10 text-muted-foreground hover:text-white transition-colors cursor-pointer"
-              title="Play Immediately Next"
-            >
-              <CornerDownRight className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                removeFromQueue(actualIndex);
-              }}
-              className="p-1.5 rounded-md hover:bg-rose-500/20 text-muted-foreground hover:text-rose-400 transition-colors cursor-pointer"
-              title="Remove from Queue"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  };
+  const renderTrackItem = (track: Track, actualIndex: number, displayIndex?: number) => (
+    <UpcomingQueueTrackRow
+      key={`${getTrackId(track)}-${actualIndex}`}
+      track={track}
+      actualIndex={actualIndex}
+      displayIndex={displayIndex}
+      isSelected={selectedIndices.has(actualIndex)}
+      isDragOver={dragOverIdx === actualIndex}
+      canMoveUp={actualIndex > currentIndex + 1}
+      canMoveDown={actualIndex < queue.length - 1}
+      onSelectToggle={(e) => toggleSelectIndex(actualIndex, e)}
+      onRowClick={() => {
+        if (selectedIndices.size > 0) {
+          toggleSelectIndex(actualIndex);
+        } else {
+          jumpToIndex(actualIndex);
+        }
+      }}
+      onMoveUp={() => {
+        if (actualIndex > currentIndex + 1) {
+          reorderQueue(actualIndex, actualIndex - 1);
+        }
+      }}
+      onMoveDown={() => {
+        if (actualIndex < queue.length - 1) {
+          reorderQueue(actualIndex, actualIndex + 1);
+        }
+      }}
+      onPlayNext={() => playNext(track)}
+      onRemove={() => removeFromQueue(actualIndex)}
+      onDragStart={(e) => handleDragStart(actualIndex, e)}
+      onDragOver={(e) => handleDragOver(actualIndex, e)}
+      onDrop={(e) => handleDrop(actualIndex, e)}
+      onDragEnd={() => setDragOverIdx(null)}
+    />
+  );
 
   return (
     <AnimatePresence>
@@ -458,6 +560,94 @@ export const QueueDrawer: React.FC = () => {
                   </button>
                 </div>
               </div>
+
+              {/* Radio Mode Header Indicator + Natural-Language Vibe Steering (Auto-hidden in Wavelength Rooms) */}
+              {!isJamInRoom && activeTab === 'queue' && currentTrack && (
+                <div className="space-y-2">
+                  {queueSource?.type === 'radio' && (
+                    <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/25 text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Radio className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                        <span className="font-semibold text-cyan-200 truncate">
+                          Radio · {queueSource.name || 'Mix Active'}
+                        </span>
+                      </div>
+                      <span className="text-[10px] font-medium text-cyan-300/80 shrink-0">
+                        Cohort Locked
+                      </span>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setShowVibeBar((v) => !v)}
+                      className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.08] hover:bg-white/[0.14] border border-white/15 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3 text-cyan-300" />
+                      <span>{showVibeBar ? 'Hide Vibe' : 'Steer Vibe'}</span>
+                    </button>
+
+                    {vibeDirective && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-500/15 border border-cyan-400/35 text-[11px] font-semibold text-cyan-200 max-w-full">
+                        <span className="truncate">✦ {formatVibeSteeringPill(vibeDirective)}</span>
+                        <button
+                          type="button"
+                          onClick={handleClearVibe}
+                          disabled={isSteeringVibe}
+                          className="hover:text-white cursor-pointer shrink-0"
+                          title="Reset Vibe Steering"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
+                    )}
+                  </div>
+
+                  {showVibeBar && (
+                    <div className="space-y-2 pt-0.5">
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleSubmitVibe(vibePrompt);
+                        }}
+                        className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-black/50 border border-white/15"
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          disabled={isSteeringVibe}
+                          value={vibePrompt}
+                          onChange={(e) => setVibePrompt(e.target.value)}
+                          placeholder="e.g. keep it Punjabi but slower & acoustic"
+                          className="flex-1 bg-transparent text-xs text-white placeholder-zinc-500 focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={isSteeringVibe || !vibePrompt.trim()}
+                          className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white disabled:opacity-40 transition-colors cursor-pointer"
+                          title="Apply Vibe Steering"
+                        >
+                          <ArrowUp className="w-3.5 h-3.5" />
+                        </button>
+                      </form>
+                      <div className="flex flex-wrap gap-1.5">
+                        {VIBE_STEERING_QUICK_SUGGESTIONS.map((chip) => (
+                          <button
+                            key={chip}
+                            type="button"
+                            disabled={isSteeringVibe}
+                            onClick={() => void handleSubmitVibe(chip)}
+                            className="px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/10 text-[11px] font-medium text-zinc-200 transition-colors cursor-pointer"
+                          >
+                            {chip}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Batch Action Bar (Appears when tracks are multi-selected) */}
               {selectedIndices.size > 0 && activeTab === 'queue' && (
@@ -584,13 +774,13 @@ export const QueueDrawer: React.FC = () => {
                   )}
                 </div>
 
-                {/* JAM COLLABORATIVE QUEUE (ACTIVE SESSION) */}
+                {/* WAVELENGTH COLLABORATIVE QUEUE (ACTIVE SESSION) */}
                 {isJamInRoom && (
                   <div className="space-y-3">
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                       <span className="flex items-center gap-1.5">
                         <Radio className="w-3.5 h-3.5" />
-                        Jam Queue ({jamQueue.length})
+                        Wavelength Queue ({jamQueue.length})
                       </span>
                       {(isJamHost || isJamShared) && jamQueue.length > 0 && (
                         <span className="text-[10px] font-medium normal-case text-zinc-400">
@@ -601,7 +791,7 @@ export const QueueDrawer: React.FC = () => {
 
                     {jamQueue.length === 0 ? (
                       <div className="p-3 rounded-xl bg-white/[0.03] border border-white/5 text-xs text-zinc-400">
-                        Jam Queue is empty. Use a track menu to add songs for everyone.
+                        Wavelength Queue is empty. Use a track menu to add songs for everyone.
                       </div>
                     ) : (
                       <div className="space-y-1.5">
@@ -669,7 +859,7 @@ export const QueueDrawer: React.FC = () => {
                     )}
 
                     <div className="p-3 rounded-xl bg-white/[0.02] border border-white/5 text-[11px] text-zinc-400">
-                      Personal queue is paused while listening together. Queuing any song adds it to the shared Jam Queue.
+                      Personal queue is paused during Wavelength. Queuing any song adds it to the Wavelength Queue.
                     </div>
                   </div>
                 )}

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildLibraryFirstSeeds,
   filterRecommendedTracks,
+  isCleanRadioTrack,
   isRecommendedTrackEligible,
 } from '../recommendationFilter';
 
@@ -266,5 +267,57 @@ describe('recommendationFilter', () => {
 
     const filtered = filterRecommendedTracks(tracks);
     expect(filtered.map((t) => t.id)).toEqual(['arijit-1', 'arijit-2', 'shreya-1']);
+  });
+
+  it('Ironclad Radio Anti-Dirt filter rejects Slowed+Reverb, DJ Remix, Mashup, WhatsApp Status, 8D Audio, Jukebox & Fan Covers', () => {
+    const seed = {
+      id: 'seed-1',
+      provider: 'youtube' as const,
+      providerTrackId: 'seed-1',
+      title: 'Softly',
+      artist: 'Karan Aujla',
+      duration: 180,
+    };
+
+    const dirtyList = [
+      { title: 'Softly (Slowed + Reverb)', artist: 'LoFi', duration: 200 },
+      { title: 'Softly (DJ Remix)', artist: 'DJ Shadow', duration: 200 },
+      { title: 'Bollywood Mashup 2025', artist: 'DJ Chetas', duration: 240 },
+      { title: 'Sad Song WhatsApp Status', artist: 'Status Hub', duration: 180 },
+      { title: 'With You (8D Audio)', artist: 'Audio 8D', duration: 180 },
+      { title: 'Full Jukebox (45 min)', artist: 'T-Series', duration: 2700 },
+      { title: 'G.O.A.T. Acoustic Cover By Fan', artist: 'Alex', duration: 195 },
+      { title: 'Short Reel Snippet', artist: 'Diljit Dosanjh', duration: 45 },
+    ];
+
+    for (const bad of dirtyList) {
+      expect(
+        isCleanRadioTrack(
+          {
+            id: bad.title,
+            provider: 'youtube',
+            providerTrackId: bad.title,
+            title: bad.title,
+            artist: bad.artist,
+            duration: bad.duration,
+          },
+          seed
+        )
+      ).toBe(false);
+    }
+
+    expect(
+      isCleanRadioTrack(
+        {
+          id: 'clean-1',
+          provider: 'jiosaavn',
+          providerTrackId: 'clean-1',
+          title: 'With You',
+          artist: 'AP Dhillon',
+          duration: 170,
+        },
+        seed
+      )
+    ).toBe(true);
   });
 });
