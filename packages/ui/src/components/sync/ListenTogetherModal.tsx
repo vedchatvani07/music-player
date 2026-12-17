@@ -2,6 +2,7 @@
 'use client';
 
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { motion } from 'framer-motion';
 import {
   Users,
@@ -21,7 +22,9 @@ import {
   ChevronUp,
   ChevronDown,
   Trash2,
+  QrCode,
 } from 'lucide-react';
+import { QrCodeCard } from '../social/QrCodeCard';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
@@ -86,6 +89,7 @@ export function ListenTogetherModal() {
   const [activeTab, setActiveTab] = useState<'create' | 'join'>('create');
   const [inputCode, setInputCode] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const [showQrCode, setShowQrCode] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
   const [liveAudioTime, setLiveAudioTime] = useState(0);
   const [liveAudioDuration, setLiveAudioDuration] = useState(0);
@@ -119,7 +123,7 @@ export function ListenTogetherModal() {
     return () => clearInterval(timer);
   }, [isOpen, isInRoom, currentTrack?.providerTrackId, currentTrack?.id]);
 
-  if (!isOpen) return null;
+  if (!isOpen || typeof document === 'undefined') return null;
 
   const localTime = liveAudioTime > 0 ? liveAudioTime : storeCurrentTime;
   const displayCurrentTime = localTime > 0 ? localTime : remoteRoomTime || 0;
@@ -207,8 +211,8 @@ export function ListenTogetherModal() {
     seek(targetSec);
   };
 
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
+  return createPortal(
+    <div className="fixed inset-0 z-[9999] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
       <motion.div
         initial={{ opacity: 0, scale: 0.96, y: 12 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
@@ -471,28 +475,52 @@ export function ListenTogetherModal() {
                   </div>
                 </div>
 
-                <button
-                  onClick={handleCopyCode}
-                  className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors border text-xs font-semibold cursor-pointer shrink-0"
-                  style={{
-                    backgroundColor: colorToRgba(themeAccent, 0.14),
-                    borderColor: colorToRgba(themeAccent, 0.28),
-                    color: themeAccent,
-                  }}
-                >
-                  {copiedCode ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      <span className="text-emerald-400">Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>Copy Code</span>
-                    </>
-                  )}
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowQrCode((v) => !v)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs font-semibold cursor-pointer"
+                    title="Show Wavelength room QR code"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>{showQrCode ? 'Hide QR' : 'QR'}</span>
+                  </button>
+                  <button
+                    onClick={handleCopyCode}
+                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors border text-xs font-semibold cursor-pointer shrink-0"
+                    style={{
+                      backgroundColor: colorToRgba(themeAccent, 0.14),
+                      borderColor: colorToRgba(themeAccent, 0.28),
+                      color: themeAccent,
+                    }}
+                  >
+                    {copiedCode ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span className="text-emerald-400">Copied</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy Code</span>
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
+
+              {showQrCode && roomCode && (
+                <div className="p-3 rounded-xl bg-zinc-900/90 border border-white/10 flex items-center justify-between gap-3">
+                  <QrCodeCard value={`melo://wavelength/${roomCode}`} size={104} />
+                  <div className="flex-1 min-w-0 space-y-1">
+                    <p className="text-xs font-bold text-white">Scan to join Wavelength</p>
+                    <p className="text-[11px] text-zinc-400">
+                      Friends on mobile can enter room{' '}
+                      <span className="text-white font-mono font-bold">{roomCode}</span> or scan this QR.
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Compact Now Playing Card with Inline Transport & Seek */}
               <div className="p-3 rounded-xl bg-zinc-900/90 border border-white/10 space-y-2.5">
@@ -848,6 +876,7 @@ export function ListenTogetherModal() {
           </div>
         )}
       </motion.div>
-    </div>
+    </div>,
+    document.body
   );
 }

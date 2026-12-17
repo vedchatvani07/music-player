@@ -13,6 +13,7 @@ import '../../core/services/artwork_upgrade_service.dart';
 import '../../core/sync/cloud_sync_models.dart';
 import '../../core/theme/oled_tokens.dart';
 import '../../core/utils/track_normalization.dart';
+import '../../core/utils/username_formatter.dart';
 import '../../theme/oled_theme.dart';
 import '../../widgets/track_artwork.dart';
 import '../lyrics/lyric_style_id.dart';
@@ -58,6 +59,7 @@ class OnboardingScreen extends ConsumerStatefulWidget {
 
 class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   final PageController _pageController = PageController();
+  final TextEditingController _usernameController = TextEditingController();
   int _pageIndex = 0;
   String _selectedQuality = 'High';
   bool _sponsorBlockEnabled = true;
@@ -87,8 +89,15 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
         AppConstants.settingAutoplayRadioEnabled,
         defaultValue: true,
       );
+      final savedUsername = await settings.getSetting(
+        AppConstants.settingUsername,
+      );
       final taste = await ref.read(recommendationEngineProvider).getTasteProfile();
       if (!mounted) return;
+      final formattedUsername = formatUsername(savedUsername ?? '');
+      if (formattedUsername.isNotEmpty) {
+        _usernameController.text = formattedUsername;
+      }
       final cleanQ = rawWifi?.trim().toLowerCase() ?? 'high';
       setState(() {
         _selectedQuality = switch (cleanQ) {
@@ -115,7 +124,22 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
   @override
   void dispose() {
     _pageController.dispose();
+    _usernameController.dispose();
     super.dispose();
+  }
+
+  Future<void> _saveUsername() async {
+    final clean = formatUsername(_usernameController.text);
+    _usernameController.value = TextEditingValue(
+      text: clean,
+      selection: TextSelection.collapsed(offset: clean.length),
+    );
+    try {
+      await ref
+          .read(settingsDaoProvider)
+          .setSetting(AppConstants.settingUsername, clean);
+      ref.invalidate(usernameProvider);
+    } catch (_) {}
   }
 
   Future<void> _saveTasteProfile() async {
@@ -138,6 +162,7 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 
   Future<void> _completeAndExit() async {
     HapticFeedback.mediumImpact();
+    await _saveUsername();
     if (_selectedArtists.isNotEmpty || _selectedLanguages.isNotEmpty) {
       await _saveTasteProfile();
     }
@@ -312,7 +337,13 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
                     controller: _pageController,
                     onPageChanged: (idx) => setState(() => _pageIndex = idx),
                     children: [
-                      _WelcomeStep(onGetStarted: _nextStep),
+                      _WelcomeStep(
+                        usernameController: _usernameController,
+                        onGetStarted: () {
+                          unawaited(_saveUsername());
+                          _nextStep();
+                        },
+                      ),
                       _MusicTasteStep(
                         selectedLanguages: _selectedLanguages,
                         selectedArtists: _selectedArtists,
@@ -409,8 +440,12 @@ class _OnboardingScreenState extends ConsumerState<OnboardingScreen> {
 }
 
 class _WelcomeStep extends StatelessWidget {
-  const _WelcomeStep({required this.onGetStarted});
+  const _WelcomeStep({
+    required this.usernameController,
+    required this.onGetStarted,
+  });
 
+  final TextEditingController usernameController;
   final VoidCallback onGetStarted;
 
   @override
@@ -464,6 +499,47 @@ class _WelcomeStep extends StatelessWidget {
             'Pitch-black OLED music crafted for seamless playback, live lyrics, and offline freedom.',
             textAlign: TextAlign.center,
             style: OledTokens.microLabel.copyWith(fontSize: 13),
+          ),
+          const SizedBox(height: 24),
+          TextField(
+            key: const Key('onboarding_username_input'),
+            controller: usernameController,
+            textCapitalization: TextCapitalization.words,
+            inputFormatters: [
+              LengthLimitingTextInputFormatter(24),
+              UsernameFirstCapFormatter(),
+            ],
+            style: const TextStyle(
+              color: Colors.white,
+              fontSize: 15,
+              fontWeight: FontWeight.w600,
+            ),
+            decoration: InputDecoration(
+              labelText: 'Your Name (Optional)',
+              hintText: 'e.g. Ved',
+              labelStyle: const TextStyle(color: OledTokens.textSecondary),
+              hintStyle: TextStyle(
+                color: OledTokens.textSecondary.withValues(alpha: 0.6),
+              ),
+              filled: true,
+              fillColor: OledTokens.obsidianElevated,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: OledTheme.hairlineColor),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: BorderSide(color: OledTheme.hairlineColor),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(14),
+                borderSide: const BorderSide(color: Colors.white),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
+            ),
           ),
           const Spacer(flex: 3),
           SizedBox(

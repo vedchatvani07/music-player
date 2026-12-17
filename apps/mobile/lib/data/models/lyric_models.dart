@@ -126,6 +126,11 @@ class LyricsDocument {
     this.plainLyrics,
     this.isInstrumental = false,
     this.hasSyncedLyrics = false,
+    this.source,
+    this.submitterName,
+    this.sourceUrl,
+    this.etag,
+    this.offsetMs = 0,
   });
 
   final String trackId;
@@ -133,6 +138,28 @@ class LyricsDocument {
   final String? plainLyrics;
   final bool isInstrumental;
   final bool hasSyncedLyrics;
+  final String? source;
+  final String? submitterName;
+  final String? sourceUrl;
+  final String? etag;
+  final int offsetMs;
+
+  String? get attributionLabel {
+    final src = source?.trim();
+    if (src == null || src.isEmpty) return null;
+    final sub = submitterName?.trim();
+    final friendlySource = switch (src.toLowerCase()) {
+      'lrclib' => 'LRCLIB',
+      'unison' => 'Unison Community',
+      'simpmusic' => 'SimpMusic',
+      'youtube_music' => 'YouTube Music',
+      _ => src,
+    };
+    if (sub != null && sub.isNotEmpty) {
+      return '$friendlySource · submitted by $sub';
+    }
+    return friendlySource;
+  }
 
   LyricsDocument copyWith({
     String? trackId,
@@ -141,6 +168,11 @@ class LyricsDocument {
     bool clearPlainLyrics = false,
     bool? isInstrumental,
     bool? hasSyncedLyrics,
+    String? source,
+    String? submitterName,
+    String? sourceUrl,
+    String? etag,
+    int? offsetMs,
   }) {
     return LyricsDocument(
       trackId: trackId ?? this.trackId,
@@ -148,6 +180,11 @@ class LyricsDocument {
       plainLyrics: clearPlainLyrics ? null : (plainLyrics ?? this.plainLyrics),
       isInstrumental: isInstrumental ?? this.isInstrumental,
       hasSyncedLyrics: hasSyncedLyrics ?? this.hasSyncedLyrics,
+      source: source ?? this.source,
+      submitterName: submitterName ?? this.submitterName,
+      sourceUrl: sourceUrl ?? this.sourceUrl,
+      etag: etag ?? this.etag,
+      offsetMs: offsetMs ?? this.offsetMs,
     );
   }
 }

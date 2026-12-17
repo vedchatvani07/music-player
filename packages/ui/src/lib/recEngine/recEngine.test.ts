@@ -500,7 +500,7 @@ describe('recEngine', () => {
     }
   });
 
-  it('Osmosis Do-No-Harm preserves gapless album continuity & syncs Desktop history into taste profile', () => {
+  it('Osmosis applies beat-aligned crossfade across consecutive tracks (including same album) & syncs Desktop history', () => {
     const tA = makeTrack('a1', 'Track One', 'Pink Floyd', {
       album: 'The Dark Side of the Moon',
       albumId: 'alb-dsotm',
@@ -519,8 +519,8 @@ describe('recEngine', () => {
       mode: 'osmosis',
       timedCrossfadeSeconds: 5,
     });
-    expect(sameAlbumPlan.useCrossfade).toBe(false);
-    expect(sameAlbumPlan.reason).toBe('doNoHarmSameAlbum');
+    expect(sameAlbumPlan.useCrossfade).toBe(true);
+    expect(sameAlbumPlan.reason).toBe('osmosisBeatAligned');
 
     const crossArtistB = makeTrack('b1', 'Other Tune', 'Daft Punk', {
       album: 'Discovery',

@@ -219,16 +219,7 @@ abstract final class OsmosisTransitionEngine {
       );
     }
 
-    // Intelligent Osmosis "Do No Harm" safeguards:
-    if (input.sameAlbumConsecutive) {
-      return const OsmosisTransitionPlan(
-        useCrossfade: false,
-        reason: OsmosisPlanReason.doNoHarmSameAlbum,
-        overlapMs: 0,
-        startOffsetBeforeEndMs: 0,
-      );
-    }
-
+    // Intelligent Osmosis "Do No Harm" safeguards (same-album transitions still crossfade normally):
     if (input.hardStopEarlySilence || input.trackA.trailingSilenceMs >= 3500) {
       return const OsmosisTransitionPlan(
         useCrossfade: false,

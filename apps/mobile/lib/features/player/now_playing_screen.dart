@@ -1409,9 +1409,23 @@ class _NowPlayingLyricsHost extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(lyricStyleControllerProvider);
-    return prefs.nowPlayingAnimatedMode
-        ? LyricViewportStage(onSeek: onSeek)
-        : DepthLyricsView(onSeek: onSeek);
+    if (!prefs.nowPlayingAnimatedMode) {
+      return DepthLyricsView(onSeek: onSeek);
+    }
+    final lyricsDoc = ref.watch(currentLyricsProvider).valueOrNull;
+    final offsetOverrides = ref.watch(lyricsOffsetControllerProvider);
+    final fontFamily = ref.watch(appFontControllerProvider).themeFontFamily;
+    return Column(
+      children: [
+        Expanded(child: LyricViewportStage(onSeek: onSeek)),
+        if (lyricsDoc != null)
+          LyricsFooterBar(
+            doc: lyricsDoc,
+            offsetMs: offsetOverrides[lyricsDoc.trackId] ?? lyricsDoc.offsetMs,
+            fontFamily: fontFamily,
+          ),
+      ],
+    );
   }
 }
 

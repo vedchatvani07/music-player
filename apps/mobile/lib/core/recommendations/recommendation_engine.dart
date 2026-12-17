@@ -8,6 +8,7 @@ import '../../data/db/app_database.dart';
 import '../../data/db/daos/library_dao.dart';
 import '../../data/models/track.dart';
 import '../services/artwork_upgrade_service.dart';
+import '../utils/private_session_state.dart';
 import '../utils/track_normalization.dart';
 import 'clean_track_filter.dart';
 
@@ -203,6 +204,7 @@ class RecommendationEngine {
 
   /// Updates the rolling 3-song session mood and anti-repeat window.
   void recordTrackStarted(Track track) {
+    if (PrivateSessionGuard.isActive) return;
     final key = normalizedTrackKey(track);
     if (key.isEmpty) return;
 
@@ -229,6 +231,7 @@ class RecommendationEngine {
     required int durationMs,
     DateTime? timestamp,
   }) async {
+    if (PrivateSessionGuard.isActive) return 0.0;
     final now = timestamp ?? _nowProvider();
     final normKey = normalizedTrackKey(track);
     final normArtist = canonicalArtistKey(track.artist);
@@ -456,6 +459,7 @@ class RecommendationEngine {
     required String eventType,
     DateTime? timestamp,
   }) async {
+    if (PrivateSessionGuard.isActive) return;
     final now = timestamp ?? _nowProvider();
     final normKey = normalizedTrackKey(track);
     if (normKey.isEmpty) return;

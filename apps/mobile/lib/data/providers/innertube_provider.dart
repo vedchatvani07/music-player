@@ -38,6 +38,8 @@ class InnerTubeProvider implements AudioSourceProvider {
       'https://music.youtube.com/youtubei/v1/search';
   static const String _nextUrl =
       'https://music.youtube.com/youtubei/v1/next';
+  static const String _browseUrl =
+      'https://music.youtube.com/youtubei/v1/browse';
   static const String _playerUrl =
       'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
   static const String _visitorIdUrl =
@@ -112,6 +114,20 @@ class InnerTubeProvider implements AudioSourceProvider {
     String query, {
     int limit = 10,
     CancelToken? cancelToken,
+  }) => searchStudioAudioRegional(
+    query,
+    limit: limit,
+    cancelToken: cancelToken,
+  );
+
+  /// Region-scoped studio audio search allowing per-request `gl` / `hl`
+  /// without mutating shared client state.
+  Future<List<Track>> searchStudioAudioRegional(
+    String query, {
+    int limit = 10,
+    CancelToken? cancelToken,
+    String gl = 'US',
+    String hl = 'en',
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
@@ -121,6 +137,8 @@ class InnerTubeProvider implements AudioSourceProvider {
       params: _songsFilterParams,
       allowsUgc: false,
       cancelToken: cancelToken,
+      gl: gl,
+      hl: hl,
     );
     if (filtered.length >= 3 || (cancelToken?.isCancelled ?? false)) {
       return filtered;
@@ -131,6 +149,8 @@ class InnerTubeProvider implements AudioSourceProvider {
       params: null,
       allowsUgc: false,
       cancelToken: cancelToken,
+      gl: gl,
+      hl: hl,
     );
     if (filtered.isEmpty) return unfiltered;
     final merged = <Track>[...filtered];
@@ -153,6 +173,8 @@ class InnerTubeProvider implements AudioSourceProvider {
     required String? params,
     required bool allowsUgc,
     CancelToken? cancelToken,
+    String gl = 'US',
+    String hl = 'en',
   }) async {
     try {
       final response = await _dio.post<Map<String, dynamic>>(
@@ -176,8 +198,8 @@ class InnerTubeProvider implements AudioSourceProvider {
             'client': {
               'clientName': 'WEB_REMIX',
               'clientVersion': '1.20250101.01.00',
-              'hl': 'en',
-              'gl': 'US',
+              'hl': hl,
+              'gl': gl,
             },
           },
           'query': query,
@@ -967,6 +989,197 @@ class InnerTubeProvider implements AudioSourceProvider {
       return (tracks: const <Track>[], continuationToken: null);
     } catch (_) {
       return (tracks: const <Track>[], continuationToken: null);
+    }
+  }
+
+  /// Tier 4 Lyrics Waterfall: queries YouTube Music `next` for an `MPLYt_...`
+  /// lyrics browseId and then fetches `browse` for timed (`timedLyricsModel`)
+  /// or plain (`musicDescriptionShelfRenderer`) lyrics.
+  Future<({String? syncedLrc, String? plainLyrics, String? submitterName})?>
+  fetchNativeLyrics(String videoId, {CancelToken? cancelToken}) async {
+    final cleanVideoId = stripSourcePrefix(videoId);
+    if (cleanVideoId == null || cleanVideoId.isEmpty) return null;
+
+    const webRemixHeaders = <String, String>{
+      'Content-Type': 'application/json',
+      'Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'X-YouTube-Client-Name': '67',
+      'X-YouTube-Client-Version': '1.20250101.01.00',
+    };
+    const webRemixClient = <String, dynamic>{
+      'clientName': 'WEB_REMIX',
+      'clientVersion': '1.20250101.01.00',
+      'hl': 'en',
+      'gl': 'US',
+    };
+
+    try {
+      final nextRes = await _dio
+          .post<Map<String, dynamic>>(
+            _nextUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              headers: webRemixHeaders,
+              sendTimeout: const Duration(milliseconds: 4000),
+              receiveTimeout: const Duration(milliseconds: 4000),
+            ),
+            data: <String, dynamic>{
+              'context': {'client': webRemixClient},
+              'videoId': cleanVideoId,
+              'isAudioOnly': true,
+            },
+          )
+          .timeout(const Duration(milliseconds: 4200));
+
+      final nextRoot = nextRes.data;
+      if (nextRoot == null) return null;
+
+      String? browseId;
+      void findLyricsBrowseId(dynamic node) {
+        if (browseId != null) return;
+        if (node is List) {
+          for (final item in node) {
+            findLyricsBrowseId(item);
+            if (browseId != null) return;
+          }
+          return;
+        }
+        if (node is! Map<String, dynamic>) return;
+        final rawId = node['browseId']?.toString();
+        if (rawId != null && rawId.startsWith('MPLYt_')) {
+          browseId = rawId;
+          return;
+        }
+        for (final val in node.values) {
+          if (val is Map<String, dynamic> || val is List) {
+            findLyricsBrowseId(val);
+            if (browseId != null) return;
+          }
+        }
+      }
+
+      findLyricsBrowseId(nextRoot);
+      final targetBrowseId = browseId;
+      if (targetBrowseId == null || targetBrowseId.isEmpty) return null;
+
+      final browseRes = await _dio
+          .post<Map<String, dynamic>>(
+            _browseUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              headers: webRemixHeaders,
+              sendTimeout: const Duration(milliseconds: 4000),
+              receiveTimeout: const Duration(milliseconds: 4000),
+            ),
+            data: <String, dynamic>{
+              'context': {'client': webRemixClient},
+              'browseId': targetBrowseId,
+            },
+          )
+          .timeout(const Duration(milliseconds: 4200));
+
+      final browseRoot = browseRes.data;
+      if (browseRoot == null) return null;
+
+      final timedLrc = <String>[];
+      String? plainDescription;
+      String? footerSource;
+
+      String formatLrcMs(int ms) {
+        final safe = ms < 0 ? 0 : ms;
+        final centis = (safe / 10).round();
+        final mm = (centis ~/ 6000).toString().padLeft(2, '0');
+        final ss = ((centis % 6000) ~/ 100).toString().padLeft(2, '0');
+        final cc = (centis % 100).toString().padLeft(2, '0');
+        return '[$mm:$ss.$cc]';
+      }
+
+      String runsText(dynamic obj) {
+        if (obj is! Map<String, dynamic>) return '';
+        final runs = obj['runs'];
+        if (runs is! List) return '';
+        return runs
+            .whereType<Map<String, dynamic>>()
+            .map((r) => r['text']?.toString() ?? '')
+            .join()
+            .trim();
+      }
+
+      void walkBrowse(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walkBrowse(item);
+          }
+          return;
+        }
+        if (node is! Map<String, dynamic>) return;
+
+        final timedData = node['timedLyricsData'];
+        if (timedData is List && timedLrc.isEmpty) {
+          for (final entry in timedData) {
+            if (entry is! Map<String, dynamic>) continue;
+            final line = (entry['lyricLine'] ?? '').toString().trim();
+            final cue = entry['cueRange'] as Map<String, dynamic>?;
+            final startMs =
+                int.tryParse(cue?['startTimeMilliseconds']?.toString() ?? '');
+            if (line.isNotEmpty && startMs != null && startMs >= 0) {
+              timedLrc.add('${formatLrcMs(startMs)}$line');
+            }
+          }
+        }
+
+        final descShelf = node['musicDescriptionShelfRenderer'];
+        if (descShelf is Map<String, dynamic>) {
+          final text = runsText(descShelf['description']);
+          if (text.isNotEmpty && (plainDescription == null || plainDescription!.isEmpty)) {
+            plainDescription = text;
+          }
+          final footer = runsText(descShelf['footer']);
+          if (footer.isNotEmpty && footer.toLowerCase().contains('source:')) {
+            footerSource = footer.replaceFirst(RegExp(r'^Source:\s*', caseSensitive: false), '').trim();
+          }
+        }
+
+        final sourceText = node['sourceMessage'] ?? node['footer'];
+        if (sourceText is Map<String, dynamic> && footerSource == null) {
+          final text = runsText(sourceText);
+          if (text.isNotEmpty && text.toLowerCase().contains('source:')) {
+            footerSource = text.replaceFirst(RegExp(r'^Source:\s*', caseSensitive: false), '').trim();
+          }
+        }
+
+        for (final val in node.values) {
+          if (val is Map<String, dynamic> || val is List) {
+            walkBrowse(val);
+          }
+        }
+      }
+
+      walkBrowse(browseRoot);
+      if (timedLrc.isNotEmpty) {
+        final plainFromTimed = timedLrc
+            .map((l) => l.replaceFirst(RegExp(r'^\[\d+:\d+\.\d+\]'), '').trim())
+            .where((l) => l.isNotEmpty)
+            .join('\n');
+        return (
+          syncedLrc: timedLrc.join('\n'),
+          plainLyrics: plainDescription ?? (plainFromTimed.isEmpty ? null : plainFromTimed),
+          submitterName: footerSource,
+        );
+      }
+      if (plainDescription != null && plainDescription!.trim().isNotEmpty) {
+        return (
+          syncedLrc: null,
+          plainLyrics: plainDescription!.trim(),
+          submitterName: footerSource,
+        );
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
   }
 

@@ -121,40 +121,47 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
 
   signUp: async (email, password) => {
     set({ isSyncing: true, statusHint: null });
-    const res = await performCloudSignup(email, password);
-    if (!res.ok || !res.data) {
+    try {
+      const res = await performCloudSignup(email, password);
+      if (!res.ok || !res.data) {
+        return { ok: false, error: res.error || 'Could not create account.' };
+      }
+      set({
+        isSignedIn: true,
+        email: res.data.user.email,
+      });
+      await syncLibraryNow('first_signin');
+      get().refreshMeta();
+      return { ok: true, recoveryKey: res.data.recoveryKey };
+    } catch {
+      return { ok: false, error: 'Could not reach Cloud Sync right now.' };
+    } finally {
       set({ isSyncing: false });
-      return { ok: false, error: res.error || 'Could not create account.' };
     }
-    set({
-      isSignedIn: true,
-      email: res.data.user.email,
-      isSyncing: false,
-    });
-    // Non-destructive initial push
-    await syncLibraryNow('first_signin');
-    get().refreshMeta();
-    return { ok: true, recoveryKey: res.data.recoveryKey };
   },
 
   signIn: async (email, password) => {
     set({ isSyncing: true, statusHint: null });
-    const res = await performCloudLogin(email, password);
-    if (!res.ok || !res.data) {
+    try {
+      const res = await performCloudLogin(email, password);
+      if (!res.ok || !res.data) {
+        return { ok: false, error: res.error || 'Incorrect email or password.' };
+      }
+      set({
+        isSignedIn: true,
+        email: res.data.user.email,
+      });
+      const mergeRes = await syncLibraryNow('first_signin');
+      set({
+        statusHint: mergeRes.ok ? 'Library synced cleanly.' : mergeRes.error || null,
+      });
+      get().refreshMeta();
+      return { ok: true };
+    } catch {
+      return { ok: false, error: 'Could not reach Cloud Sync right now.' };
+    } finally {
       set({ isSyncing: false });
-      return { ok: false, error: res.error || 'Incorrect email or password.' };
     }
-    set({
-      isSignedIn: true,
-      email: res.data.user.email,
-    });
-    const mergeRes = await syncLibraryNow('first_signin');
-    set({
-      isSyncing: false,
-      statusHint: mergeRes.ok ? 'Library synced cleanly.' : mergeRes.error || null,
-    });
-    get().refreshMeta();
-    return { ok: true };
   },
 
   signOut: async () => {
@@ -214,23 +221,28 @@ export const useCloudSyncStore = create<CloudSyncState>((set, get) => ({
     }
 
     set({ isSyncing: true, statusHint: 'Syncing library...' });
-    const res = await syncLibraryNow('manual', now);
-    get().refreshMeta();
-    if (res.ok) {
+    try {
+      const res = await syncLibraryNow('manual', now);
+      get().refreshMeta();
+      if (res.ok) {
+        set({
+          cooldownUntilMs: Date.now() + MANUAL_SYNC_COOLDOWN_MS,
+          statusHint: 'All caught up',
+        });
+        return { ok: true };
+      }
+      const retryMs = (res.retryAfterSec || 0) * 1000;
       set({
-        isSyncing: false,
-        cooldownUntilMs: Date.now() + MANUAL_SYNC_COOLDOWN_MS,
-        statusHint: 'All caught up',
+        cooldownUntilMs: retryMs > 0 ? Date.now() + retryMs : state.cooldownUntilMs,
+        statusHint: res.error || 'Could not sync right now.',
       });
-      return { ok: true };
+      return { ok: false, error: res.error, retryAfterSec: res.retryAfterSec };
+    } catch {
+      set({ statusHint: 'Could not reach Cloud Sync right now.' });
+      return { ok: false, error: 'Could not reach Cloud Sync right now.' };
+    } finally {
+      set({ isSyncing: false });
     }
-    const retryMs = (res.retryAfterSec || 0) * 1000;
-    set({
-      isSyncing: false,
-      cooldownUntilMs: retryMs > 0 ? Date.now() + retryMs : state.cooldownUntilMs,
-      statusHint: res.error || 'Could not sync right now.',
-    });
-    return { ok: false, error: res.error, retryAfterSec: res.retryAfterSec };
   },
 
   syncOnOpen: async () => {

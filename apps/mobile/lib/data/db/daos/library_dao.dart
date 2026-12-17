@@ -59,6 +59,33 @@ class LikedArtistEntry {
   final int createdAtMs;
 }
 
+bool isPlaylistCollabActive({String? collabId, String? collabStatus}) {
+  final id = collabId?.trim();
+  if (id == null || id.isEmpty) return false;
+  return collabStatus?.trim().toLowerCase() != 'ended';
+}
+
+class PlaylistCollabMeta {
+  const PlaylistCollabMeta({
+    this.collabId,
+    this.collabRole,
+    this.collabStatus,
+    this.inviteCode,
+    this.ownerId,
+    this.updatedAtMs = 0,
+  });
+
+  final String? collabId;
+  final String? collabRole;
+  final String? collabStatus;
+  final String? inviteCode;
+  final String? ownerId;
+  final int updatedAtMs;
+
+  bool get hasActiveCollab =>
+      isPlaylistCollabActive(collabId: collabId, collabStatus: collabStatus);
+}
+
 @DriftAccessor(tables: [Tracks, Playlists, PlaylistTracks, Favorites, History, RecentSearches])
 class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
   LibraryDao(super.db);
@@ -67,6 +94,13 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
       StreamController<void>.broadcast();
   final StreamController<void> _likedArtistChanges =
       StreamController<void>.broadcast();
+  final StreamController<void> _collabMetaChanges =
+      StreamController<void>.broadcast();
+  final StreamController<void> _libraryMembershipChanges =
+      StreamController<void>.broadcast();
+
+  Stream<void> get onLibraryMembershipChanged =>
+      _libraryMembershipChanges.stream;
 
   void _notifyFeedbackChanged() {
     if (!_feedbackChanges.isClosed) {
@@ -77,6 +111,18 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
   void _notifyLikedArtistsChanged() {
     if (!_likedArtistChanges.isClosed) {
       _likedArtistChanges.add(null);
+    }
+  }
+
+  void _notifyCollabMetaChanged() {
+    if (!_collabMetaChanges.isClosed) {
+      _collabMetaChanges.add(null);
+    }
+  }
+
+  void _notifyLibraryMembershipChanged() {
+    if (!_libraryMembershipChanges.isClosed) {
+      _libraryMembershipChanges.add(null);
     }
   }
 
@@ -122,6 +168,7 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
         trackId,
         deleted: true,
       );
+      _notifyLibraryMembershipChanged();
       return false;
     }
     await into(favorites).insert(FavoritesCompanion.insert(trackId: trackId));
@@ -130,6 +177,7 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
       'favorites',
       trackId,
     );
+    _notifyLibraryMembershipChanged();
     return true;
   }
 
@@ -175,13 +223,87 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
   Future<int> recordHistory({
     required String trackId,
     int playedDurationMs = 0,
-  }) {
-    return into(history).insert(
+    int? trackDurationMs,
+    bool wasSkipped = false,
+    String playSource = 'library',
+    bool isOffline = false,
+    int? playedAtEpochSec,
+  }) async {
+    final cleanSource = playSource.trim().isEmpty ? 'library' : playSource.trim();
+    final id = await into(history).insert(
       HistoryCompanion.insert(
         trackId: trackId,
         playedDurationMs: Value(playedDurationMs),
+        playedAt: playedAtEpochSec != null
+            ? Value(DateTime.fromMillisecondsSinceEpoch(playedAtEpochSec * 1000))
+            : const Value.absent(),
       ),
     );
+    try {
+      await attachedDatabase.customStatement(
+        '''
+        UPDATE history
+        SET played_ms = ?,
+            track_duration_ms = ?,
+            was_skipped = ?,
+            play_source = ?,
+            is_offline = ?
+        WHERE id = ?
+        ''',
+        [
+          playedDurationMs,
+          trackDurationMs ?? 0,
+          wasSkipped ? 1 : 0,
+          cleanSource,
+          isOffline ? 1 : 0,
+          id,
+        ],
+      );
+    } catch (_) {}
+    return id;
+  }
+
+  /// Updates the telemetry metrics on the most recent history play row for
+  /// [trackId] (used when a track finishes or is skipped manually).
+  Future<void> updateLatestHistoryTelemetry({
+    required String trackId,
+    required int playedMs,
+    required int trackDurationMs,
+    required bool wasSkipped,
+    required String playSource,
+    required bool isOffline,
+  }) async {
+    try {
+      final latest = await attachedDatabase
+          .customSelect(
+            'SELECT id, played_ms FROM history WHERE track_id = ? ORDER BY played_at DESC, id DESC LIMIT 1',
+            variables: [Variable.withString(trackId)],
+          )
+          .getSingleOrNull();
+      if (latest == null) return;
+      final rowId = latest.read<int>('id');
+      await attachedDatabase.customStatement(
+        '''
+        UPDATE history
+        SET played_duration_ms = ?,
+            played_ms = ?,
+            track_duration_ms = ?,
+            was_skipped = ?,
+            play_source = ?,
+            is_offline = ?
+        WHERE id = ?
+        ''',
+        [
+          playedMs,
+          playedMs,
+          trackDurationMs,
+          wasSkipped ? 1 : 0,
+          playSource.trim().isEmpty ? 'library' : playSource.trim(),
+          isOffline ? 1 : 0,
+          rowId,
+        ],
+      );
+    } catch (_) {}
   }
 
   Stream<List<Track>> watchRecentHistory({int limit = 30}) {
@@ -297,6 +419,7 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
       trackId: trackId,
       deleted: false,
     );
+    _notifyLibraryMembershipChanged();
   }
 
   Future<void> replacePlaylistTracks({
@@ -328,6 +451,19 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
       'playlists',
       playlistId,
     );
+    _notifyLibraryMembershipChanged();
+  }
+
+  Future<List<Track>> getAllPlaylistTracks() async {
+    final rows = await (select(playlistTracks).join([
+      innerJoin(tracks, tracks.id.equalsExp(playlistTracks.trackId)),
+    ])).get();
+    final byId = <String, Track>{};
+    for (final r in rows) {
+      final t = r.readTable(tracks).toModel();
+      byId[t.id] = t;
+    }
+    return byId.values.toList(growable: false);
   }
 
   Future<void> removeTrackFromPlaylist({
@@ -371,6 +507,104 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
     await (update(playlists)..where((p) => p.id.equals(cleanId))).write(
       PlaylistsCompanion(lastPlayedAt: Value(stamp)),
     );
+  }
+
+  Future<PlaylistCollabMeta> getPlaylistCollabMeta(String playlistId) async {
+    try {
+      final row = await attachedDatabase
+          .customSelect(
+            'SELECT collab_id, collab_role, collab_status, collab_invite_code, collab_owner_id, updated_at FROM playlists WHERE id = ?',
+            variables: [Variable.withString(playlistId)],
+          )
+          .getSingleOrNull();
+      if (row == null) {
+        return const PlaylistCollabMeta();
+      }
+      final rawUpd = row.read<int>('updated_at');
+      final updMs = rawUpd < 100000000000 ? rawUpd * 1000 : rawUpd;
+      return PlaylistCollabMeta(
+        collabId: row.readNullable<String>('collab_id'),
+        collabRole: row.readNullable<String>('collab_role'),
+        collabStatus: row.readNullable<String>('collab_status'),
+        inviteCode: row.readNullable<String>('collab_invite_code'),
+        ownerId: row.readNullable<String>('collab_owner_id'),
+        updatedAtMs: updMs,
+      );
+    } catch (_) {
+      return const PlaylistCollabMeta();
+    }
+  }
+
+  Future<Map<String, PlaylistCollabMeta>> getAllPlaylistCollabMeta() async {
+    final map = <String, PlaylistCollabMeta>{};
+    try {
+      final rows = await attachedDatabase
+          .customSelect(
+            'SELECT id, collab_id, collab_role, collab_status, collab_invite_code, collab_owner_id, updated_at FROM playlists',
+          )
+          .get();
+      for (final row in rows) {
+        final rawUpd = row.read<int>('updated_at');
+        final updMs = rawUpd < 100000000000 ? rawUpd * 1000 : rawUpd;
+        map[row.read<String>('id')] = PlaylistCollabMeta(
+          collabId: row.readNullable<String>('collab_id'),
+          collabRole: row.readNullable<String>('collab_role'),
+          collabStatus: row.readNullable<String>('collab_status'),
+          inviteCode: row.readNullable<String>('collab_invite_code'),
+          ownerId: row.readNullable<String>('collab_owner_id'),
+          updatedAtMs: updMs,
+        );
+      }
+    } catch (_) {}
+    return map;
+  }
+
+  Stream<Map<String, PlaylistCollabMeta>> watchAllPlaylistCollabMeta() async* {
+    yield await getAllPlaylistCollabMeta();
+    await for (final _ in _collabMetaChanges.stream) {
+      yield await getAllPlaylistCollabMeta();
+    }
+  }
+
+  Future<void> setPlaylistCollabMeta(
+    String playlistId, {
+    required String? collabId,
+    required String? collabRole,
+    String? collabStatus,
+    String? inviteCode,
+    String? ownerId,
+    int? updatedAtMs,
+    bool markPersonalSyncDirty = true,
+  }) async {
+    final updSec = (updatedAtMs ?? DateTime.now().millisecondsSinceEpoch) ~/ 1000;
+    final cleanCollabId =
+        (collabId != null && collabId.trim().isNotEmpty) ? collabId.trim() : null;
+    final effectiveStatus = cleanCollabId == null
+        ? (collabStatus?.trim().isNotEmpty == true ? collabStatus!.trim() : null)
+        : (collabStatus?.trim().isNotEmpty == true ? collabStatus!.trim() : 'active');
+    try {
+      await attachedDatabase.customStatement(
+        'UPDATE playlists SET collab_id = ?, collab_role = ?, collab_status = ?, collab_invite_code = ?, collab_owner_id = ?, updated_at = ? WHERE id = ?',
+        [
+          cleanCollabId,
+          cleanCollabId == null ? null : collabRole,
+          effectiveStatus,
+          cleanCollabId == null ? null : inviteCode,
+          cleanCollabId == null ? null : ownerId,
+          updSec,
+          playlistId,
+        ],
+      );
+      _notifyCollabMetaChanged();
+    } catch (_) {}
+    if (markPersonalSyncDirty) {
+      await CloudSyncDirtyTracker.instance.markItemDirty(
+        attachedDatabase.settingsDao,
+        'playlists',
+        playlistId,
+        timestampMs: updatedAtMs,
+      );
+    }
   }
 
   Stream<List<PlaylistRow>> watchPlaylists() {

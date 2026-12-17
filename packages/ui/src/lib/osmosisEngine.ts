@@ -82,16 +82,6 @@ export function analyzeOsmosisTransition(params: {
     };
   }
 
-  // Intelligent Osmosis "Do No Harm" same-album gapless preservation
-  if (isSameAlbumConsecutive(currentTrack, nextTrack)) {
-    return {
-      useCrossfade: false,
-      overlapSec: 0,
-      trackBRateNudge: 1.0,
-      reason: 'doNoHarmSameAlbum',
-    };
-  }
-
   const bpmA = Number(currentTrack?.bpm) || 0;
   const bpmB = Number(nextTrack?.bpm) || 0;
   let rateNudge = 1.0;

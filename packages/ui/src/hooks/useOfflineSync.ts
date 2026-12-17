@@ -661,6 +661,6 @@ export const getOfflineAudioBlobUrl = async (trackId: string): Promise<string | 
     }
   })();
 
-  const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 400));
+  const timeoutPromise = new Promise<null>((r) => setTimeout(() => r(null), 2500));
   return Promise.race([resolvePromise, timeoutPromise]);
 };

@@ -1,4 +1,5 @@
 import { Track, getTrackId, getTrackArt } from '../store/usePlayerStore';
+import { isPrivateSessionActive } from './privateSession';
 
 export interface SqlitePlaylist {
   id: string;
@@ -342,6 +343,7 @@ export async function sqliteToggleFavorite(track: Track): Promise<boolean> {
 // ── History ──────────────────────────────────────────────────────────────────
 
 export async function sqliteAddHistory(track: Track): Promise<void> {
+  if (isPrivateSessionActive()) return;
   const invoke = await getInvoke();
   if (!invoke) return;
   const trackId = getTrackId(track);

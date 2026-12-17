@@ -6,8 +6,8 @@ import '../../data/db/daos/settings_dao.dart';
 import '../jam/wavelength_models.dart';
 
 const String defaultCloudSyncBaseUrl = 'https://melo-jam.melo-ved.workers.dev';
-const Duration autoPullCooldown = Duration(seconds: 45);
-const Duration autoPushCooldown = Duration(seconds: 30);
+const Duration autoPullCooldown = Duration(seconds: 60);
+const Duration autoPushCooldown = Duration(seconds: 60);
 const Duration manualSyncCooldown = Duration(seconds: 15);
 
 /// Origin trigger sent to the Cloud Sync backend for quota accounting.
@@ -544,6 +544,7 @@ class CloudSyncState {
     this.syncVersion = 0,
     this.quota,
     this.isSyncing = false,
+    this.hasSyncError = false,
     this.cooldownUntilMs = 0,
     this.statusHint,
   });
@@ -556,6 +557,7 @@ class CloudSyncState {
   final int syncVersion;
   final SyncQuotaStatus? quota;
   final bool isSyncing;
+  final bool hasSyncError;
   final int cooldownUntilMs;
   final String? statusHint;
 
@@ -569,6 +571,7 @@ class CloudSyncState {
     int? syncVersion,
     SyncQuotaStatus? quota,
     bool? isSyncing,
+    bool? hasSyncError,
     int? cooldownUntilMs,
     String? statusHint,
     bool clearStatusHint = false,
@@ -582,6 +585,7 @@ class CloudSyncState {
       syncVersion: syncVersion ?? this.syncVersion,
       quota: quota ?? this.quota,
       isSyncing: isSyncing ?? this.isSyncing,
+      hasSyncError: hasSyncError ?? this.hasSyncError,
       cooldownUntilMs: cooldownUntilMs ?? this.cooldownUntilMs,
       statusHint:
           clearStatusHint ? null : (statusHint ?? this.statusHint),

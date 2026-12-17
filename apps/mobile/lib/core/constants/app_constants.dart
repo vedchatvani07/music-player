@@ -92,6 +92,7 @@ abstract final class AppConstants {
   static const String settingLoudnessEnhancerEnabled = 'loudness_enhancer_enabled';
   static const String settingPlaybackSpeed = 'playback_speed';
   static const String settingAutoplayRadioEnabled = 'autoplay_radio_enabled';
+  static const String settingUsername = 'melo_username';
 
   // Strictly Consumer-Friendly Copy (Zero Technical Jargon)
   static const String copySettings = 'Settings';

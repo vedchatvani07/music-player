@@ -24,6 +24,16 @@ import {
   DownloadedFlacEntry,
   useCloudSyncStore,
   startTrackRadio,
+  fetchCollabPlaylists,
+  fetchFriendBlends,
+  loadTimeCapsules,
+  JoinCollabModal,
+  FriendBlendCreateJoinModal,
+  BlendDetailModal,
+  TimeCapsulesShelf,
+  type CollabPlaylistDetails,
+  type FriendBlend,
+  type TimeCapsule,
 } from '@melo/ui';
 import { 
   Plus, 
@@ -44,6 +54,7 @@ import {
   Disc,
   Cloud,
   Radio,
+  Users,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
@@ -76,6 +87,12 @@ export function LibraryPage() {
   const [searchQuery, setSearchQuery] = useState('');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [isLocalModalOpen, setIsLocalModalOpen] = useState(false);
+  const [isJoinCollabOpen, setIsJoinCollabOpen] = useState(false);
+  const [isBlendCreateOpen, setIsBlendCreateOpen] = useState(false);
+  const [selectedBlend, setSelectedBlend] = useState<FriendBlend | null>(null);
+  const [collabPlaylists, setCollabPlaylists] = useState<CollabPlaylistDetails[]>([]);
+  const [friendBlends, setFriendBlends] = useState<FriendBlend[]>([]);
+  const [timeCapsules, setTimeCapsules] = useState<TimeCapsule[]>([]);
   const [downloadedFlacs, setDownloadedFlacs] = useState<DownloadedFlacEntry[]>([]);
   const [openFlacMenuPath, setOpenFlacMenuPath] = useState<string | null>(null);
   const [fallbackFlacMeta, setFallbackFlacMeta] = useState<
@@ -95,6 +112,33 @@ export function LibraryPage() {
     const items = await listDownloadedFlacs(flacDownloadPath);
     setDownloadedFlacs(items);
   }, [flacDownloadPath]);
+
+  const refreshSocialLibrary = useCallback(async () => {
+    try {
+      const caps = await loadTimeCapsules();
+      setTimeCapsules(caps);
+    } catch {}
+    if (!isCloudSignedIn) {
+      setCollabPlaylists([]);
+      setFriendBlends([]);
+      return;
+    }
+    try {
+      const [collabRes, blendRes] = await Promise.all([
+        fetchCollabPlaylists(),
+        fetchFriendBlends(),
+      ]);
+      if (collabRes.ok && collabRes.data) setCollabPlaylists(collabRes.data);
+      if (blendRes.ok && blendRes.data) setFriendBlends(blendRes.data);
+    } catch {}
+  }, [isCloudSignedIn]);
+
+  useEffect(() => {
+    void refreshSocialLibrary();
+    const handler = () => { void refreshSocialLibrary(); };
+    window.addEventListener('melo_cloud_sync_applied', handler);
+    return () => window.removeEventListener('melo_cloud_sync_applied', handler);
+  }, [refreshSocialLibrary]);
 
   useEffect(() => {
     refreshFlacs();
@@ -240,11 +284,24 @@ export function LibraryPage() {
     });
   }, [downloadedFlacs, qLower, getFlacDisplayMeta]);
 
-  const filteredPlaylists = useMemo(() => {
-    if (!playlists) return [];
-    if (!qLower) return playlists;
-    return playlists.filter((p: any) => (p.name || '').toLowerCase().includes(qLower));
-  }, [playlists, qLower]);
+  const collabById = useMemo(() => {
+    const map = new Map<string, CollabPlaylistDetails>();
+    for (const c of collabPlaylists) {
+      if (c.playlist.status === 'ended') continue;
+      map.set(c.playlist.id, c);
+    }
+    return map;
+  }, [collabPlaylists]);
+
+  const remoteOnlyCollabs = useMemo(() => {
+    const localIds = new Set((playlists || []).map((p: any) => String(p._id || p.id || '')));
+    return collabPlaylists.filter((c) => {
+      if (c.playlist.status === 'ended') return false;
+      if (localIds.has(c.playlist.id)) return false;
+      if (!qLower) return true;
+      return c.playlist.name.toLowerCase().includes(qLower);
+    });
+  }, [collabPlaylists, playlists, qLower]);
 
   const filteredAlbums = useMemo(() => {
     if (!qLower) return savedAlbums;
@@ -259,6 +316,12 @@ export function LibraryPage() {
     if (!qLower) return followedArtists;
     return followedArtists.filter((a) => (a.name || '').toLowerCase().includes(qLower));
   }, [followedArtists, qLower]);
+
+  const filteredPlaylists = useMemo(() => {
+    if (!playlists) return [];
+    if (!qLower) return playlists;
+    return playlists.filter((p: any) => (p.name || '').toLowerCase().includes(qLower));
+  }, [playlists, qLower]);
 
   const showFavorites = !qLower || 'favorites'.includes(qLower) || 'liked songs'.includes(qLower);
   const showDownloaded = !qLower || 'downloaded'.includes(qLower) || 'offline'.includes(qLower);
@@ -327,6 +390,14 @@ export function LibraryPage() {
           >
             <LinkIcon className="w-4 h-4" />
             <span>Import from Spotify</span>
+          </button>
+          <button
+            onClick={() => setIsJoinCollabOpen(true)}
+            className="flex items-center gap-2 px-4 py-2 bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-cyan-200 font-semibold rounded-full transition-all text-xs active:scale-95 cursor-pointer shadow-md"
+            title="Join a friend's collaborative playlist with a 6-character code"
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Join Playlist</span>
           </button>
           <button 
             onClick={() => openPlaylistModal()}
@@ -673,27 +744,133 @@ export function LibraryPage() {
                 )}
 
                 {/* User Playlists */}
-                {filteredPlaylists.map((playlist: any) => (
-                  <Link key={playlist._id || playlist.id} href={`/library/${playlist._id || playlist.id}`}>
+                {filteredPlaylists.map((playlist: any) => {
+                  const pid = String(playlist._id || playlist.id);
+                  const collabInfo = collabById.get(pid);
+                  return (
+                  <Link key={pid} href={`/library/${pid}`}>
                     <div className="group relative bg-white/5 border border-white/10 rounded-2xl overflow-hidden p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-300 cursor-pointer flex flex-col h-full shadow-lg">
                       <div className="absolute top-4 right-4 z-20 opacity-0 group-hover:opacity-100 transition-opacity">
                         <PlaylistMenu 
                           tracks={playlist.tracks || []} 
                           playlistName={playlist.name} 
-                          playlistId={playlist._id || playlist.id} 
+                          playlistId={pid} 
                           type="playlist" 
                         />
                       </div>
                       <div className="w-full mb-3 rounded-xl overflow-hidden shadow-md group-hover:scale-105 transition-transform duration-300">
                         <PlaylistCover tracks={playlist.tracks || []} className="w-full" />
                       </div>
-                      <h3 className="font-bold text-white text-base truncate group-hover:text-primary transition-colors">{playlist.name}</h3>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="font-bold text-white text-base truncate group-hover:text-primary transition-colors flex-1">{playlist.name}</h3>
+                        {collabInfo && (
+                          <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[10px] font-bold shrink-0">
+                            Collab · {collabInfo.members.length}
+                          </span>
+                        )}
+                      </div>
                       <p className="text-xs text-zinc-400 mt-0.5">{playlist.tracks?.length || 0} track{playlist.tracks?.length !== 1 ? 's' : ''}</p>
+                    </div>
+                  </Link>
+                  );
+                })}
+                {remoteOnlyCollabs.map((c) => (
+                  <Link key={c.playlist.id} href={`/library/${c.playlist.id}`}>
+                    <div className="group relative bg-white/5 border border-cyan-400/20 rounded-2xl overflow-hidden p-4 hover:bg-white/10 hover:border-cyan-400/40 transition-all duration-300 cursor-pointer flex flex-col h-full shadow-lg">
+                      <div className="w-full mb-3 rounded-xl overflow-hidden shadow-md group-hover:scale-105 transition-transform duration-300">
+                        <PlaylistCover tracks={c.tracks || []} className="w-full" />
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <h3 className="font-bold text-white text-base truncate group-hover:text-cyan-300 transition-colors flex-1">{c.playlist.name}</h3>
+                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[10px] font-bold shrink-0">
+                          Collab · {c.members.length}
+                        </span>
+                      </div>
+                      <p className="text-xs text-zinc-400 mt-0.5">{c.tracks.length} track{c.tracks.length !== 1 ? 's' : ''}</p>
                     </div>
                   </Link>
                 ))}
               </div>
             </div>
+          )}
+
+          {/* ── Friend Blends ── */}
+          {activeTab === 'all' && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-xl font-bold text-white tracking-tight">Friend Blends</h2>
+                  <p className="text-xs text-zinc-400">Shared taste mixes updated from both listeners</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsBlendCreateOpen(true)}
+                  className="px-4 py-2 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Create / Join Blend</span>
+                </button>
+              </div>
+              {friendBlends.length === 0 ? (
+                <div className="p-6 rounded-2xl bg-white/[0.03] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div>
+                    <p className="text-sm font-bold text-white">Blend your taste with a friend</p>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      {isCloudSignedIn
+                        ? 'Generate a 6-character code or enter theirs to build a shared playlist with Match %.'
+                        : 'Generate a 6-character code or sign in with Cloud Sync to share a Friend Blend.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsBlendCreateOpen(true)}
+                    className="px-4 py-2 rounded-full bg-white/10 hover:bg-white/20 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                  >
+                    Open Friend Blend
+                  </button>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {friendBlends.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => setSelectedBlend(b)}
+                      className="text-left p-4 rounded-2xl bg-gradient-to-br from-fuchsia-500/10 via-white/[0.04] to-cyan-500/10 border border-white/10 hover:border-fuchsia-400/40 transition-all space-y-2.5 cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-black text-white truncate">
+                          {b.isPending ? `${b.userAName}'s Blend Invite` : `${b.userAName} + ${b.userBName}`}
+                        </span>
+                        {!b.isPending ? (
+                          <span className="px-2.5 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-200 text-xs font-bold shrink-0">
+                            {b.matchPercent}% Match
+                          </span>
+                        ) : (
+                          <span className="px-2.5 py-0.5 rounded-full bg-white/10 text-zinc-200 text-xs font-semibold shrink-0">
+                            {b.inviteCode}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-zinc-400 truncate">
+                        {b.isPending
+                          ? 'Waiting for friend to join with invite code'
+                          : `${b.sharedVibeLabel || 'Shared Mix'} • ${b.tracks.length} tracks`}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ── Sonic Time Capsules (Static UI, Local Storage) ── */}
+          {activeTab === 'all' && (
+            <TimeCapsulesShelf
+              capsules={timeCapsules}
+              availableTracks={[...(favorites || []), ...(mostPlayedMonth || [])]}
+              onCapsulesChanged={setTimeCapsules}
+            />
           )}
 
           {/* ── Saved Albums ── */}
@@ -801,6 +978,38 @@ export function LibraryPage() {
       <LocalFolderImportModal
         isOpen={isLocalModalOpen}
         onClose={() => setIsLocalModalOpen(false)}
+      />
+
+      <JoinCollabModal
+        isOpen={isJoinCollabOpen}
+        onClose={() => setIsJoinCollabOpen(false)}
+        onJoined={(details) => {
+          setCollabPlaylists((prev) => {
+            const rest = prev.filter((p) => p.playlist.id !== details.playlist.id);
+            return [details, ...rest];
+          });
+        }}
+      />
+
+      <FriendBlendCreateJoinModal
+        isOpen={isBlendCreateOpen}
+        onClose={() => setIsBlendCreateOpen(false)}
+        onBlendReady={(blend) => {
+          setFriendBlends((prev) => {
+            const rest = prev.filter((b) => b.id !== blend.id);
+            return [blend, ...rest];
+          });
+          setSelectedBlend(blend);
+        }}
+      />
+
+      <BlendDetailModal
+        blend={selectedBlend}
+        onClose={() => setSelectedBlend(null)}
+        onUpdated={(next) => {
+          setSelectedBlend(next);
+          setFriendBlends((prev) => prev.map((b) => (b.id === next.id ? next : b)));
+        }}
       />
     </motion.div>
   );

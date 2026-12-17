@@ -9,12 +9,19 @@ import 'package:material_ui/material_ui.dart';
 import '../audio/audio_providers.dart';
 import '../core/constants/app_constants.dart';
 import '../core/services/artwork_upgrade_service.dart';
+import '../core/services/wrapped_engine.dart';
+import '../core/social/collab_blend_service.dart';
 import '../core/theme/oled_tokens.dart';
 import '../data/db/daos/library_dao.dart';
 import '../data/models/track.dart';
+import '../data/services/fresh_finds_service.dart';
+import '../data/services/new_release_radar_service.dart';
 import '../data/services/recommendation_service.dart';
 import '../features/jam/wavelength_sheet.dart';
+import '../features/onboarding/onboarding_screen.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/social/social_sheets.dart';
+import '../features/stats/stats_and_wrapped_screen.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/downloaded_badge.dart';
 import '../widgets/mini_equalizer.dart';
@@ -35,18 +42,62 @@ class HomeScreen extends ConsumerStatefulWidget {
 
 class _HomeScreenState extends ConsumerState<HomeScreen> {
   bool _isRefreshing = false;
+  String? _loadingReleaseId;
 
-  String _greetingText() {
+  Future<void> _handleReleaseTap(NewReleaseEntry rel) async {
+    if (_loadingReleaseId != null) return;
+    HapticFeedback.selectionClick();
+    setState(() => _loadingReleaseId = rel.id);
+    try {
+      final radar = ref.read(newReleaseRadarServiceProvider);
+      final playable = await radar.resolvePlayableTracksForRelease(rel);
+      if (!mounted) return;
+      if (playable.isEmpty) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text("Couldn't load this track right now"),
+            ),
+          );
+        return;
+      }
+      final handler = ref.read(audioHandlerProvider);
+      if (playable.length == 1) {
+        await handler.playTrack(playable.first);
+      } else {
+        await handler.playQueue(playable, initialIndex: 0);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.maybeOf(context)
+          ?..hideCurrentSnackBar()
+          ..showSnackBar(
+            const SnackBar(
+              content: Text("Couldn't load this track right now"),
+            ),
+          );
+      }
+    } finally {
+      if (mounted) setState(() => _loadingReleaseId = null);
+    }
+  }
+
+  String _greetingText(String username) {
     final hour = DateTime.now().hour;
-    if (hour < 12) return 'Good morning';
-    if (hour < 17) return 'Good afternoon';
-    return 'Good evening';
+    final prefix = hour < 12
+        ? 'Good morning'
+        : (hour < 17 ? 'Good afternoon' : 'Good evening');
+    final clean = username.trim();
+    return clean.isEmpty ? prefix : '$prefix, $clean';
   }
 
   Future<void> _onRefresh() async {
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
     ref.read(recommendationServiceProvider).invalidateCache();
+    ref.read(freshFindsServiceProvider).invalidateMemoryCache();
+    ref.read(freshFindsRefreshNonceProvider.notifier).state++;
     ref.read(homeRefreshNonceProvider.notifier).state++;
     try {
       ref.invalidate(homeFeedProvider);
@@ -123,6 +174,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final completedIds = ref.watch(completedDownloadIdsProvider);
     final selectedMood = ref.watch(homeMoodFilterProvider);
     final wavelength = ref.watch(wavelengthControllerProvider);
+    final username = ref.watch(usernameProvider).valueOrNull ?? '';
+    final isPrivateSession = ref.watch(privateSessionProvider);
     final bottomReserve = MediaQuery.paddingOf(context).bottom + 148;
 
     return Scaffold(
@@ -175,7 +228,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ),
                                 const SizedBox(height: 2),
                                 Text(
-                                  _greetingText(),
+                                  _greetingText(username),
                                   style: OledTokens.trackSubtitle.copyWith(
                                     color: OledTheme.secondaryTextColor,
                                   ),
@@ -183,6 +236,54 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               ],
                             ),
                           ),
+                          if (isPrivateSession) ...[
+                            Material(
+                              color: const Color(0xFFA78BFA).withValues(
+                                alpha: 0.16,
+                              ),
+                              shape: StadiumBorder(
+                                side: BorderSide(
+                                  color: const Color(0xFFA78BFA).withValues(
+                                    alpha: 0.45,
+                                  ),
+                                ),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                key: const Key('home_private_session_pill'),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setPrivateSessionEnabled(ref, false);
+                                },
+                                child: const Padding(
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 7,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.visibility_off_rounded,
+                                        size: 14,
+                                        color: Color(0xFFC4B5FD),
+                                      ),
+                                      SizedBox(width: 5),
+                                      Text(
+                                        'Private Session',
+                                        style: TextStyle(
+                                          fontSize: 11.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: Color(0xFFE9D5FF),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
                           Material(
                             color: OledTokens.obsidianSurface,
                             shape: CircleBorder(
@@ -351,6 +452,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
 
     final effectiveQuickPicks =
         feed.quickPicks.isNotEmpty ? feed.quickPicks : feed.topPicks;
+    final newReleases = ref.watch(newReleaseRadarProvider).valueOrNull ??
+        const <NewReleaseEntry>[];
+    final friendBlends = ref.watch(friendBlendsProvider).valueOrNull ??
+        const <FriendBlendModel>[];
+    final seasonalWrapped = WrappedEngine.seasonalBannerEdition();
 
     return [
       if (heroTrack != null)
@@ -392,6 +498,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
+      _FreshFindsShelfSliver(
+        feedFallbackTracks: feed.freshFinds,
+        currentTrackId: currentTrackId,
+        isPlaying: isPlaying,
+        completedIds: completedIds,
+      ),
       if (feed.topPicks.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
@@ -563,6 +675,220 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         );
                       },
                     ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (seasonalWrapped != null)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
+            child: Material(
+              color: const Color(0xFF18181B),
+              borderRadius: BorderRadius.circular(18),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(18),
+                onTap: () => unawaited(
+                  showWrappedStoryViewer(
+                    context,
+                    initialEditionKey: seasonalWrapped.key,
+                  ),
+                ),
+                child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(18),
+                    border: Border.all(
+                      color: const Color(0xFFFBBF24).withValues(alpha: 0.3),
+                    ),
+                  ),
+                  padding: const EdgeInsets.all(16),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.auto_awesome_rounded,
+                        color: Color(0xFFFBBF24),
+                        size: 28,
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              seasonalWrapped.playlistTitle,
+                              style: OledTokens.trackTitle,
+                            ),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Your stories & custom soundtrack are ready',
+                              style: OledTokens.microLabel,
+                            ),
+                          ],
+                        ),
+                      ),
+                      const Icon(Icons.chevron_right_rounded, color: Colors.white),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      if (!feed.isColdStart && newReleases.isNotEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'New Release Radar',
+                    style: OledTokens.sectionHeader,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 210,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: newReleases.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 12),
+                    itemBuilder: (context, index) {
+                      final rel = newReleases[index];
+                      final isLoading = _loadingReleaseId == rel.id;
+                      return SizedBox(
+                        width: 146,
+                        child: InkWell(
+                          key: Key('new_release_card_${rel.collectionId}'),
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: _loadingReleaseId != null
+                              ? null
+                              : () => unawaited(_handleReleaseTap(rel)),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Stack(
+                                alignment: Alignment.center,
+                                children: [
+                                  TrackArtwork(
+                                    artworkUrl: rel.artworkUrl,
+                                    size: 146,
+                                    radius: 14,
+                                  ),
+                                  if (isLoading)
+                                    Container(
+                                      width: 146,
+                                      height: 146,
+                                      decoration: BoxDecoration(
+                                        color: Colors.black54,
+                                        borderRadius: BorderRadius.circular(14),
+                                      ),
+                                      child: const Center(
+                                        child: SizedBox(
+                                          width: 24,
+                                          height: 24,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2.2,
+                                            color: Colors.white,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 7),
+                              Text(
+                                rel.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: OledTokens.trackTitle,
+                              ),
+                              Text(
+                                '${rel.kind} · ${rel.artist}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: OledTokens.microLabel,
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      if (friendBlends.isNotEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 24),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 16),
+                  child: Text(
+                    'Friend Blends',
+                    style: OledTokens.sectionHeader,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 92,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    itemCount: friendBlends.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 10),
+                    itemBuilder: (context, index) {
+                      final b = friendBlends[index];
+                      return Material(
+                        color: OledTokens.obsidianElevated,
+                        borderRadius: BorderRadius.circular(16),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(16),
+                          onTap: () => unawaited(
+                            showBlendDetailSheet(context, ref, b),
+                          ),
+                          child: Container(
+                            width: 220,
+                            padding: const EdgeInsets.all(14),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(16),
+                              border: Border.all(color: OledTheme.hairlineColor),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Text(
+                                  b.displayTitle,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: OledTokens.trackTitle,
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  b.isPending
+                                      ? 'Code: ${b.inviteCode}'
+                                      : '${b.matchPercent}% Match · ${b.sharedVibeLabel}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: OledTokens.microLabel,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
                   ),
                 ),
               ],
@@ -782,63 +1108,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             unawaited(
                               ref.read(audioHandlerProvider).playQueue(
                                 feed.heavyRotation,
-                                initialIndex: index,
-                              ),
-                            );
-                          },
-                          onMore: () {
-                            unawaited(
-                              showTrackOptionsSheet(context, ref, track),
-                            );
-                          },
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      if (feed.freshFinds.isNotEmpty)
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.only(bottom: 28),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    'Fresh Finds',
-                    style: OledTokens.sectionHeader,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                RepaintBoundary(
-                  child: SizedBox(
-                    height: 198,
-                    child: ListView.separated(
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      scrollDirection: Axis.horizontal,
-                      physics: const BouncingScrollPhysics(),
-                      itemCount: feed.freshFinds.length,
-                      separatorBuilder: (_, _) => const SizedBox(width: 14),
-                      itemBuilder: (context, index) {
-                        final track = feed.freshFinds[index];
-                        return _BorderlessArtworkCard(
-                          track: track,
-                          artSize: 144,
-                          radius: 14,
-                          isActivePlaying:
-                              isPlaying && currentTrackId == track.id,
-                          isDownloaded:
-                              track.source == 'local' ||
-                              completedIds.contains(track.id),
-                          onTap: () {
-                            unawaited(
-                              ref.read(audioHandlerProvider).playQueue(
-                                feed.freshFinds,
                                 initialIndex: index,
                               ),
                             );
@@ -2224,4 +2493,381 @@ Future<void> _showHomeMixDetailSheet(
       );
     },
   );
+}
+
+class _FreshFindsShelfSliver extends ConsumerWidget {
+  const _FreshFindsShelfSliver({
+    required this.feedFallbackTracks,
+    required this.currentTrackId,
+    required this.isPlaying,
+    required this.completedIds,
+  });
+
+  final List<Track> feedFallbackTracks;
+  final String? currentTrackId;
+  final bool isPlaying;
+  final Set<String> completedIds;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final freshAsync = ref.watch(freshFindsProvider);
+    final selectedLangPref = ref.watch(freshFindsSelectedLanguageProvider);
+    final selectedGenrePref = ref.watch(freshFindsSelectedGenreProvider);
+    final data = freshAsync.valueOrNull;
+
+    final onboardingLangs =
+        data?.onboardingLanguages ?? const <String>['English'];
+    final languagePills =
+        data?.languagePills ??
+        FreshFindsService.buildLanguagePills(onboardingLangs);
+    final activeLanguage =
+        (selectedLangPref != null && languagePills.contains(selectedLangPref))
+            ? selectedLangPref
+            : (data?.activeLanguage ?? languagePills.first);
+    final availableGenres = FreshFindsService.genresForSelection(
+      activeLanguage: activeLanguage,
+      onboardingLanguages: onboardingLangs,
+    );
+    final activeGenre = availableGenres.contains(selectedGenrePref)
+        ? selectedGenrePref
+        : FreshFindsGenre.mix;
+
+    final rawTracks = (data != null && data.tracks.isNotEmpty)
+        ? data.tracks
+        : (selectedLangPref == null && selectedGenrePref == FreshFindsGenre.mix
+              ? feedFallbackTracks
+              : const <Track>[]);
+
+    // Immediate reactive safety prune against current favorites/downloads.
+    final favTracks =
+        ref.watch(favoritesStreamProvider).valueOrNull ?? const <Track>[];
+    final favIds = <String>{for (final f in favTracks) f.id};
+    final favFingerprints = <String>{
+      for (final f in favTracks)
+        FreshFindsService.normalizeFingerprint(f.title, f.artist),
+    };
+    final tracks = rawTracks
+        .where((t) {
+          if (favIds.contains(t.id) || completedIds.contains(t.id)) {
+            return false;
+          }
+          final fp = FreshFindsService.normalizeFingerprint(t.title, t.artist);
+          return fp.isEmpty || !favFingerprints.contains(fp);
+        })
+        .toList(growable: false);
+
+    final isLoading = freshAsync.isLoading;
+
+    return SliverToBoxAdapter(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 28),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Row(
+                children: [
+                  const Text('Fresh Finds', style: OledTokens.sectionHeader),
+                  if (isLoading) ...[
+                    const SizedBox(width: 8),
+                    const SizedBox(
+                      width: 13,
+                      height: 13,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: Color(0xFFFBBF24),
+                      ),
+                    ),
+                  ],
+                  const Spacer(),
+                  InkWell(
+                    key: const Key('fresh_finds_refresh_button'),
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      ref.read(freshFindsRefreshNonceProvider.notifier).state++;
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFF18181B),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.12),
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            Icons.refresh_rounded,
+                            size: 14,
+                            color: Colors.white70,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'Refresh',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white70,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            // Language Pills Row + Edit Languages
+            SizedBox(
+              key: const Key('fresh_finds_language_row'),
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                physics: const BouncingScrollPhysics(),
+                children: [
+                  for (final lang in languagePills) ...[
+                    _FreshFilterPill(
+                      key: Key('fresh_finds_lang_$lang'),
+                      label: lang,
+                      selected: activeLanguage == lang,
+                      accentColor: const Color(0xFFFBBF24),
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(freshFindsSelectedLanguageProvider.notifier)
+                            .state = lang;
+                        if (lang != 'All' &&
+                            !FreshFindsService.isIndianLanguage(lang) &&
+                            ref.read(freshFindsSelectedGenreProvider) ==
+                                FreshFindsGenre.dhh) {
+                          ref
+                              .read(freshFindsSelectedGenreProvider.notifier)
+                              .state = FreshFindsGenre.mix;
+                        }
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                  ],
+                  _FreshFilterPill(
+                    key: const Key('fresh_finds_edit_languages_button'),
+                    label: '+ Edit Languages',
+                    selected: false,
+                    accentColor: const Color(0xFFFBBF24),
+                    onTap: () async {
+                      HapticFeedback.selectionClick();
+                      await showEditMusicTasteSheet(context);
+                      if (!context.mounted) return;
+                      ref.read(freshFindsServiceProvider).invalidateMemoryCache();
+                      ref.invalidate(freshFindsProvider);
+                    },
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 8),
+            // Context-Aware Genre / Mood Pills Row
+            SizedBox(
+              key: const Key('fresh_finds_genre_row'),
+              height: 30,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                physics: const BouncingScrollPhysics(),
+                children: [
+                  for (final genre in availableGenres) ...[
+                    _FreshFilterPill(
+                      key: Key('fresh_finds_genre_${genre.name}'),
+                      label: genre.label,
+                      selected: activeGenre == genre,
+                      accentColor: const Color(0xFF34D399),
+                      compact: true,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ref
+                            .read(freshFindsSelectedGenreProvider.notifier)
+                            .state = genre;
+                      },
+                    ),
+                    const SizedBox(width: 7),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            if (tracks.isNotEmpty)
+              RepaintBoundary(
+                child: SizedBox(
+                  height: 198,
+                  child: ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    itemCount: tracks.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 14),
+                    itemBuilder: (context, index) {
+                      final track = tracks[index];
+                      return _BorderlessArtworkCard(
+                        track: track,
+                        artSize: 144,
+                        radius: 14,
+                        isActivePlaying:
+                            isPlaying && currentTrackId == track.id,
+                        isDownloaded:
+                            track.source == 'local' ||
+                            completedIds.contains(track.id),
+                        onTap: () {
+                          unawaited(
+                            ref.read(audioHandlerProvider).playQueue(
+                              tracks,
+                              initialIndex: index,
+                            ),
+                          );
+                        },
+                        onMore: () {
+                          unawaited(
+                            showTrackOptionsSheet(context, ref, track),
+                          );
+                        },
+                      );
+                    },
+                  ),
+                ),
+              )
+            else if (isLoading)
+              SizedBox(
+                height: 198,
+                child: ListView.separated(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  scrollDirection: Axis.horizontal,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: 3,
+                  separatorBuilder: (_, _) => const SizedBox(width: 14),
+                  itemBuilder: (_, _) => Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Container(
+                        width: 144,
+                        height: 144,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF18181B),
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Container(
+                        width: 108,
+                        height: 12,
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF18181B),
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              )
+            else
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 16,
+                  ),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF09090B),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.08),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'No new picks matched this mix yet — tap Refresh or switch filters.',
+                          style: OledTokens.trackSubtitle,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      TextButton(
+                        onPressed: () {
+                          ref
+                              .read(freshFindsRefreshNonceProvider.notifier)
+                              .state++;
+                        },
+                        child: const Text(
+                          'Refresh',
+                          style: TextStyle(color: Color(0xFFFBBF24)),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _FreshFilterPill extends StatelessWidget {
+  const _FreshFilterPill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.accentColor,
+    required this.onTap,
+    this.compact = false,
+  });
+
+  final String label;
+  final bool selected;
+  final Color accentColor;
+  final VoidCallback onTap;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        padding: EdgeInsets.symmetric(
+          horizontal: compact ? 11 : 12,
+          vertical: compact ? 5 : 6,
+        ),
+        decoration: BoxDecoration(
+          color: selected
+              ? accentColor.withValues(alpha: 0.16)
+              : const Color(0xFF18181B),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: selected
+                ? accentColor.withValues(alpha: 0.65)
+                : Colors.white.withValues(alpha: 0.10),
+          ),
+        ),
+        child: Center(
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: compact ? 11.5 : 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              color: selected ? accentColor : Colors.white70,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }

@@ -1,7 +1,7 @@
 /* Hallmark · genre: atmospheric · macrostructure: Workbench · design-system: design.md · designed-as-app */
 import React, { useState, useEffect } from 'react';
 import { 
-  Play, Sparkles, Radio, Flame, Compass, Music2, TrendingUp, History, Sliders, ArrowRight, Disc3, Zap
+  Play, Sparkles, Radio, Flame, Compass, Music2, TrendingUp, History, Sliders, ArrowRight, Disc3, Zap, Loader2
 } from 'lucide-react';
 import { 
   useAuthStore, 
@@ -45,6 +45,15 @@ import {
   clearTopPicksCache,
   type TopPickItem,
   type MoodDial,
+  fetchNewReleaseRadar,
+  resolveNewReleaseTracks,
+  type NewReleaseItem,
+  fetchFriendBlends,
+  type FriendBlend,
+  BlendDetailModal,
+  isWrappedSeasonalWindow,
+  WrappedModal,
+  useCloudSyncStore,
 } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -242,6 +251,14 @@ export function HomePage() {
   const [isRefreshingTopPicks, setIsRefreshingTopPicks] = useState(false);
   const [topPicksRefreshNonce, setTopPicksRefreshNonce] = useState(0);
   const [topPicksRemotePool, setTopPicksRemotePool] = useState<Track[]>([]);
+  const [newReleases, setNewReleases] = useState<NewReleaseItem[]>([]);
+  const [resolvingRadarId, setResolvingRadarId] = useState<string | null>(null);
+  const [friendBlends, setFriendBlends] = useState<FriendBlend[]>([]);
+  const [selectedBlend, setSelectedBlend] = useState<FriendBlend | null>(null);
+  const [isWrappedOpen, setIsWrappedOpen] = useState(false);
+  const followedArtists = useUIStore((s) => s.followedArtists);
+  const isCloudSignedIn = useCloudSyncStore((s) => s.isSignedIn);
+  const seasonalWrapped = React.useMemo(() => isWrappedSeasonalWindow(), []);
 
   // Load preferences from SQLite / localStorage
   const refreshPreferences = async () => {
@@ -438,6 +455,54 @@ export function HomePage() {
       syncTasteFromHistoryAndFavorites(localHistory, favoritesList || []);
     }
   }, [localHistory, favoritesList]);
+
+  // Fetch 45-day official New Release Radar for up to 15 top artists (non-cold-start only)
+  const radarArtistsKey = [
+    ...followedArtists.map((a) => a.name),
+    ...coldStartSeeds,
+  ]
+    .slice(0, 15)
+    .join('|');
+  useEffect(() => {
+    if (!hasUserTaste) {
+      setNewReleases([]);
+      return;
+    }
+    const candidates = [
+      ...followedArtists.map((a) => a.name),
+      ...(userPreferences.favoriteArtists?.map((a) => a.name) || []),
+      ...coldStartSeeds,
+    ];
+    if (candidates.length === 0) return;
+    let cancelled = false;
+    fetchNewReleaseRadar(candidates)
+      .then((items) => {
+        if (!cancelled) setNewReleases(items);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [hasUserTaste, radarArtistsKey]);
+
+  // Load Friend Blends for Home shelf when signed in
+  useEffect(() => {
+    if (!isCloudSignedIn) {
+      setFriendBlends([]);
+      return;
+    }
+    let cancelled = false;
+    fetchFriendBlends()
+      .then((res) => {
+        if (!cancelled && res.ok && res.data) {
+          setFriendBlends(res.data);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isCloudSignedIn]);
 
   // Set of overplayed track identifiers (heard 3 or more times locally)
   const overplayedSet = React.useMemo(() => {
@@ -957,6 +1022,52 @@ export function HomePage() {
         </div>
       )}
 
+      {/* ── Section: Fresh Finds (Unheard from Your Taste — Above Top Picks) ─ */}
+      {unheardFromTasteSongs.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Compass className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  Fresh Finds
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Fresh cuts tailored to your taste you haven&apos;t spun yet
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={() => handlePlayAll(unheardFromTasteSongs, 'Fresh Finds')}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
+            >
+              <Play className="w-3.5 h-3.5 fill-current" />
+              <span>Play Fresh</span>
+            </button>
+          </div>
+          <CarouselShelf
+            title=""
+            endCardTitle="Discover More"
+            endCardSubtitle="Search new music"
+            onEndCardClick={() => router.push('/search')}
+          >
+            {unheardFromTasteSongs.map((track, idx) => (
+              <div
+                key={`fresh-${track.providerTrackId || track.id}-${idx}`}
+                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
+              >
+                <TrackCard
+                  track={track}
+                  contextQueue={unheardFromTasteSongs}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: 'Fresh Finds' }}
+                />
+              </div>
+            ))}
+          </CarouselShelf>
+        </section>
+      )}
+
       {/* ── Section: Top Picks (YouTube Music Style 4-Row Mix) ────────── */}
       <TopPicksShelf
         items={topPicksItems}
@@ -966,6 +1077,157 @@ export function HomePage() {
         onPlayTrack={handlePlayTopPickTrack}
         onNavigate={(path) => router.push(path)}
       />
+
+      {/* ── Seasonal MELØ Wrapped Banner (June H1 & Dec Annual) ──────────── */}
+      {seasonalWrapped && (
+        <div className="p-6 rounded-3xl bg-zinc-900 border border-amber-400/25 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xl">
+          <div className="space-y-1">
+            <p className="text-[11px] font-bold uppercase tracking-widest text-amber-400">
+              Your Story Is Ready
+            </p>
+            <h3 className="text-xl font-black text-white">
+              {seasonalWrapped.playlistTitle}
+            </h3>
+            <p className="text-xs text-zinc-300">
+              See your top anthems, streak milestones, and save your custom Wrapped soundtrack.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsWrappedOpen(true)}
+            className="px-6 py-2.5 rounded-full bg-amber-400 text-zinc-950 font-bold text-xs shrink-0 hover:brightness-110 cursor-pointer"
+          >
+            Open Wrapped
+          </button>
+        </div>
+      )}
+
+      {/* ── Section: New Release Radar (Last 60 Days Official Releases) ─── */}
+      {hasUserTaste && newReleases.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
+              <Sparkles className="w-5 h-5 text-emerald-400" />
+              <div>
+                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                  New Release Radar
+                </h2>
+                <p className="text-xs text-zinc-400">
+                  Fresh singles, EPs, and albums from artists you follow
+                </p>
+              </div>
+            </div>
+          </div>
+          <CarouselShelf title="">
+            {newReleases.map((rel) => {
+              const isBusy = resolvingRadarId === rel.id;
+              return (
+                <button
+                  key={rel.id}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={async () => {
+                    if (resolvingRadarId) return;
+                    setResolvingRadarId(rel.id);
+                    try {
+                      const playable = await resolveNewReleaseTracks(rel);
+                      if (playable.length > 0) {
+                        setQueue(playable, 0, {
+                          type: 'custom',
+                          name: `New Release · ${rel.title}`,
+                        });
+                      } else {
+                        handlePlayAll([rel.track], 'New Release Radar');
+                      }
+                    } finally {
+                      setResolvingRadarId(null);
+                    }
+                  }}
+                  className="w-[180px] sm:w-[210px] shrink-0 snap-start text-left group rounded-2xl bg-zinc-900/90 hover:bg-zinc-800/90 border border-white/10 hover:border-emerald-400/40 p-3 space-y-2.5 transition-all cursor-pointer disabled:opacity-75"
+                >
+                  <div className="relative aspect-square w-full rounded-xl overflow-hidden bg-zinc-950">
+                    {rel.albumArt ? (
+                      <img
+                        src={rel.albumArt}
+                        alt={rel.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center">
+                        <Disc3 className="w-8 h-8 text-zinc-600" />
+                      </div>
+                    )}
+                    <span className="absolute bottom-2.5 right-2.5 w-9 h-9 rounded-full bg-white text-zinc-950 flex items-center justify-center shadow-lg opacity-90 group-hover:opacity-100">
+                      {isBusy ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Play className="w-4 h-4 fill-current ml-0.5" />
+                      )}
+                    </span>
+                  </div>
+                  <div className="min-w-0 space-y-1">
+                    <p className="text-sm font-bold text-white truncate">{rel.title}</p>
+                    <p className="text-xs text-zinc-400 truncate">{rel.artist}</p>
+                    <div className="flex items-center justify-between pt-0.5 text-[10px] text-zinc-400">
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-semibold">
+                        {rel.kind}
+                      </span>
+                      <span className="tabular-nums">{rel.releaseDate.slice(0, 10)}</span>
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </CarouselShelf>
+        </section>
+      )}
+
+      {/* ── Section: Friend Blends ──────────────────────────────────────── */}
+      {friendBlends.length > 0 && (
+        <section className="space-y-4 melo-scroll-section">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
+                Friend Blends
+              </h2>
+              <p className="text-xs text-zinc-400">Shared mixes synced with your friends</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => router.push('/library')}
+              className="text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+            >
+              Manage in Library
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {friendBlends.slice(0, 3).map((b) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setSelectedBlend(b)}
+                className="text-left p-4 rounded-2xl bg-zinc-900/90 border border-white/10 hover:border-amber-400/40 transition-all space-y-2 cursor-pointer"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-black text-white truncate">
+                    {b.isPending ? `${b.userAName}'s Invite` : `${b.userAName} + ${b.userBName}`}
+                  </span>
+                  {!b.isPending && (
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-400/15 text-amber-300 text-xs font-bold shrink-0 tabular-nums">
+                      {b.matchPercent}% Match
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-zinc-400 truncate">
+                  {b.isPending
+                    ? `Code: ${b.inviteCode}`
+                    : `${b.sharedVibeLabel || 'Shared Mix'} • ${b.tracks.length} songs`}
+                </p>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* ── Section: Recently Played (SQLite Local SSD) ──────────────────── */}
       {localHistory.length > 0 && (
@@ -1308,52 +1570,6 @@ export function HomePage() {
         </section>
       )}
 
-      {/* ── Section: Unheard from Your Taste ────────────────────────────── */}
-      {unheardFromTasteSongs.length > 0 && (
-        <section className="space-y-4 melo-scroll-section">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Compass className="w-5 h-5 text-emerald-400" />
-              <div>
-                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                  Unheard from Your Taste
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Fresh cuts tailored to your favorite artists you haven&apos;t spun yet
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => handlePlayAll(unheardFromTasteSongs, 'Unheard from Your Taste')}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Play Fresh</span>
-            </button>
-          </div>
-          <CarouselShelf
-            title=""
-            endCardTitle="Discover More"
-            endCardSubtitle="Search new music"
-            onEndCardClick={() => router.push('/search')}
-          >
-            {unheardFromTasteSongs.map((track, idx) => (
-              <div
-                key={`unheard-${track.providerTrackId || track.id}-${idx}`}
-                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
-              >
-                <TrackCard
-                  track={track}
-                  contextQueue={unheardFromTasteSongs}
-                  trackIndex={idx}
-                  queueSource={{ type: 'custom', name: 'Unheard from Your Taste' }}
-                />
-              </div>
-            ))}
-          </CarouselShelf>
-        </section>
-      )}
-
       {/* ── Section: Heavy Rotation ─────────────────────────────────────── */}
       {heavyRotationSongs.length > 0 && (
         <section className="space-y-4 melo-scroll-section">
@@ -1590,6 +1806,24 @@ export function HomePage() {
           setHasCompletedOnboarding(true);
         }}
       />
+
+      <BlendDetailModal
+        blend={selectedBlend}
+        onClose={() => setSelectedBlend(null)}
+        onUpdated={(next) => {
+          setSelectedBlend(next);
+          setFriendBlends((prev) => prev.map((b) => (b.id === next.id ? next : b)));
+        }}
+      />
+
+      {seasonalWrapped && (
+        <WrappedModal
+          isOpen={isWrappedOpen}
+          onClose={() => setIsWrappedOpen(false)}
+          userName={user?.username || 'You'}
+          initialEditionKey={seasonalWrapped.key}
+        />
+      )}
     </motion.div>
   );
 }

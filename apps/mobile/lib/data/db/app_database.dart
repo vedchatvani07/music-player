@@ -176,16 +176,46 @@ class AppDatabase extends _$AppDatabase {
   @override
   int get schemaVersion => 3;
 
-  Future<void> _ensurePlaylistLastPlayedColumn() async {
-    final columns = await customSelect('PRAGMA table_info(playlists);').get();
-    final hasLastPlayedAt = columns.any(
-      (row) => row.read<String>('name') == 'last_played_at',
-    );
-    if (!hasLastPlayedAt) {
-      await customStatement(
-        'ALTER TABLE playlists ADD COLUMN last_played_at INTEGER;',
-      );
+  Future<void> _ensureTableColumns(
+    String table,
+    Map<String, String> columnsSql,
+  ) async {
+    final existing = await customSelect('PRAGMA table_info($table);').get();
+    final existingNames = existing
+        .map((row) => row.read<String>('name'))
+        .toSet();
+    for (final entry in columnsSql.entries) {
+      if (!existingNames.contains(entry.key)) {
+        await customStatement(
+          'ALTER TABLE $table ADD COLUMN ${entry.key} ${entry.value};',
+        );
+      }
     }
+  }
+
+  Future<void> _ensureGuardedExtendedColumns() async {
+    await _ensureTableColumns('playlists', const <String, String>{
+      'last_played_at': 'INTEGER',
+      'collab_id': 'TEXT',
+      'collab_role': 'TEXT',
+      'collab_status': 'TEXT',
+      'collab_invite_code': 'TEXT',
+      'collab_owner_id': 'TEXT',
+    });
+    await _ensureTableColumns('lyrics_cache', const <String, String>{
+      'source': 'TEXT',
+      'submitter_name': 'TEXT',
+      'source_url': 'TEXT',
+      'etag': 'TEXT',
+      'offset_ms': 'INTEGER DEFAULT 0',
+    });
+    await _ensureTableColumns('history', const <String, String>{
+      'played_ms': 'INTEGER DEFAULT 0',
+      'track_duration_ms': 'INTEGER DEFAULT 0',
+      'was_skipped': 'INTEGER DEFAULT 0',
+      'play_source': "TEXT DEFAULT 'library'",
+      'is_offline': 'INTEGER DEFAULT 0',
+    });
   }
 
   Future<void> _ensureNegativeFeedbackTables() async {
@@ -267,6 +297,17 @@ class AppDatabase extends _$AppDatabase {
         updated_at INTEGER NOT NULL
       );
     ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS time_capsules (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        note TEXT NOT NULL,
+        tracks_json TEXT NOT NULL,
+        unlock_at INTEGER NOT NULL,
+        opened_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+    ''');
   }
 
   @override
@@ -274,16 +315,16 @@ class AppDatabase extends _$AppDatabase {
     onCreate: (m) async {
       await m.createAll();
       await _ensureNegativeFeedbackTables();
-      await _ensurePlaylistLastPlayedColumn();
+      await _ensureGuardedExtendedColumns();
     },
     onUpgrade: (m, from, to) async {
       await _ensureNegativeFeedbackTables();
-      await _ensurePlaylistLastPlayedColumn();
+      await _ensureGuardedExtendedColumns();
     },
     beforeOpen: (details) async {
       await customStatement('PRAGMA foreign_keys = ON;');
       await _ensureNegativeFeedbackTables();
-      await _ensurePlaylistLastPlayedColumn();
+      await _ensureGuardedExtendedColumns();
     },
   );
 

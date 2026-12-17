@@ -6,6 +6,7 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../audio/audio_providers.dart';
+import '../core/social/collab_blend_service.dart';
 import '../core/theme/oled_tokens.dart';
 import '../core/utils/track_normalization.dart';
 import '../data/db/app_database.dart';
@@ -932,6 +933,59 @@ class _AddToPlaylistSheetState extends ConsumerState<_AddToPlaylistSheet> {
                               playlistId: pl.id,
                               track: widget.track,
                             );
+                            if (ref.read(cloudSyncControllerProvider).isSignedIn) {
+                              final collabs =
+                                  ref.read(collabPlaylistsProvider).valueOrNull ??
+                                  const <CollabPlaylistDetails>[];
+                              final localMeta = ref
+                                  .read(localCollabMetaProvider)
+                                  .valueOrNull?[pl.id];
+                              if (collabs.any(
+                                    (c) => c.id == pl.id && c.hasActiveCollab,
+                                  ) ||
+                                  (localMeta?.hasActiveCollab ?? false)) {
+                                final nowMs =
+                                    DateTime.now().millisecondsSinceEpoch;
+                                unawaited(
+                                  ref
+                                      .read(collabBlendServiceProvider)
+                                      .syncCollabChanges(
+                                        playlistId: pl.id,
+                                        changes: [
+                                          <String, dynamic>{
+                                            'track': <String, dynamic>{
+                                              'id': widget.track.id,
+                                              'providerTrackId':
+                                                  widget.track.sourceId,
+                                              'source': widget.track.source,
+                                              'sourceId': widget.track.sourceId,
+                                              'title': widget.track.title,
+                                              'artist': widget.track.artist,
+                                              'album': widget.track.album ?? '',
+                                              'albumArt':
+                                                  widget.track.artworkUrl ?? '',
+                                              'artworkUrl':
+                                                  widget.track.artworkUrl ?? '',
+                                              'durationMs':
+                                                  widget.track.durationMs,
+                                              'duration':
+                                                  (widget.track.durationMs /
+                                                          1000)
+                                                      .round(),
+                                            },
+                                            'addedAt': nowMs,
+                                            'updatedAt': nowMs,
+                                          },
+                                        ],
+                                      )
+                                      .then(
+                                        (_) => ref.invalidate(
+                                          collabPlaylistsProvider,
+                                        ),
+                                      ),
+                                );
+                              }
+                            }
                             if (context.mounted) {
                               Navigator.of(context).pop();
                             }

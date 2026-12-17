@@ -477,6 +477,7 @@ class _LyricViewportStageState extends ConsumerState<LyricViewportStage>
     }
 
     final lyricsAsync = ref.watch(currentLyricsProvider);
+    final offsetOverrides = ref.watch(lyricsOffsetControllerProvider);
     final isPlaying = ref.watch(
       playbackStateProvider.select((v) => v.valueOrNull?.playing ?? false),
     );
@@ -524,6 +525,9 @@ class _LyricViewportStageState extends ConsumerState<LyricViewportStage>
         ),
       ),
       data: (doc) {
+        final effectiveOffsetMs = doc == null
+            ? 0
+            : (offsetOverrides[doc.trackId] ?? doc.offsetMs);
         return RepaintBoundary(
           key: Key('lyric_stage_${styleId.storageId}'),
           child: ValueListenableBuilder<int>(
@@ -537,7 +541,10 @@ class _LyricViewportStageState extends ConsumerState<LyricViewportStage>
                       .inMilliseconds
                       .clamp(0, 450)
                   : 0;
-              final interpolatedMs = _lastKnownPositionMs + driftMs;
+              final interpolatedMs = math.max(
+                0,
+                _lastKnownPositionMs + driftMs + effectiveOffsetMs,
+              );
 
               final frame = computeLyricFrameState(
                 document: doc,

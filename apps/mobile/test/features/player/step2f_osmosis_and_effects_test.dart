@@ -379,8 +379,8 @@ void main() {
           sameAlbumConsecutive: true,
         ),
       );
-      expect(sameAlbum.useCrossfade, isFalse);
-      expect(sameAlbum.reason, OsmosisPlanReason.doNoHarmSameAlbum);
+      expect(sameAlbum.useCrossfade, isTrue);
+      expect(sameAlbum.overlapMs, greaterThan(0));
 
       final silencePlan = OsmosisTransitionEngine.analyze(
         const OsmosisAnalysisInput(

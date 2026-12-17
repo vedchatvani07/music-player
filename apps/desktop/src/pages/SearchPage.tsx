@@ -21,6 +21,11 @@ import {
   selectTopResult,
   resolveSpellingSuggestion,
   matchLocalLibrarySuggestions,
+  buildLocalSearchSuggestions,
+  loadRecentSearchQueries,
+  recordRecentSearchQuery,
+  SEARCH_SUGGEST_DEBOUNCE_MS,
+  SEARCH_SUGGEST_MAX_ITEMS,
   startTrackRadio,
 } from '@melo/ui';
 import Link from '../../../../packages/ui/src/shims/link';
@@ -101,39 +106,63 @@ export function SearchPage() {
     [recentHistory, favoritesList, playlistsList]
   );
 
-  const debouncedQuery = useDebounce(query, 150);
+  const debouncedQuery = useDebounce(query, SEARCH_SUGGEST_DEBOUNCE_MS);
   const { data: suggestions, isLoading: isSuggestionsLoading } = useSuggestMusic(debouncedQuery);
   const { data: submittedSuggest } = useSuggestMusic(searchTrigger);
   const { data: results, isLoading: isResultsLoading } = useCategorizedSearch(searchTrigger, category);
 
-  const localDropdownMatches = React.useMemo(
-    () => matchLocalLibrarySuggestions(query, favoritesList || [], recentHistory, 2),
-    [query, favoritesList, recentHistory]
-  );
+  const localDropdownEntries = React.useMemo(() => {
+    const matchedTracks = matchLocalLibrarySuggestions(query, favoritesList || [], recentHistory, 2);
+    const localExtra = buildLocalSearchSuggestions({
+      query,
+      favorites: favoritesList || [],
+      history: recentHistory,
+      playlists: playlistsList || [],
+      recentSearches: loadRecentSearchQueries(),
+      limit: 3,
+    });
+    return { matchedTracks, localExtra };
+  }, [query, favoritesList, recentHistory, playlistsList, searchTrigger]);
 
   type DropdownSuggestionItem =
     | { kind: 'local'; track: Track }
     | { kind: 'remote'; suggestion: MusicSuggestion };
 
   const combinedSuggestions = React.useMemo<DropdownSuggestionItem[]>(() => {
+    if (query.trim().length < 2) return [];
     const items: DropdownSuggestionItem[] = [];
     const seenTexts = new Set<string>();
 
-    for (const track of localDropdownMatches.slice(0, 2)) {
-      items.push({ kind: 'local', track });
-      if (track.title) seenTexts.add(track.title.toLowerCase().trim());
+    for (const track of localDropdownEntries.matchedTracks.slice(0, 2)) {
+      const label = (track.title || '').toLowerCase().trim();
+      if (label && !seenTexts.has(label)) {
+        seenTexts.add(label);
+        items.push({ kind: 'local', track });
+      }
     }
 
-    const remoteList = (suggestions || []).slice(0, 6);
-    for (const suggestion of remoteList) {
+    for (const extra of localDropdownEntries.localExtra) {
+      if (items.length >= SEARCH_SUGGEST_MAX_ITEMS) break;
+      const key = extra.text.toLowerCase().trim();
+      if (!key || seenTexts.has(key)) continue;
+      seenTexts.add(key);
+      if (extra.track) {
+        items.push({ kind: 'local', track: extra.track });
+      } else {
+        items.push({ kind: 'remote', suggestion: { type: 'query', text: extra.text } });
+      }
+    }
+
+    for (const suggestion of suggestions || []) {
+      if (items.length >= SEARCH_SUGGEST_MAX_ITEMS) break;
       const label = (suggestion.type === 'query' ? suggestion.text : suggestion.title || '').toLowerCase().trim();
-      if (label && seenTexts.has(label)) continue;
-      if (label) seenTexts.add(label);
+      if (!label || seenTexts.has(label)) continue;
+      seenTexts.add(label);
       items.push({ kind: 'remote', suggestion });
     }
 
-    return items;
-  }, [localDropdownMatches, suggestions]);
+    return items.slice(0, SEARCH_SUGGEST_MAX_ITEMS);
+  }, [query, localDropdownEntries, suggestions]);
 
   const topSubmittedAutoTerm = React.useMemo(() => {
     if (!submittedSuggest || submittedSuggest.length === 0) return null;
@@ -220,6 +249,7 @@ export function SearchPage() {
   const handleSearchSubmit = (searchTerm: string) => {
     const trimmed = searchTerm.trim();
     if (!trimmed) return;
+    recordRecentSearchQuery(trimmed);
     setSearchTrigger(trimmed);
     setShowSuggestions(false);
     setSelectedIndex(-1);
@@ -456,7 +486,21 @@ export function SearchPage() {
                       )}
                       <span className="truncate">{displayText}</span>
                     </div>
-                    <ArrowUpLeft className="w-3.5 h-3.5 text-zinc-500 opacity-60" />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const fillText = item.type === 'query' ? item.text : item.title;
+                        setQuery(fillText);
+                        setShowSuggestions(true);
+                        inputRef.current?.focus();
+                      }}
+                      className="p-1 rounded-md text-zinc-500 hover:text-white hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                      title="Fill search box"
+                      aria-label={`Fill search box with ${displayText}`}
+                    >
+                      <ArrowUpLeft className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 );
               })}

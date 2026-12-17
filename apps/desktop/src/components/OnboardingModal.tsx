@@ -2,7 +2,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Check, Sparkles, Search, ChevronRight, ArrowLeft, Loader2, Music, X, Layers } from 'lucide-react';
-import { useAuthStore, sqliteSetSetting, sqliteGetSetting, api, seedTasteFromOnboarding, useUIStore, type MoodDial } from '@melo/ui';
+import { useAuthStore, sqliteSetSetting, sqliteGetSetting, api, seedTasteFromOnboarding, useUIStore, formatUsername, formatUsernameLive, type MoodDial } from '@melo/ui';
 import { useQueryClient } from '@tanstack/react-query';
 
 export interface ArtistChoice {
@@ -412,8 +412,8 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
   // Load existing preferences and username if available
   useEffect(() => {
     sqliteGetSetting('melo_username').then((un) => {
-      if (un) setUsername(un);
-      else if (user?.username || user?.name) setUsername(user.username || user.name || '');
+      if (un) setUsername(formatUsername(un));
+      else if (user?.username || user?.name) setUsername(formatUsername(user.username || user.name || ''));
     });
 
     sqliteGetSetting('melo_user_preferences').then((raw) => {
@@ -647,7 +647,7 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
     }
 
     setIsSubmitting(true);
-    const finalUsername = username.trim() || user?.name || user?.username || 'Melo Listener';
+    const finalUsername = formatUsername(username) || formatUsername(user?.name || user?.username) || 'Listener';
 
     const categoryGenreMap: Record<string, string[]> = {
       bollywood: ['bollywood', 'romantic', 'soul'],
@@ -780,8 +780,8 @@ export function OnboardingModal({ isOpen, onClose, onComplete }: OnboardingModal
                     type="text"
                     required
                     value={username}
-                    onChange={(e) => setUsername(e.target.value.replace(/^@/, ''))}
-                    placeholder="Enter username (e.g. warrior69)"
+                    onChange={(e) => setUsername(formatUsernameLive(e.target.value))}
+                    placeholder="Enter your name (e.g. Ved)"
                     className="w-full px-4 py-2 rounded-xl bg-zinc-950/70 border border-white/10 text-white text-xs placeholder-zinc-500 focus:outline-none focus:border-primary font-medium"
                   />
                 </div>

@@ -12,6 +12,8 @@ import '../core/audio/audio_source_preference.dart';
 import '../core/audio/osmosis_transition_engine.dart';
 import '../core/color/palette_extractor.dart';
 import '../core/constants/app_constants.dart';
+import '../core/utils/private_session_state.dart';
+import '../core/utils/username_formatter.dart';
 import '../core/jam/wavelength_controller.dart';
 import '../core/jam/wavelength_models.dart';
 import '../core/jam/wavelength_service.dart';
@@ -20,6 +22,7 @@ import '../core/recommendations/recommendation_engine.dart';
 import '../core/services/artist_portrait_resolver.dart';
 import '../core/services/artwork_upgrade_service.dart';
 import '../core/services/app_update_service.dart';
+import '../core/social/collab_blend_service.dart';
 import '../core/sync/cloud_sync_controller.dart';
 import '../core/sync/cloud_sync_models.dart';
 import '../core/sync/cloud_sync_service.dart';
@@ -40,10 +43,12 @@ import '../data/models/download_item.dart';
 import '../data/models/lyric_models.dart';
 import '../data/models/track.dart';
 import '../data/providers/audio_provider.dart';
+import '../data/providers/innertube_provider.dart';
 import '../data/providers/local_audio_scanner.dart';
 import '../data/providers/lossless_addon_provider.dart';
 import '../data/providers/stream_resolver.dart';
 import '../data/services/artist_album_service.dart';
+import '../data/services/fresh_finds_service.dart';
 import '../data/services/playlist_import_service.dart';
 import '../data/services/recommendation_service.dart';
 import '../data/services/spotify_import_service.dart';
@@ -103,10 +108,15 @@ final settingsDaoProvider = Provider<SettingsDao>(
   (ref) => ref.watch(appDatabaseProvider).settingsDao,
 );
 
+final innerTubeProvider = Provider<InnerTubeProvider>((ref) {
+  return InnerTubeProvider(dio: ref.watch(sharedDioProvider));
+});
+
 final lrclibServiceProvider = Provider<LrclibService>((ref) {
   return LrclibService(
     dio: ref.watch(sharedDioProvider),
     lyricsDao: ref.watch(lyricsDaoProvider),
+    innerTubeProvider: ref.watch(innerTubeProvider),
   );
 });
 
@@ -279,6 +289,37 @@ final completedDownloadIdsProvider = Provider<Set<String>>((ref) {
       .toSet();
 });
 
+class LyricsOffsetController extends StateNotifier<Map<String, int>> {
+  LyricsOffsetController(this._lyricsDao) : super(const <String, int>{});
+
+  final LyricsDao _lyricsDao;
+
+  int resolveOffset(LyricsDocument? doc) {
+    if (doc == null) return 0;
+    return state[doc.trackId] ?? doc.offsetMs;
+  }
+
+  Future<void> setOffset(String trackId, int offsetMs) async {
+    final clamped = offsetMs.clamp(-10000, 10000);
+    state = <String, int>{...state, trackId: clamped};
+    await _lyricsDao.updateLyricsOffsetMs(trackId, clamped);
+  }
+
+  Future<void> nudge(LyricsDocument doc, int deltaMs) async {
+    final current = resolveOffset(doc);
+    await setOffset(doc.trackId, current + deltaMs);
+  }
+
+  Future<void> reset(LyricsDocument doc) async {
+    await setOffset(doc.trackId, 0);
+  }
+}
+
+final lyricsOffsetControllerProvider =
+    StateNotifierProvider<LyricsOffsetController, Map<String, int>>((ref) {
+      return LyricsOffsetController(ref.watch(lyricsDaoProvider));
+    });
+
 final currentLyricsProvider = FutureProvider<LyricsDocument?>((ref) async {
   final track = ref.watch(currentTrackProvider).valueOrNull;
   if (track == null) return null;
@@ -322,6 +363,58 @@ final recentHistoryStreamProvider = StreamProvider<List<Track>>((ref) {
 });
 
 final homeRefreshNonceProvider = StateProvider<int>((ref) => 0);
+
+final freshFindsSelectedLanguageProvider = StateProvider<String?>((ref) => null);
+
+final freshFindsSelectedGenreProvider = StateProvider<FreshFindsGenre>(
+  (ref) => FreshFindsGenre.mix,
+);
+
+final freshFindsRefreshNonceProvider = StateProvider<int>((ref) => 0);
+
+final libraryMembershipStreamProvider = StreamProvider<void>((ref) {
+  return ref.watch(libraryDaoProvider).onLibraryMembershipChanged;
+});
+
+final freshFindsServiceProvider = Provider<FreshFindsService>((ref) {
+  final engine = ref.watch(recommendationEngineProvider);
+  final service = FreshFindsService(
+    libraryDao: ref.watch(libraryDaoProvider),
+    downloadsDao: ref.watch(downloadsDaoProvider),
+    engine: engine,
+    innerTube: ref.watch(innerTubeProvider),
+    jioSaavn: ref.watch(streamResolverProvider).jioSaavn,
+  );
+  final sub = engine.onTasteUpdated.listen((_) {
+    service.invalidateMemoryCache();
+  });
+  ref.onDispose(() {
+    unawaited(sub.cancel());
+  });
+  return service;
+});
+
+final freshFindsProvider = FutureProvider<FreshFindsStateResult>((ref) async {
+  ref.watch(tasteUpdatedStreamProvider);
+  ref.watch(libraryMembershipStreamProvider);
+  ref.watch(homeRefreshNonceProvider);
+  final selectedLang = ref.watch(freshFindsSelectedLanguageProvider);
+  final selectedGenre = ref.watch(freshFindsSelectedGenreProvider);
+  final refreshNonce = ref.watch(freshFindsRefreshNonceProvider);
+  final service = ref.watch(freshFindsServiceProvider);
+  final activeCollabs =
+      ref.watch(collabPlaylistsProvider).valueOrNull ??
+      const <CollabPlaylistDetails>[];
+  final cancelToken = CancelToken();
+  ref.onDispose(() => cancelToken.cancel('Fresh Finds invalidated'));
+  return service.loadFreshFinds(
+    requestedLanguage: selectedLang,
+    requestedGenre: selectedGenre,
+    refreshNonce: refreshNonce,
+    activeCollabs: activeCollabs,
+    cancelToken: cancelToken,
+  );
+});
 
 final homeMoodFilterProvider = StateProvider<HomeMoodFilter>(
   (ref) => HomeMoodFilter.all,
@@ -860,15 +953,10 @@ final wavelengthControllerProvider =
 final cloudSyncServiceProvider = Provider<CloudSyncService>((ref) {
   return CloudSyncService(
     database: ref.watch(appDatabaseProvider),
-    dio: Dio(
-      BaseOptions(
-        connectTimeout: const Duration(seconds: 20),
-        sendTimeout: const Duration(seconds: 20),
-        receiveTimeout: const Duration(seconds: 20),
-      ),
-    ),
   );
 });
+
+final collabSyncRevisionProvider = StateProvider<int>((ref) => 0);
 
 final cloudSyncControllerProvider =
     StateNotifierProvider<CloudSyncController, CloudSyncState>((ref) {
@@ -881,6 +969,7 @@ final cloudSyncControllerProvider =
           }
           if (report.playlistsUpdated) {
             ref.invalidate(playlistsStreamProvider);
+            ref.read(collabSyncRevisionProvider.notifier).state++;
           }
           if (report.artistsUpdated) {
             ref.invalidate(favoriteArtistsStreamProvider);
@@ -905,3 +994,22 @@ final cloudSyncControllerProvider =
         },
       );
     });
+
+/// Session-scoped Private Session toggle (always defaults false on launch).
+final privateSessionProvider = StateProvider<bool>((ref) => false);
+
+/// Formats and exposes the saved user display handle from local settings.
+final usernameProvider = FutureProvider<String>((ref) async {
+  final settings = ref.watch(settingsDaoProvider);
+  final raw = await settings.getSetting(AppConstants.settingUsername);
+  if (raw == null || raw.trim().isEmpty) return '';
+  return formatUsername(raw);
+});
+
+void setPrivateSessionEnabled(WidgetRef ref, bool enabled) {
+  PrivateSessionGuard.setActive(enabled);
+  ref.read(privateSessionProvider.notifier).state = enabled;
+  try {
+    ref.read(audioHandlerProvider).setPrivateSession(enabled);
+  } catch (_) {}
+}

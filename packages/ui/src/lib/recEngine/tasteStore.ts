@@ -1,3 +1,5 @@
+import { isPrivateSessionActive } from '../privateSession';
+
 export type TimeBucket = 'morning' | 'afternoon' | 'evening' | 'night';
 export type FeedbackType = 'complete' | 'partial' | 'skip_early' | 'replay' | 'favorite' | 'queue_add';
 
@@ -289,13 +291,15 @@ export function saveTasteProfile(profile: TasteProfile): TasteProfile {
     } catch {
       // Ignore quota errors cleanly
     }
-    import('../cloudSync')
-      .then(({ markCloudSyncItemDirty, isApplyingCloudSync }) => {
-        if (!isApplyingCloudSync()) {
-          markCloudSyncItemDirty('taste_profile', 'profile');
-        }
-      })
-      .catch(() => {});
+    if (!isPrivateSessionActive()) {
+      import('../cloudSync')
+        .then(({ markCloudSyncItemDirty, isApplyingCloudSync }) => {
+          if (!isApplyingCloudSync()) {
+            markCloudSyncItemDirty('taste_profile', 'profile');
+          }
+        })
+        .catch(() => {});
+    }
   }
   return capped;
 }
@@ -305,6 +309,9 @@ export function recordFeedback(
   options?: { timestamp?: number; bucket?: TimeBucket }
 ): TasteProfile {
   const profile = loadTasteProfile();
+  if (isPrivateSessionActive()) {
+    return profile;
+  }
   const now = options?.timestamp ?? Date.now();
   const bucket = options?.bucket ?? getTimeBucket(new Date(now));
   const weights = FEEDBACK_WEIGHTS[event.type] || { pos: 0, skip: 0 };
@@ -361,6 +368,9 @@ export function recordFeedback(
 }
 
 export function recordSessionTransition(prevTrackId: string, nextTrackId: string): TasteProfile {
+  if (isPrivateSessionActive()) {
+    return loadTasteProfile();
+  }
   const prev = (prevTrackId || '').trim();
   const next = (nextTrackId || '').trim();
   if (!prev || !next || prev === next) {
@@ -433,6 +443,9 @@ export function recordSessionTrack(
   timestamp = Date.now()
 ): TasteProfile {
   const profile = loadTasteProfile();
+  if (isPrivateSessionActive()) {
+    return profile;
+  }
   const id = (snapshot.id || '').trim();
   if (!id && !(snapshot.title || '').trim()) {
     return profile;

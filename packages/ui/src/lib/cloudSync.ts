@@ -13,11 +13,14 @@ import {
   sqliteToggleFavorite,
 } from './sqliteBridge';
 import { loadTasteProfile, TasteProfile } from './recEngine';
+import { isPrivateSessionActive } from './privateSession';
 
 export const DEFAULT_CLOUD_SYNC_BASE_URL = 'https://melo-jam.melo-ved.workers.dev';
-export const AUTO_PULL_COOLDOWN_MS = 45_000;
+export const AUTO_PULL_COOLDOWN_MS = 60_000;
 export const AUTO_PUSH_COOLDOWN_MS = 30_000;
 export const MANUAL_SYNC_COOLDOWN_MS = 15_000;
+const CLOUD_FETCH_TIMEOUT_MS = 12_000;
+const ACTIVE_COLLAB_IDS_KEY = 'melo_active_collab_ids_v1';
 
 const SECURE_TOKENS_SETTING_KEY = 'melo_cloud_auth_sealed_v1';
 const SECURE_DEVICE_KEY_STORAGE = 'melo_cloud_device_seal_key_v1';
@@ -206,6 +209,42 @@ export function writeSyncMeta(meta: LocalSyncMeta): void {
 }
 
 let _applyingRemoteDepth = 0;
+let _inFlightSyncPromise: Promise<
+  CloudApiResult<{ syncVersion: number; merged: boolean; quota?: SyncQuotaStatus }>
+> | null = null;
+
+function readActiveCollabMap(): Record<string, 'active' | 'ended'> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(ACTIVE_COLLAB_IDS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function isActiveCollabPlaylist(playlistId: string): boolean {
+  return readActiveCollabMap()[playlistId] === 'active';
+}
+
+export function recordActiveCollabPlaylist(playlistId: string): void {
+  if (!playlistId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const map = readActiveCollabMap();
+    map[playlistId] = 'active';
+    window.localStorage.setItem(ACTIVE_COLLAB_IDS_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+export function markLocalCollabEnded(playlistId: string): void {
+  if (!playlistId || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    const map = readActiveCollabMap();
+    map[playlistId] = 'ended';
+    window.localStorage.setItem(ACTIVE_COLLAB_IDS_KEY, JSON.stringify(map));
+  } catch {}
+}
 
 export function isApplyingCloudSync(): boolean {
   return _applyingRemoteDepth > 0;
@@ -626,10 +665,13 @@ export async function exportLocalSyncBuckets(
     }
   }
 
+  const activeCollabs = readActiveCollabMap();
   const plMap: CloudBucketMap = {};
   for (const pl of playlists) {
     const pid = pl.id || pl._id;
     if (!pid) continue;
+    const isCollabActive = activeCollabs[pid] === 'active';
+    const isCollabEnded = activeCollabs[pid] === 'ended';
     const plUpdated = Number(pl.updated_at) || meta.itemTimestamps.playlists[pid] || Date.now();
     const trackTsMap = meta.playlistTrackTimestamps?.[pid] || {};
     const removedMap = meta.playlistRemovedTracks?.[pid] || {};
@@ -641,22 +683,26 @@ export async function exportLocalSyncBuckets(
         artworkUrl: pl.coverImage || pl.cover_image || null,
         createdAtMs: Number(pl.created_at) || plUpdated,
         updatedAtMs: plUpdated,
-        removedTrackTombstones: removedMap,
-        tracks: (pl.tracks || []).map((t) => {
-          const tKey = canonicalTrackKey(t) || getTrackId(t);
-          const bareId = stripTrackPrefix(getTrackId(t));
-          return {
-            id: tKey,
-            title: t.title,
-            artist: t.artist,
-            album: t.album || null,
-            artworkUrl: getTrackArt(t) || null,
-            durationMs: Math.round((Number(t.duration) || 0) * 1000),
-            source: t.provider || 'youtube',
-            sourceId: bareId,
-            addedAtMs: trackTsMap[tKey] || plUpdated,
-          };
-        }),
+        collabMetadataOnly: isCollabActive ? true : undefined,
+        collabStatus: isCollabActive ? 'active' : isCollabEnded ? 'ended' : undefined,
+        removedTrackTombstones: isCollabActive ? {} : removedMap,
+        tracks: isCollabActive
+          ? []
+          : (pl.tracks || []).map((t) => {
+              const tKey = canonicalTrackKey(t) || getTrackId(t);
+              const bareId = stripTrackPrefix(getTrackId(t));
+              return {
+                id: tKey,
+                title: t.title,
+                artist: t.artist,
+                album: t.album || null,
+                artworkUrl: getTrackArt(t) || null,
+                durationMs: Math.round((Number(t.duration) || 0) * 1000),
+                source: t.provider || 'youtube',
+                sourceId: bareId,
+                addedAtMs: trackTsMap[tKey] || plUpdated,
+              };
+            }),
       },
       updatedAtMs: plUpdated,
       deleted: false,
@@ -857,6 +903,16 @@ export async function applyMergedBucketsLocally(
         if (!pData || typeof pData !== 'object') continue;
         const existing = byId.get(pid);
         const localUpdated = Number(existing?.updated_at) || 0;
+        const isMetadataOnly = Boolean(pData.collabMetadataOnly);
+        const remoteEnded = pData.collabStatus === 'ended';
+        if (remoteEnded && isActiveCollabPlaylist(pid)) {
+          markLocalCollabEnded(pid);
+          if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+            window.dispatchEvent(
+              new CustomEvent('melo_collab_ended_copy', { detail: { playlistId: pid, name: pData.name } })
+            );
+          }
+        }
         if (!existing || (env.updatedAtMs || 0) >= localUpdated || Array.isArray(pData.tracks)) {
           await sqliteSavePlaylist({
             id: pid,
@@ -864,7 +920,7 @@ export async function applyMergedBucketsLocally(
             description: typeof pData.description === 'string' ? pData.description : undefined,
             coverImage: typeof pData.artworkUrl === 'string' ? pData.artworkUrl : undefined,
           }).catch(() => {});
-          if (Array.isArray(pData.tracks)) {
+          if (Array.isArray(pData.tracks) && !(isMetadataOnly && pData.tracks.length === 0 && existing)) {
             const tracks = pData.tracks
               .map((t: any, idx: number) => envelopeToTrack(t, `${pid}_${idx}`))
               .filter(Boolean) as Track[];
@@ -1099,12 +1155,22 @@ async function rawJsonFetch<T>(
     headers['Authorization'] = `Bearer ${options.accessToken}`;
   }
 
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timeoutId = controller
+    ? setTimeout(() => {
+        try {
+          controller.abort();
+        } catch {}
+      }, CLOUD_FETCH_TIMEOUT_MS)
+    : null;
+
   try {
     const res = await fetch(`${baseUrl}${path}`, {
       method: options.method || 'GET',
       headers,
       body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
       keepalive: Boolean(options.keepalive),
+      signal: controller?.signal,
     });
 
     const headerQuota = parseQuotaFromHeader(res);
@@ -1129,12 +1195,17 @@ async function rawJsonFetch<T>(
       };
     }
     return { ok: true, status: res.status, data: parsed as T, quota };
-  } catch {
+  } catch (err: any) {
+    const isAbort = err?.name === 'AbortError';
     return {
       ok: false,
       status: 0,
-      error: 'Unable to connect right now. Check your connection and try again.',
+      error: isAbort
+        ? 'Cloud Sync timed out. Check your connection and try again.'
+        : 'Unable to connect right now. Check your connection and try again.',
     };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -1165,7 +1236,7 @@ export async function refreshCloudSession(): Promise<StoredAuthSession | null> {
   return updated;
 }
 
-async function authenticatedFetch<T>(
+export async function authenticatedFetch<T>(
   path: string,
   options: { method?: 'GET' | 'POST'; body?: unknown; keepalive?: boolean } = {}
 ): Promise<CloudApiResult<T>> {
@@ -1327,75 +1398,86 @@ export async function syncLibraryNow(
   mode: 'manual' | 'first_signin' = 'manual',
   nowMs = Date.now()
 ): Promise<CloudApiResult<{ syncVersion: number; merged: boolean; quota?: SyncQuotaStatus }>> {
-  const meta = readSyncMeta();
-  if (
-    mode === 'manual' &&
-    meta.lastManualSyncAtMs > 0 &&
-    nowMs - meta.lastManualSyncAtMs < MANUAL_SYNC_COOLDOWN_MS
-  ) {
-    const waitSec = Math.ceil(
-      (MANUAL_SYNC_COOLDOWN_MS - (nowMs - meta.lastManualSyncAtMs)) / 1000
-    );
-    return {
-      ok: false,
-      status: 429,
-      retryAfterSec: waitSec,
-      quota: meta.quota || undefined,
-      error: `Up to date · try again in ${waitSec}s`,
-    };
+  if (_inFlightSyncPromise) {
+    return _inFlightSyncPromise;
   }
 
-  // Always export local state + tombstones so both devices' pre-existing favorites, playlists & artists merge cleanly
-  const localBuckets = await exportLocalSyncBuckets(meta);
-  const trigger = mode === 'first_signin' ? 'auto_open' : 'manual';
-  const pushRes = await authenticatedFetch<{
-    syncVersion: number;
-    mergedBuckets: CloudBucketsPayload;
-    quota?: SyncQuotaStatus;
-  }>('/api/sync', {
-    method: 'POST',
-    body: {
-      baseVersion: meta.syncVersion,
-      mode: mode === 'first_signin' ? 'auto' : 'manual',
-      trigger,
-      buckets: localBuckets,
-    },
+  _inFlightSyncPromise = (async () => {
+    const meta = readSyncMeta();
+    if (
+      mode === 'manual' &&
+      meta.lastManualSyncAtMs > 0 &&
+      nowMs - meta.lastManualSyncAtMs < MANUAL_SYNC_COOLDOWN_MS
+    ) {
+      const waitSec = Math.ceil(
+        (MANUAL_SYNC_COOLDOWN_MS - (nowMs - meta.lastManualSyncAtMs)) / 1000
+      );
+      return {
+        ok: false,
+        status: 429,
+        retryAfterSec: waitSec,
+        quota: meta.quota || undefined,
+        error: `Up to date · try again in ${waitSec}s`,
+      };
+    }
+
+    // Always export local state + tombstones so both devices' pre-existing favorites, playlists & artists merge cleanly
+    const localBuckets = await exportLocalSyncBuckets(meta);
+    const trigger = mode === 'first_signin' ? 'auto_open' : 'manual';
+    const pushRes = await authenticatedFetch<{
+      syncVersion: number;
+      mergedBuckets: CloudBucketsPayload;
+      quota?: SyncQuotaStatus;
+    }>('/api/sync', {
+      method: 'POST',
+      body: {
+        baseVersion: meta.syncVersion,
+        mode: mode === 'first_signin' ? 'auto' : 'manual',
+        trigger,
+        buckets: localBuckets,
+      },
+    });
+
+    if (pushRes.quota) {
+      meta.quota = pushRes.quota;
+      writeSyncMeta(meta);
+    }
+
+    if (!pushRes.ok) {
+      return pushRes as any;
+    }
+
+    await applyMergedBucketsLocally(
+      pushRes.data?.mergedBuckets || localBuckets,
+      pushRes.data?.syncVersion || meta.syncVersion,
+      meta
+    );
+    if (mode === 'manual') {
+      meta.lastManualSyncAtMs = nowMs;
+    }
+    if (pushRes.data?.quota) {
+      meta.quota = pushRes.data.quota;
+    }
+    writeSyncMeta(meta);
+    return {
+      ok: true,
+      status: 200,
+      quota: meta.quota || undefined,
+      data: {
+        syncVersion: meta.syncVersion,
+        merged: true,
+        quota: meta.quota || undefined,
+      },
+    };
+  })().finally(() => {
+    _inFlightSyncPromise = null;
   });
 
-  if (pushRes.quota) {
-    meta.quota = pushRes.quota;
-    writeSyncMeta(meta);
-  }
-
-  if (!pushRes.ok) {
-    return pushRes as any;
-  }
-
-  await applyMergedBucketsLocally(
-    pushRes.data?.mergedBuckets || localBuckets,
-    pushRes.data?.syncVersion || meta.syncVersion,
-    meta
-  );
-  if (mode === 'manual') {
-    meta.lastManualSyncAtMs = nowMs;
-  }
-  if (pushRes.data?.quota) {
-    meta.quota = pushRes.data.quota;
-  }
-  writeSyncMeta(meta);
-  return {
-    ok: true,
-    status: 200,
-    quota: meta.quota || undefined,
-    data: {
-      syncVersion: meta.syncVersion,
-      merged: true,
-      quota: meta.quota || undefined,
-    },
-  };
+  return _inFlightSyncPromise;
 }
 
 export async function autoSyncOnAppOpen(nowMs = Date.now()): Promise<boolean> {
+  if (isPrivateSessionActive()) return false;
   const session = await loadSecureAuthSession();
   if (!session?.accessToken) return false;
   const meta = readSyncMeta();
@@ -1433,6 +1515,7 @@ export async function autoSyncOnAppOpen(nowMs = Date.now()): Promise<boolean> {
 }
 
 export async function flushDirtySyncOnClose(nowMs = Date.now()): Promise<boolean> {
+  if (isPrivateSessionActive()) return false;
   const session = await loadSecureAuthSession();
   if (!session?.accessToken) return false;
   const meta = readSyncMeta();

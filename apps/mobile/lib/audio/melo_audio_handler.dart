@@ -14,6 +14,7 @@ import '../core/constants/app_constants.dart';
 import '../core/recommendations/radio_service.dart';
 import '../core/recommendations/recommendation_engine.dart';
 import '../core/recommendations/vibe_steerer.dart';
+import '../core/utils/private_session_state.dart';
 import '../core/utils/track_normalization.dart';
 import '../data/db/daos/library_dao.dart';
 import '../data/db/daos/tracks_dao.dart';
@@ -446,11 +447,20 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   bool _prefetchedNextForGen = false;
   bool _completionHandledForGen = false;
   bool _historyRecordedForGen = false;
+  bool _privateSession = false;
   double _volume = 1.0;
+
+  bool get isPrivateSession => _privateSession;
+
+  void setPrivateSession(bool enabled) {
+    _privateSession = enabled;
+    PrivateSessionGuard.setActive(enabled);
+  }
 
   // Dual-deck Osmosis crossfade + audio effects state
   bool _standbyPreparingForGen = false;
   int _standbySkippedGen = -1;
+  int _standbyPlanSerial = 0;
   _PreparedStandbyDeck? _preparedStandby;
   Timer? _crossfadeTimer;
   bool _crossfadeActive = false;
@@ -478,7 +488,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Track? _activeEngagedTrack;
   int _activeEngagedDurationMs = 0;
   int _maxObservedPosMs = 0;
+  String _currentPlaySource = 'library';
+  String? _flushedTelemetryGenKey;
   int _lastStablePositionMs = 0;
+  int _lastPublishedPlaybackPosMs = 0;
   int _explicitSeekGraceUntilEpochMs = 0;
   int _lastClampedJumpEpochMs = 0;
   int? _interruptionPausePosMs;
@@ -844,6 +857,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
             _positionController.add(position);
           }
           _handlePositionTick(position);
+          if ((position.inMilliseconds - _lastPublishedPlaybackPosMs).abs() >=
+              1000) {
+            _publishPlaybackState();
+          }
         } catch (_) {}
       }),
     );
@@ -854,6 +871,22 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           if (!identical(deck, _player)) return;
           if (!_durationController.isClosed) {
             _durationController.add(duration);
+          }
+          if (duration != null && duration > Duration.zero) {
+            final track = currentTrack;
+            if (track != null) {
+              _updateCurrentTrackDuration(track, duration);
+              final currentItem = mediaItem.valueOrNull;
+              if (currentItem != null &&
+                  currentItem.id == track.id &&
+                  (currentItem.duration == null ||
+                      currentItem.duration! <= Duration.zero ||
+                      (currentItem.duration! - duration).abs() >
+                          const Duration(milliseconds: 500))) {
+                mediaItem.add(currentItem.copyWith(duration: duration));
+              }
+            }
+            _publishPlaybackState();
           }
         } catch (_) {}
       }),
@@ -876,6 +909,18 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       initialIndex: initialIndex,
       keepRadioSession: false,
     );
+  }
+
+  /// Replaces the queue while recording an explicit queue origin telemetry label.
+  Future<void> playQueueFromSource(
+    List<Track> tracks, {
+    int initialIndex = 0,
+    String playSource = 'library',
+  }) {
+    _currentPlaySource = playSource.trim().isEmpty
+        ? 'library'
+        : playSource.trim();
+    return playQueue(tracks, initialIndex: initialIndex);
   }
 
   Future<void> _playQueueInternal(
@@ -979,6 +1024,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (requestId != _radioRequestId || _jamModeActive) return;
 
       _radioSessionSubject.add(RadioSessionState(seedTrack: seedTrack));
+      _currentPlaySource = 'radio';
       _preShuffleUpcomingTracks = null;
       _shuffleSubject.add(false);
       _queueTracks = List<Track>.unmodifiable([seedTrack]);
@@ -1096,6 +1142,18 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         _currentIndexSubject.add(_currentIndex);
       }
     }
+  }
+
+  /// Convenience shortcut to play a single track while recording origin telemetry.
+  Future<void> playTrackFromSource(
+    Track track, {
+    bool enableAutoplayRadio = true,
+    String playSource = 'library',
+  }) {
+    _currentPlaySource = playSource.trim().isEmpty
+        ? 'library'
+        : playSource.trim();
+    return playTrack(track, enableAutoplayRadio: enableAutoplayRadio);
   }
 
   Future<void> _populateSongRadioForSeed(
@@ -1387,6 +1445,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       await playTrack(track);
       return;
     }
+    final prevNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
     // Find end of manually queued tracks (right before trailing Autoplay tracks).
     var insertAt = _currentIndex + 1;
     while (insertAt < _queueTracks.length && !_autoplayFlags[insertAt]) {
@@ -1407,6 +1466,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     await _syncMediaQueue(_queueTracks);
     _updateProtectedCacheTracks();
+    final newNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
+    if (newNextId != prevNextId || _preparedStandby == null) {
+      await _invalidateAndRewarmNextTrack();
+    }
   }
 
   /// Inserts [track] immediately after the currently playing item in the queue.
@@ -1457,8 +1520,8 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     await _syncMediaQueue(_queueTracks);
     _updateProtectedCacheTracks();
 
-    // Start resolving the newly inserted next track right away for instant playback.
-    _warmUpcomingNextTrack();
+    // Start resolving and priming the newly inserted next track immediately.
+    await _invalidateAndRewarmNextTrack();
 
     // If the active song finished right around the tap, launch immediately.
     if (_completionHandledForGen ||
@@ -1487,6 +1550,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     target = target.clamp(0, upcomingCount - 1);
     if (target == oldUpcomingIndex) return;
 
+    final prevNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
     final updatedTracks = List<Track>.from(_queueTracks);
     final updatedFlags = List<bool>.from(_autoplayFlags);
     final movedTrack = updatedTracks.removeAt(base + oldUpcomingIndex);
@@ -1505,6 +1569,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     await _syncMediaQueue(_queueTracks);
     _updateProtectedCacheTracks();
+    final newNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
+    if (newNextId != prevNextId) {
+      await _invalidateAndRewarmNextTrack();
+    }
   }
 
   /// Removes an item from the queue by absolute queue index.
@@ -1515,6 +1583,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     if (queueIndex < 0 || queueIndex >= _queueTracks.length) return;
 
+    final prevNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
     final updatedTracks = List<Track>.from(_queueTracks)..removeAt(queueIndex);
     final updatedFlags = List<bool>.from(_autoplayFlags)..removeAt(queueIndex);
 
@@ -1545,6 +1614,11 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         _currentTrackSubject.add(null);
         mediaItem.add(null);
         await stop();
+      }
+    } else {
+      final newNextId = hasNext ? _queueTracks[_currentIndex + 1].id : null;
+      if (newNextId != prevNextId) {
+        await _invalidateAndRewarmNextTrack();
       }
     }
   }
@@ -1913,17 +1987,22 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (index < 0 || index >= _queueTracks.length) return;
 
     final prevEngaged = _activeEngagedTrack;
-    if (prevEngaged != null && _recommendationEngine != null) {
+    if (prevEngaged != null &&
+        !_privateSession &&
+        !PrivateSessionGuard.isActive) {
       final durMs = _activeEngagedDurationMs > 0
           ? _activeEngagedDurationMs
           : prevEngaged.durationMs;
-      unawaited(
-        _recommendationEngine!.recordPlaybackEngagement(
-          prevEngaged,
-          playedMs: _maxObservedPosMs,
-          durationMs: durMs,
-        ),
-      );
+      _flushActiveTrackTelemetry(completedNaturally: _completionHandledForGen);
+      if (_recommendationEngine != null) {
+        unawaited(
+          _recommendationEngine!.recordPlaybackEngagement(
+            prevEngaged,
+            playedMs: _maxObservedPosMs,
+            durationMs: durMs,
+          ),
+        );
+      }
     }
 
     await _cancelStandbyAndCrossfade();
@@ -1956,7 +2035,9 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } else {
       _explicitSeekGraceUntilEpochMs = 0;
     }
-    _recommendationEngine?.recordTrackStarted(track);
+    if (!_privateSession && !PrivateSessionGuard.isActive) {
+      _recommendationEngine?.recordTrackStarted(track);
+    }
     _currentTrackSubject.add(track);
     _updateProtectedCacheTracks();
     unawaited(_syncCurrentTrackLiked(track));
@@ -2043,6 +2124,22 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         await _player.play();
       }
       if (generation != _loadGeneration || cancelToken.isCancelled) return;
+
+      final liveDur = _player.duration;
+      if (liveDur != null && liveDur > Duration.zero) {
+        _updateCurrentTrackDuration(track, liveDur);
+        final latestItem = mediaItem.valueOrNull ?? item;
+        if (latestItem.duration == null || latestItem.duration! <= Duration.zero) {
+          mediaItem.add(latestItem.copyWith(duration: liveDur));
+        }
+      }
+      if (autoPlay) {
+        _publishPlaybackState(
+          processingStateOverride: AudioProcessingState.ready,
+        );
+      } else {
+        _publishPlaybackState();
+      }
 
       await _recordPlayHistorySafe(track, onlyIfAutoPlay: autoPlay);
 
@@ -2193,12 +2290,24 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     Track track, {
     required bool onlyIfAutoPlay,
   }) async {
+    if (_privateSession || PrivateSessionGuard.isActive) return;
     try {
       // Guarantee parent Tracks row exists before History FK insert.
       await _tracksDao.upsertTrack(track);
       if (!_historyRecordedForGen && onlyIfAutoPlay) {
         _historyRecordedForGen = true;
-        await _libraryDao.recordHistory(trackId: track.id);
+        final durMs = _activeEngagedDurationMs > 0
+            ? _activeEngagedDurationMs
+            : track.durationMs;
+        final isOffline =
+            _currentResolvedStream?.isLocal ?? _isLikelyLocalTrack(track);
+        await _libraryDao.recordHistory(
+          trackId: track.id,
+          trackDurationMs: durMs,
+          wasSkipped: false,
+          playSource: _effectivePlaySource,
+          isOffline: isOffline,
+        );
       }
     } catch (e) {
       if (kDebugMode) {
@@ -2207,6 +2316,41 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         );
       }
     }
+  }
+
+  String get _effectivePlaySource =>
+      _radioSessionSubject.value != null ? 'radio' : _currentPlaySource;
+
+  void _flushActiveTrackTelemetry({required bool completedNaturally}) {
+    final prev = _activeEngagedTrack;
+    if (prev == null || _privateSession || PrivateSessionGuard.isActive) return;
+    final key = '${_loadGeneration}_${prev.id}';
+    if (_flushedTelemetryGenKey == key) return;
+    _flushedTelemetryGenKey = key;
+
+    final durMs = _activeEngagedDurationMs > 0
+        ? _activeEngagedDurationMs
+        : prev.durationMs;
+    var playedMs = _maxObservedPosMs
+        .clamp(0, durMs > 0 ? durMs : math.max(0, _maxObservedPosMs))
+        .toInt();
+    if (completedNaturally && durMs > 0 && playedMs < (durMs * 0.50).round()) {
+      playedMs = durMs;
+    }
+    final wasSkipped = !completedNaturally &&
+        (durMs > 0 ? playedMs < (durMs * 0.80).round() : playedMs < 30000);
+    final isOffline =
+        _currentResolvedStream?.isLocal ?? _isLikelyLocalTrack(prev);
+    unawaited(
+      _libraryDao.updateLatestHistoryTelemetry(
+        trackId: prev.id,
+        playedMs: playedMs,
+        trackDurationMs: durMs,
+        wasSkipped: wasSkipped,
+        playSource: _effectivePlaySource,
+        isOffline: isOffline,
+      ),
+    );
   }
 
   void _addExcludedSource(String source) {
@@ -2356,7 +2500,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
     }
 
-    // 3. Dual-Deck Pre-Buffering (all modes, >= 60% OR <= 35s remaining for 0ms gapless) & Osmosis Handoff
+    // 3. Dual-Deck Pre-Buffering (streamed at >= 60% / <= 35s; local files ONLY inside Osmosis crossfade window)
     final standby = _standbyPlayer;
     if (standby != null &&
         hasNext &&
@@ -2366,19 +2510,47 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       final progressRatio = totalMs > 0 ? (position.inMilliseconds / totalMs) : 0.0;
       final remainingMs = totalMs - position.inMilliseconds;
       final prepared = _preparedStandby;
+      final nextTrack = _queueTracks[_currentIndex + 1];
+      final nextIsLocal = _isLikelyLocalTrack(nextTrack);
+      final prefs = _transitionPrefsSubject.value;
+      final localXfadeWindowMs = prefs.mode == TransitionMode.off
+          ? 0
+          : math.max(
+              20000,
+              (prefs.mode == TransitionMode.timed
+                      ? prefs.clampedTimedSeconds * 1000
+                      : 9000) +
+                  1500,
+            );
+      final shouldPrepareLocal =
+          nextIsLocal &&
+          localXfadeWindowMs > 0 &&
+          remainingMs <= localXfadeWindowMs &&
+          remainingMs > 400;
+      final shouldPrepareRemote =
+          !nextIsLocal &&
+          (progressRatio >= 0.60 || remainingMs <= _standbyPrebufferLeadMs) &&
+          remainingMs > 1000;
 
       if (prepared == null &&
           !_standbyPreparingForGen &&
           _standbySkippedGen != _loadGeneration &&
           !_crossfadeActive &&
-          (progressRatio >= 0.60 || remainingMs <= _standbyPrebufferLeadMs) &&
-          remainingMs > 1000) {
-        unawaited(_prepareStandbyForNextTrack(_loadGeneration));
+          (shouldPrepareLocal || shouldPrepareRemote)) {
+        unawaited(
+          _prepareStandbyForNextTrack(
+            _loadGeneration,
+            allowLocalCrossfade: shouldPrepareLocal ||
+                (localXfadeWindowMs > 0 &&
+                    remainingMs <= localXfadeWindowMs &&
+                    remainingMs > 400),
+          ),
+        );
       } else if (prepared != null &&
           prepared.sourceGeneration == _loadGeneration &&
           !_crossfadeActive &&
           _player.playing &&
-          _transitionPrefsSubject.value.mode != TransitionMode.off &&
+          prefs.mode != TransitionMode.off &&
           prepared.plan.useCrossfade &&
           prepared.plan.startOffsetBeforeEndMs > 0 &&
           remainingMs <= prepared.plan.startOffsetBeforeEndMs) {
@@ -2387,7 +2559,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
   }
 
-  Future<void> _prepareStandbyForNextTrack(int generation) async {
+  Future<void> _prepareStandbyForNextTrack(
+    int generation, {
+    bool allowLocalCrossfade = false,
+  }) async {
     final standby = _standbyPlayer;
     if (standby == null ||
         _standbyPreparingForGen ||
@@ -2404,23 +2579,41 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
 
     final trackB = _queueTracks[nextIndex];
+    final planSerial = ++_standbyPlanSerial;
     _standbyPreparingForGen = true;
     try {
-      if (await _isTrackLocalOrDownloaded(trackB)) {
-        _standbySkippedGen = generation;
+      final isLocalB = await _isTrackLocalOrDownloaded(trackB);
+      if (planSerial != _standbyPlanSerial ||
+          generation != _loadGeneration ||
+          !hasNext ||
+          _queueTracks[_currentIndex + 1].id != trackB.id) {
+        return;
+      }
+      final xfadeEnabled = _transitionPrefsSubject.value.mode != TransitionMode.off;
+      if (isLocalB && (!allowLocalCrossfade || !xfadeEnabled)) {
+        if (!xfadeEnabled) {
+          _standbySkippedGen = generation;
+        }
         await _stopStandbyDeck();
         return;
       }
 
       final resolvedB = await _streamResolver.resolve(trackB);
-      if (generation != _loadGeneration || resolvedB == null) {
-        if (generation == _loadGeneration) {
-          _standbySkippedGen = generation;
-        }
+      if (planSerial != _standbyPlanSerial ||
+          generation != _loadGeneration ||
+          !hasNext ||
+          _queueTracks[_currentIndex + 1].id != trackB.id) {
         return;
       }
-      if (_isResolvedStreamLocalFile(trackB, resolvedB)) {
+      if (resolvedB == null) {
         _standbySkippedGen = generation;
+        return;
+      }
+      if (_isResolvedStreamLocalFile(trackB, resolvedB) &&
+          (!allowLocalCrossfade || !xfadeEnabled)) {
+        if (!xfadeEnabled) {
+          _standbySkippedGen = generation;
+        }
         await _stopStandbyDeck();
         return;
       }
@@ -2431,10 +2624,20 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         trackB: trackB,
         streamB: resolvedB,
       );
-      if (generation != _loadGeneration) return;
+      if (planSerial != _standbyPlanSerial ||
+          generation != _loadGeneration ||
+          !hasNext ||
+          _queueTracks[_currentIndex + 1].id != trackB.id) {
+        return;
+      }
 
       final nextItem = await _toMediaItem(trackB);
-      if (generation != _loadGeneration) return;
+      if (planSerial != _standbyPlanSerial ||
+          generation != _loadGeneration ||
+          !hasNext ||
+          _queueTracks[_currentIndex + 1].id != trackB.id) {
+        return;
+      }
 
       await standby.setVolume(0.0);
       await standby.setResolvedSource(
@@ -2442,7 +2645,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         mediaItem: nextItem,
         initialPosition: Duration(milliseconds: plan.trackBEntryOffsetMs),
       );
-      if (generation != _loadGeneration) {
+      if (planSerial != _standbyPlanSerial ||
+          generation != _loadGeneration ||
+          !hasNext ||
+          _queueTracks[_currentIndex + 1].id != trackB.id) {
         await standby.stop();
         return;
       }
@@ -2455,7 +2661,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
       _preparedStandby = _PreparedStandbyDeck(
         sourceGeneration: generation,
-        nextIndex: nextIndex,
+        nextIndex: _currentIndex + 1,
         nextTrack: trackB,
         resolved: resolvedB,
         mediaItem: nextItem,
@@ -2465,7 +2671,9 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } catch (_) {
       // Leave standby clear so Track B falls back cleanly to standard load.
     } finally {
-      _standbyPreparingForGen = false;
+      if (planSerial == _standbyPlanSerial) {
+        _standbyPreparingForGen = false;
+      }
     }
   }
 
@@ -2508,9 +2716,6 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     required ResolvedStream streamB,
   }) async {
     final prefs = _transitionPrefsSubject.value;
-    final albumA = trackA.album?.trim().toLowerCase() ?? '';
-    final albumB = trackB.album?.trim().toLowerCase() ?? '';
-    final sameAlbum = albumA.isNotEmpty && albumA == albumB;
 
     final durA = _player.duration?.inMilliseconds ?? trackA.durationMs;
     final durB = trackB.durationMs;
@@ -2535,7 +2740,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       trackB: metricsB,
       mode: prefs.mode,
       timedCrossfadeSeconds: prefs.clampedTimedSeconds,
-      sameAlbumConsecutive: sameAlbum,
+      sameAlbumConsecutive: false,
     );
     if (prefs.mode == TransitionMode.off) {
       return OsmosisTransitionEngine.analyze(input);
@@ -2591,6 +2796,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     if (prepared.sourceGeneration != _loadGeneration) return;
 
     _promotingStandby = true;
+    _flushActiveTrackTelemetry(completedNaturally: true);
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
     _crossfadeActive = false;
@@ -2625,6 +2831,9 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       _currentResolvedStream = prepared.resolved;
       _currentResolvedStreamSubject.add(prepared.resolved);
       _currentIndex = prepared.nextIndex;
+      _activeEngagedTrack = prepared.nextTrack;
+      _activeEngagedDurationMs = prepared.nextTrack.durationMs;
+      _maxObservedPosMs = prepared.plan.trackBEntryOffsetMs;
       _lastStablePositionMs = prepared.plan.trackBEntryOffsetMs;
       if (prepared.plan.trackBEntryOffsetMs > 0) {
         _markExpectedSeek(_lastStablePositionMs);
@@ -2633,7 +2842,19 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       }
       _currentIndexSubject.add(_currentIndex);
       _currentTrackSubject.add(prepared.nextTrack);
-      mediaItem.add(prepared.mediaItem);
+      final promotedDuration =
+          _player.duration ??
+          (prepared.nextTrack.durationMs > 0
+              ? Duration(milliseconds: prepared.nextTrack.durationMs)
+              : null);
+      final promotedItem =
+          (promotedDuration != null &&
+              promotedDuration > Duration.zero &&
+              (prepared.mediaItem.duration == null ||
+                  prepared.mediaItem.duration! <= Duration.zero))
+          ? prepared.mediaItem.copyWith(duration: promotedDuration)
+          : prepared.mediaItem;
+      mediaItem.add(promotedItem);
       _updateProtectedCacheTracks();
       unawaited(_syncCurrentTrackLiked(prepared.nextTrack));
 
@@ -2641,14 +2862,13 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         _positionController.add(_player.position);
       }
       if (!_durationController.isClosed) {
-        _durationController.add(
-          _player.duration ??
-              (prepared.nextTrack.durationMs > 0
-                  ? Duration(milliseconds: prepared.nextTrack.durationMs)
-                  : null),
-        );
+        _durationController.add(promotedDuration);
       }
-      _publishPlaybackState();
+      _publishPlaybackState(
+        processingStateOverride: _intendedPlaying
+            ? AudioProcessingState.ready
+            : null,
+      );
 
       await _recordPlayHistorySafe(
         prepared.nextTrack,
@@ -2675,6 +2895,14 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     } finally {
       _promotingStandby = false;
     }
+    _standbyPreparingForGen = false;
+    _standbySkippedGen = -1;
+    _standbyPlanSerial++;
+    if (hasNext &&
+        !_jamModeActive &&
+        _repeatModeSubject.value != MeloRepeatMode.one) {
+      _warmUpcomingNextTrack();
+    }
   }
 
   Future<void> _stopStandbyDeck() async {
@@ -2690,6 +2918,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   Future<void> _cancelStandbyAndCrossfade() async {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
+    _standbyPlanSerial++;
     final wasCrossfading = _crossfadeActive || _preparedStandby != null;
     _crossfadeActive = false;
     _standbyPreparingForGen = false;
@@ -2772,12 +3001,14 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
       if (hasNext) {
         await skipToNext();
       } else {
+        _flushActiveTrackTelemetry(completedNaturally: true);
         _intendedPlaying = false;
         _publishPlaybackState(
           processingStateOverride: AudioProcessingState.completed,
         );
       }
     } else {
+      _flushActiveTrackTelemetry(completedNaturally: true);
       _intendedPlaying = false;
       _publishPlaybackState(
         processingStateOverride: AudioProcessingState.completed,
@@ -2790,6 +3021,24 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     final startMs = _sponsorBlockService.undoSkip(uuid);
     if (startMs != null) {
       await seek(Duration(milliseconds: startMs));
+    }
+  }
+
+  void _updateCurrentTrackDuration(Track track, Duration liveDuration) {
+    if (liveDuration <= Duration.zero || track.durationMs > 0) return;
+    if (_currentIndex >= 0 &&
+        _currentIndex < _queueTracks.length &&
+        _queueTracks[_currentIndex].id == track.id) {
+      final updatedTrack = track.copyWith(
+        durationMs: liveDuration.inMilliseconds,
+      );
+      final mutableQueue = List<Track>.from(_queueTracks);
+      mutableQueue[_currentIndex] = updatedTrack;
+      _queueTracks = List<Track>.unmodifiable(mutableQueue);
+      _queueTracksSubject.add(_queueTracks);
+      _currentTrackSubject.add(updatedTrack);
+      _activeEngagedDurationMs = updatedTrack.durationMs;
+      unawaited(_tracksDao.upsertTrack(updatedTrack).catchError((_) {}));
     }
   }
 
@@ -2842,7 +3091,8 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   void _publishPlaybackState({AudioProcessingState? processingStateOverride}) {
     final isPlaying = _player.playing;
-    final mappedProcessing =
+    final isLocal = _isCurrentPlaybackLocal();
+    final rawProcessing =
         processingStateOverride ??
         switch (_player.processingState) {
           ProcessingState.idle => AudioProcessingState.idle,
@@ -2851,6 +3101,24 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
           ProcessingState.ready => AudioProcessingState.ready,
           ProcessingState.completed => AudioProcessingState.completed,
         };
+    final mappedProcessing =
+        (isLocal && isPlaying && rawProcessing == AudioProcessingState.loading)
+        ? AudioProcessingState.ready
+        : rawProcessing;
+
+    final liveDuration =
+        _player.duration ??
+        (currentTrack != null && currentTrack!.durationMs > 0
+            ? Duration(milliseconds: currentTrack!.durationMs)
+            : null);
+    final effectiveSpeed = isPlaying
+        ? (_player.speed > 0 ? _player.speed : _basePlaybackSpeed)
+        : 0.0;
+    final pos = _player.position;
+    _lastPublishedPlaybackPosMs = pos.inMilliseconds;
+    final effectiveBuffered = isLocal
+        ? (liveDuration ?? pos)
+        : _player.bufferedPosition;
 
     playbackState.add(
       PlaybackState(
@@ -2875,9 +3143,9 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         androidCompactActionIndices: const [1, 2, 3],
         processingState: mappedProcessing,
         playing: isPlaying,
-        updatePosition: _player.position,
-        bufferedPosition: _player.bufferedPosition,
-        speed: _player.speed,
+        updatePosition: pos,
+        bufferedPosition: effectiveBuffered,
+        speed: effectiveSpeed,
         queueIndex: _currentIndex >= 0 ? _currentIndex : null,
       ),
     );
@@ -3055,6 +3323,10 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
     }
     await _cancelStandbyAndCrossfade();
     await _player.seek(position);
+    if (!_positionController.isClosed) {
+      _positionController.add(_player.position);
+    }
+    _publishPlaybackState();
   }
 
   @override
@@ -3107,6 +3379,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
 
   @override
   Future<void> stop() async {
+    _flushActiveTrackTelemetry(completedNaturally: false);
     _intendedPlaying = false;
     await _cancelStandbyAndCrossfade();
     _activeLoadCancelToken?.cancel('Stopped playback');
@@ -3131,6 +3404,7 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
   }
 
   bool _isResolvedStreamLocalFile(Track track, ResolvedStream resolved) =>
+      resolved.isLocal ||
       _isLikelyLocalTrack(track) ||
       resolved.source == 'local' ||
       resolved.source == 'download' ||
@@ -3177,6 +3451,50 @@ class MeloAudioHandler extends BaseAudioHandler with QueueHandler, SeekHandler {
         unawaited(recoverFromMidSongStall());
       } catch (_) {}
     });
+  }
+
+  Future<void> _invalidateAndRewarmNextTrack() async {
+    final nextTrack = hasNext ? _queueTracks[_currentIndex + 1] : null;
+    if (_preparedStandby?.nextTrack.id != nextTrack?.id ||
+        _standbyPreparingForGen ||
+        nextTrack == null) {
+      await _cancelStandbyAndCrossfade();
+    }
+    _prefetchedNextForGen = false;
+    _standbySkippedGen = -1;
+    if (nextTrack == null ||
+        _jamModeActive ||
+        _repeatModeSubject.value == MeloRepeatMode.one) {
+      return;
+    }
+    final playerDurMs = _player.duration?.inMilliseconds ??
+        (currentTrack?.durationMs ?? 0);
+    final posMs = _player.position.inMilliseconds;
+    final remainingMs = playerDurMs > 0 ? (playerDurMs - posMs) : 999999;
+    final progressRatio = playerDurMs > 0 ? (posMs / playerDurMs) : 0.0;
+    final prefs = _transitionPrefsSubject.value;
+    final xfadeWindowMs = prefs.mode == TransitionMode.off
+        ? 0
+        : math.max(
+            20000,
+            (prefs.mode == TransitionMode.timed
+                    ? prefs.clampedTimedSeconds * 1000
+                    : 9000) +
+                1500,
+          );
+    if (_standbyPlayer != null &&
+        _preparedStandby == null &&
+        !_crossfadeActive &&
+        (progressRatio >= 0.60 ||
+            remainingMs <= _standbyPrebufferLeadMs ||
+            (xfadeWindowMs > 0 && remainingMs <= xfadeWindowMs))) {
+      await _prepareStandbyForNextTrack(
+        _loadGeneration,
+        allowLocalCrossfade: xfadeWindowMs > 0 && remainingMs <= xfadeWindowMs,
+      );
+      return;
+    }
+    _warmUpcomingNextTrack();
   }
 
   void _warmUpcomingNextTrack() {

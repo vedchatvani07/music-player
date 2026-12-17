@@ -28,6 +28,19 @@ import {
   useDownloadProgressStore,
   getActiveDownloadForTrack,
   normalizeExternalAddonBaseUrl,
+  useCloudSyncStore,
+  useAuthStore,
+  createCollabPlaylist,
+  getCollabPlaylist,
+  syncCollabPlaylist,
+  CollabManageModal,
+  QrCodeModal,
+  isTauriEnvironment,
+  sqliteSavePlaylist,
+  sqliteSetPlaylistTracks,
+  markLocalCollabEnded,
+  recordActiveCollabPlaylist,
+  type CollabPlaylistDetails,
 } from '@melo/ui';
 import { useParams, useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { 
@@ -51,7 +64,11 @@ import {
   FileCode,
   Share2,
   Sparkles,
-  Clock
+  Clock,
+  Users,
+  Lock,
+  RefreshCw,
+  QrCode,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from 'sonner';
@@ -127,6 +144,13 @@ export function PlaylistDetailPage() {
   const [isExportMenuOpen, setIsExportMenuOpen] = useState(false);
   const [isReorderMode, setIsReorderMode] = useState(false);
   const [orderedTracks, setOrderedTracks] = useState<Track[]>([]);
+  const [collabDetails, setCollabDetails] = useState<CollabPlaylistDetails | null>(null);
+  const [isCollabManageOpen, setIsCollabManageOpen] = useState(false);
+  const [isCollabQrOpen, setIsCollabQrOpen] = useState(false);
+  const [isCollabBusy, setIsCollabBusy] = useState(false);
+  const isCloudSignedIn = useCloudSyncStore((s) => s.isSignedIn);
+  const openCloudSyncModal = useCloudSyncStore((s) => s.openModal);
+  const currentAuthUser = useAuthStore((s) => s.user);
 
   const [filterQuery, setFilterQuery] = useState('');
   const [sortBy, setSortBy] = useState<CollectionSortBy>('default');
@@ -134,6 +158,38 @@ export function PlaylistDetailPage() {
 
   const { currentTrack, isPlaying } = usePlayerStore();
   const { pinnedItems, togglePinItem } = useUIStore();
+
+  const refreshCollabState = React.useCallback(async () => {
+    if (isDynamic || !playlistId || !isCloudSignedIn) {
+      setCollabDetails(null);
+      return;
+    }
+    const res = await getCollabPlaylist(playlistId);
+    if (res.ok && res.data) {
+      if (res.data.playlist.status === 'ended') {
+        markLocalCollabEnded(playlistId);
+        if (isTauriEnvironment()) {
+          await sqliteSavePlaylist({
+            id: res.data.playlist.id,
+            name: res.data.playlist.name,
+            description: 'Personal copy',
+          }).catch(() => {});
+          await sqliteSetPlaylistTracks(res.data.playlist.id, res.data.tracks || []).catch(() => {});
+        }
+        setCollabDetails(null);
+        queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
+        queryClient.invalidateQueries({ queryKey: ['playlists'] });
+        toast.info('Collaboration ended — saved as a personal copy');
+      } else {
+        recordActiveCollabPlaylist(playlistId);
+        setCollabDetails(res.data);
+      }
+    }
+  }, [isDynamic, playlistId, isCloudSignedIn, queryClient]);
+
+  useEffect(() => {
+    void refreshCollabState();
+  }, [refreshCollabState]);
 
   const isPinned = pinnedItems.some((p) => p.id === `playlist-${playlistId}`);
   const handleTogglePin = () => {
@@ -169,9 +225,20 @@ export function PlaylistDetailPage() {
         coverImage: localTracks?.[0]?.albumArt || undefined,
         tracks: localTracks || [],
       }
+    : collabDetails
+    ? {
+        ...(dbPlaylist || {}),
+        id: collabDetails.playlist.id,
+        _id: collabDetails.playlist.id,
+        name: collabDetails.playlist.name,
+        description: `${collabDetails.members.length} collaborator${collabDetails.members.length !== 1 ? 's' : ''}`,
+        tracks: collabDetails.tracks,
+      }
     : dbPlaylist;
 
-  const isLoading = isDynamic ? (isMostPlayedMonth ? isMostPlayedLoading : isForgottenFavorites ? isForgottenLoading : false) : isDbLoading;
+  const isLoading = isDynamic
+    ? (isMostPlayedMonth ? isMostPlayedLoading : isForgottenFavorites ? isForgottenLoading : false)
+    : (isDbLoading && !collabDetails);
 
   const tracks: Track[] = playlist?.tracks || [];
 
@@ -220,11 +287,26 @@ export function PlaylistDetailPage() {
     setQueue(shuffled, 0, { type: 'custom', name: playlist?.name || 'Playlist' });
   };
 
-  const handleRemoveTrack = (trackId: string) => {
+  const handleRemoveTrack = (trackId: string, trackKeyOverride?: string) => {
     if (!playlistId || !trackId) return;
 
     // Optimistic local update for Reorder Mode
     setOrderedTracks((prev) => prev.filter((t) => (t.providerTrackId || t.id) !== trackId));
+
+    if (collabDetails) {
+      const key = trackKeyOverride || trackId;
+      syncCollabPlaylist(playlistId, {
+        changes: [{ trackKey: key, isDeleted: true, updatedAt: Date.now() }],
+      }).then((res) => {
+        if (res.ok && res.data) {
+          setCollabDetails(res.data);
+          toast.success('Removed from collaborative playlist');
+        } else {
+          toast.error(res.error || 'Could not remove track');
+        }
+      });
+      if (!dbPlaylist) return;
+    }
 
     removeTrackMutation.mutate(
       { playlistId, trackId },
@@ -238,6 +320,28 @@ export function PlaylistDetailPage() {
         },
       }
     );
+  };
+
+  const handleMakeCollaborative = async () => {
+    if (!isCloudSignedIn) {
+      openCloudSyncModal();
+      return;
+    }
+    if (!playlist || isCollabBusy) return;
+    setIsCollabBusy(true);
+    const res = await createCollabPlaylist({
+      name: playlist.name,
+      playlistId,
+      tracks,
+    });
+    setIsCollabBusy(false);
+    if (!res.ok || !res.data) {
+      toast.error(res.error || 'Could not enable collaboration.');
+      return;
+    }
+    setCollabDetails(res.data);
+    setIsCollabManageOpen(true);
+    toast.success(`Collaborative invite ready: ${res.data.playlist.inviteCode}`);
   };
 
   const handleMoveTrack = (from: number, to: number) => {
@@ -345,9 +449,18 @@ export function PlaylistDetailPage() {
         </div>
 
         <div className="flex-1 space-y-2 text-center sm:text-left">
-          <span className="text-xs font-bold uppercase tracking-widest text-primary">
-            {isDynamic ? 'Smart Playlist' : 'Custom Playlist'}
-          </span>
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
+            <span className="text-xs font-bold uppercase tracking-widest text-primary">
+              {isDynamic ? 'Smart Playlist' : collabDetails ? 'Collaborative Playlist' : 'Custom Playlist'}
+            </span>
+            {collabDetails && (
+              <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[11px] font-bold inline-flex items-center gap-1">
+                <Users className="w-3 h-3" />
+                <span>Collab · {collabDetails.members.length}</span>
+                {collabDetails.playlist.isLocked && <Lock className="w-3 h-3 text-amber-300 ml-0.5" />}
+              </span>
+            )}
+          </div>
           {isDynamic ? (
             <h1 className="text-3xl sm:text-5xl font-black text-white tracking-tight">{playlist.name}</h1>
           ) : (
@@ -419,6 +532,44 @@ export function PlaylistDetailPage() {
                 <Sparkles className="w-3.5 h-3.5 text-amber-400" />
                 <span>Import Songs</span>
               </button>
+            )}
+
+            {!isDynamic && (
+              collabDetails ? (
+                <>
+                  <button
+                    onClick={() => setIsCollabManageOpen(true)}
+                    className="px-4 py-2.5 rounded-full bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-400/30 text-cyan-200 font-semibold text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer"
+                  >
+                    <Users className="w-3.5 h-3.5" />
+                    <span>Collab ({collabDetails.playlist.inviteCode})</span>
+                  </button>
+                  <button
+                    onClick={() => setIsCollabQrOpen(true)}
+                    className="px-3.5 py-2.5 rounded-full bg-amber-400/15 hover:bg-amber-400/25 border border-amber-400/30 text-amber-200 font-semibold text-xs flex items-center gap-1.5 transition-all active:scale-95 cursor-pointer"
+                    title="Share collaborative QR & invite link"
+                  >
+                    <QrCode className="w-3.5 h-3.5" />
+                    <span>Share QR</span>
+                  </button>
+                  <button
+                    onClick={() => void refreshCollabState()}
+                    className="p-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition-all active:scale-95 cursor-pointer"
+                    title="Refresh collaborative playlist"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              ) : (
+                <button
+                  onClick={handleMakeCollaborative}
+                  disabled={isCollabBusy}
+                  className="px-4 py-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white font-medium text-xs flex items-center gap-2 transition-all active:scale-95 cursor-pointer disabled:opacity-50"
+                >
+                  <Users className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>{isCollabBusy ? 'Enabling...' : 'Make Collaborative'}</span>
+                </button>
+              )
             )}
 
             {/* Export Playlist Dropdown */}
@@ -597,14 +748,20 @@ export function PlaylistDetailPage() {
         viewMode === 'grid' ? (
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
             {displayedTracks.map((track: any, idx: number) => (
-              <TrackCard
-                key={`${track.providerTrackId || track.id}-${idx}`}
-                track={track}
-                contextQueue={displayedTracks}
-                trackIndex={idx}
-                queueSource={{ type: 'custom', name: playlist.name }}
-                onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id)}
-              />
+              <div key={`${track.providerTrackId || track.id}-${idx}`} className="space-y-1">
+                <TrackCard
+                  track={track}
+                  contextQueue={displayedTracks}
+                  trackIndex={idx}
+                  queueSource={{ type: 'custom', name: playlist.name }}
+                  onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id, track.trackKey)}
+                />
+                {track.addedByName && (
+                  <p className="text-[10px] text-cyan-300/80 px-1 truncate">
+                    Added by {track.addedByName}
+                  </p>
+                )}
+              </div>
             ))}
           </div>
         ) : (
@@ -648,6 +805,9 @@ export function PlaylistDetailPage() {
                       </p>
                       <p className="text-xs text-zinc-400 truncate mt-0.5">
                         {track.artist}
+                        {track.addedByName ? (
+                          <span className="text-cyan-300/85"> · Added by {track.addedByName}</span>
+                        ) : null}
                       </p>
                     </div>
                   </div>
@@ -662,7 +822,7 @@ export function PlaylistDetailPage() {
                     </span>
                     <TrackMenu 
                       track={track} 
-                      onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id)} 
+                      onRemoveFromPlaylist={() => handleRemoveTrack(track.providerTrackId || track.id, track.trackKey)} 
                     />
                   </div>
                 </div>
@@ -718,6 +878,31 @@ export function PlaylistDetailPage() {
         targetPlaylistId={playlistId}
         targetPlaylistName={playlist.name}
       />
+
+      <CollabManageModal
+        isOpen={isCollabManageOpen}
+        onClose={() => setIsCollabManageOpen(false)}
+        details={collabDetails}
+        currentUserId={currentAuthUser?.id}
+        onUpdated={(next) => setCollabDetails(next)}
+        onEnded={() => {
+          setCollabDetails(null);
+          markLocalCollabEnded(playlistId);
+          queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
+          queryClient.invalidateQueries({ queryKey: ['playlists'] });
+        }}
+      />
+
+      {collabDetails && (
+        <QrCodeModal
+          isOpen={isCollabQrOpen}
+          onClose={() => setIsCollabQrOpen(false)}
+          title="Collaborative Playlist QR"
+          subtitle={`Scan or enter code ${collabDetails.playlist.inviteCode}`}
+          payload={`melo://collab/${collabDetails.playlist.inviteCode}`}
+          badgeText={collabDetails.playlist.inviteCode}
+        />
+      )}
     </motion.div>
   );
 }

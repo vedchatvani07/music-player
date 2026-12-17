@@ -76,6 +76,11 @@ export const useSearchMusic = (query: string) => {
   });
 };
 
+import {
+  fetchGoogleYtAutocomplete,
+  fetchRemoteSearchSuggestions,
+} from "../lib/searchSuggestions";
+
 export type MusicSuggestion =
   | { type: "query"; text: string }
   | { type: "song"; id: string; title: string; artist: string };
@@ -86,80 +91,35 @@ export async function fetchYouTubeAutocompleteTerms(query: string): Promise<stri
 
   if (isTauriEnvironment()) {
     const nativeTerms = await sqliteGetSearchSuggestions(q);
-    if (nativeTerms.length > 0) return nativeTerms.slice(0, 6);
+    if (nativeTerms.length > 0) return nativeTerms.slice(0, 7);
   }
 
-  // Browser fallback (e.g. non-Tauri web preview)
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3000);
-    const resp = await fetch(
-      `https://suggestqueries.google.com/complete/search?client=firefox&ds=yt&q=${encodeURIComponent(q)}`,
-      { signal: controller.signal }
-    );
-    clearTimeout(timer);
-    if (resp.ok) {
-      const json = await resp.json();
-      if (Array.isArray(json?.[1])) {
-        const terms = (json[1] as unknown[])
-          .filter((s): s is string => typeof s === "string" && s.trim().length > 0)
-          .slice(0, 6);
-        if (terms.length > 0) return terms;
-      }
-    }
-  } catch {
-    // Ignore browser CORS / network error and fall through to YTM/Direct providers
-  }
-
-  return [];
+  return fetchGoogleYtAutocomplete(q, 2500);
 }
 
-// Live suggestions while typing (Native YouTube Autocomplete -> YTM Innertube -> JioSaavn fallback)
+// 3-Tier Live Autocomplete Suggestions (Native YTM -> InnerTube YTM -> Google Suggest / Direct)
 export const useSuggestMusic = (query: string) => {
   return useQuery({
-    queryKey: ["suggest", query],
+    queryKey: ["suggest", query.trim().toLowerCase()],
     queryFn: async () => {
       if (!query || query.trim().length < 2) return [] as MusicSuggestion[];
       const q = query.trim();
-
-      // 1. Primary: Native Rust YouTube autocomplete (fastest, zero CORS issues, 3s timeout)
-      try {
-        const terms = await fetchYouTubeAutocompleteTerms(q);
-        if (terms.length > 0) {
-          return terms.slice(0, 6).map((text) => ({ type: "query", text }) as MusicSuggestion);
-        }
-      } catch (err) {
-        console.debug('[Suggest] Native autocomplete error, falling back:', err);
-      }
-
-      // 2. Secondary: Official YouTube Music Autocomplete via Innertube
-      try {
-        const ytSuggestions = await YtMusicProvider.getSearchSuggestions(q);
-        if (ytSuggestions && ytSuggestions.length > 0) {
-          return ytSuggestions.slice(0, 6);
-        }
-      } catch (err) {
-        console.debug('[Suggest] YTM autocomplete error, falling back to direct:', err);
-      }
-
-      // 3. Direct catalog fallback (JioSaavn)
-      if (isTauriEnvironment()) {
-        return (await DirectMusicProvider.suggest(q)).slice(0, 6);
-      }
+      const items = await fetchRemoteSearchSuggestions(q);
+      if (items.length > 0) return items;
       try {
         const { data } = await api.get(
           `/music/suggest?q=${encodeURIComponent(q)}`,
-          { timeout: 1500 }
+          { timeout: 2500 }
         );
         if (data?.data && Array.isArray(data.data) && data.data.length > 0) {
-          return (data.data as MusicSuggestion[]).slice(0, 6);
+          return (data.data as MusicSuggestion[]).slice(0, 7);
         }
       } catch {}
-      return (await DirectMusicProvider.suggest(q)).slice(0, 6);
+      return [] as MusicSuggestion[];
     },
     enabled: !!query && query.trim().length >= 2,
-    staleTime: 30 * 1000, // cache suggestions for 30s
-    placeholderData: [] as MusicSuggestion[], // never show loading spinner for suggestions
+    staleTime: 5 * 60 * 1000,
+    placeholderData: [] as MusicSuggestion[],
   });
 };
 
@@ -510,6 +470,23 @@ export const useAddTrackToPlaylist = () => {
       try {
         await api.post(`/playlists/${playlistId}/tracks`, track);
       } catch {}
+      try {
+        const [{ loadSecureAuthSession }, { syncCollabPlaylist }] = await Promise.all([
+          import('../lib/cloudSync'),
+          import('../lib/collabBlendClient'),
+        ]);
+        const session = await loadSecureAuthSession();
+        if (session?.accessToken) {
+          const now = Date.now();
+          await syncCollabPlaylist(playlistId, {
+            changes: [{
+              track: track as unknown as Partial<Track> & Record<string, unknown>,
+              addedAt: now,
+              updatedAt: now,
+            }],
+          }).catch(() => {});
+        }
+      } catch {}
     },
     onSuccess: (_, { playlistId }) => {
       queryClient.invalidateQueries({ queryKey: ["playlists"] });
@@ -695,7 +672,9 @@ export const useLyrics = (
           artistName,
           duration,
         );
-        if (directLyrics) return directLyrics;
+        if (directLyrics) {
+          return directLyrics;
+        }
       } catch {
         // Fall back to backend
       }

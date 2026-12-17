@@ -9,6 +9,7 @@ import '../../core/jam/wavelength_controller.dart';
 import '../../core/jam/wavelength_models.dart';
 import '../../core/theme/oled_tokens.dart';
 import '../../theme/oled_theme.dart';
+import '../../widgets/qr_code_card.dart';
 import '../../widgets/track_artwork.dart';
 
 /// Opens MELØ's cross-platform OLED Wavelength session bottom sheet.
@@ -525,20 +526,42 @@ class _WavelengthSheetState extends ConsumerState<WavelengthSheet> {
                   ],
                 ),
               ),
-              OutlinedButton.icon(
-                onPressed: () => unawaited(_copyCode(roomCode)),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  side: BorderSide(color: OledTheme.hairlineColor),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(OledTokens.radiusPill),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  IconButton(
+                    tooltip: 'Show QR Code',
+                    onPressed: () => unawaited(
+                      showQrShareSheet(
+                        context,
+                        title: 'Wavelength QR',
+                        subtitle: 'Scan or copy the link to join room $roomCode',
+                        payload: 'melo://wavelength/$roomCode',
+                        badgeText: roomCode,
+                      ),
+                    ),
+                    icon: const Icon(
+                      Icons.qr_code_2_rounded,
+                      color: Colors.white,
+                      size: 20,
+                    ),
                   ),
-                ),
-                icon: Icon(
-                  _copied ? Icons.check_rounded : Icons.copy_rounded,
-                  size: 16,
-                ),
-                label: Text(_copied ? 'Copied' : 'Copy'),
+                  OutlinedButton.icon(
+                    onPressed: () => unawaited(_copyCode(roomCode)),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      side: BorderSide(color: OledTheme.hairlineColor),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(OledTokens.radiusPill),
+                      ),
+                    ),
+                    icon: Icon(
+                      _copied ? Icons.check_rounded : Icons.copy_rounded,
+                      size: 16,
+                    ),
+                    label: Text(_copied ? 'Copied' : 'Copy'),
+                  ),
+                ],
               ),
             ],
           ),

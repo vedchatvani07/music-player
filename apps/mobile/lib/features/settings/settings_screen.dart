@@ -12,6 +12,7 @@ import '../../core/sync/cloud_sync_models.dart';
 import '../../core/theme/oled_tokens.dart';
 import '../legal/privacy_policy_screen.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/username_formatter.dart';
 import '../../data/models/download_item.dart';
 import '../../data/vault/melo_vault_backup.dart';
 import '../../theme/oled_theme.dart';
@@ -62,6 +63,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   List<BackupFolderSummary>? _discoveredBackups;
 
   final TextEditingController _addonController = TextEditingController();
+  final TextEditingController _usernameController = TextEditingController();
   bool _checkingAddon = false;
   String? _addonStatus;
 
@@ -74,6 +76,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void dispose() {
     _addonController.dispose();
+    _usernameController.dispose();
     super.dispose();
   }
 
@@ -104,6 +107,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final cache = ref.read(cacheManagerProvider);
     final settings = ref.read(settingsDaoProvider);
     final addonUrl = await settings.getExternalAddonUrl();
+    final savedUsername = await settings.getSetting(AppConstants.settingUsername);
     final hasCustom = await settings.hasConfiguredCustomSource();
     final encrypt = await cache.isEncryptDownloadsEnabled().catchError((_) => true);
     final sponsorSkip = await settings.getBoolSetting(
@@ -128,6 +132,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
 
     if (!mounted) return;
+    final cleanUsername = formatUsername(savedUsername ?? '');
+    if (cleanUsername.isNotEmpty) {
+      _usernameController.text = cleanUsername;
+    }
     setState(() {
       _encryptEnabled = encrypt;
       _sponsorSkipEnabled = sponsorSkip;
@@ -343,6 +351,61 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _showNotice('Offline downloads cleared');
   }
 
+  Future<void> _showEditUsernameDialog() async {
+    final result = await showDialog<bool>(
+      context: context,
+      builder: (ctx) {
+        return AlertDialog(
+          backgroundColor: OledTokens.obsidianSurface,
+          title: const Text('Your Name', style: OledTokens.sectionHeader),
+          content: TextField(
+            key: const Key('settings_username_input'),
+            controller: _usernameController,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            inputFormatters: [
+              LengthLimitingTextInputFormatter(24),
+              UsernameFirstCapFormatter(),
+            ],
+            decoration: const InputDecoration(
+              hintText: 'Enter your name',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              key: const Key('settings_username_save'),
+              onPressed: () => Navigator.of(ctx).pop(true),
+              child: const Text('Apply'),
+            ),
+          ],
+        );
+      },
+    );
+    if (result == true && mounted) {
+      await _saveUsername();
+      if (mounted) setState(() {});
+    }
+  }
+
+  Future<void> _saveUsername() async {
+    final clean = formatUsername(_usernameController.text);
+    FocusScope.of(context).unfocus();
+    _usernameController.value = TextEditingValue(
+      text: clean,
+      selection: TextSelection.collapsed(offset: clean.length),
+    );
+    await ref
+        .read(settingsDaoProvider)
+        .setSetting(AppConstants.settingUsername, clean);
+    ref.invalidate(usernameProvider);
+    if (!mounted) return;
+    _showNotice(clean.isEmpty ? 'Username cleared' : 'Saved as $clean');
+  }
+
   Future<void> _saveAndCheckAddon() async {
     final raw = _addonController.text.trim();
     FocusScope.of(context).unfocus();
@@ -447,6 +510,75 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 physics: const BouncingScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
                 children: [
+                  // 0. PROFILE & PRIVACY
+                  const _SectionHeading(title: 'Profile & Privacy'),
+                  const SizedBox(height: 10),
+                  _GroupCard(
+                    child: Column(
+                      children: [
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 10, 14, 6),
+                    child: ListTile(
+                      key: const Key('settings_username_edit_tile'),
+                      contentPadding: EdgeInsets.zero,
+                      leading: Container(
+                        width: 36,
+                        height: 36,
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.08),
+                          borderRadius: BorderRadius.circular(11),
+                          border: Border.all(color: OledTheme.hairlineColor),
+                        ),
+                        child: const Icon(
+                          Icons.person_outline_rounded,
+                          size: 19,
+                          color: Colors.white,
+                        ),
+                      ),
+                      title: const Text('Your Name', style: OledTokens.trackTitle),
+                      subtitle: Text(
+                        _usernameController.text.trim().isEmpty
+                            ? 'Tap to set your display name'
+                            : _usernameController.text.trim(),
+                        style: OledTokens.microLabel,
+                      ),
+                      trailing: const Icon(
+                        Icons.edit_outlined,
+                        size: 18,
+                        color: OledTokens.textSecondary,
+                      ),
+                      onTap: () => unawaited(_showEditUsernameDialog()),
+                    ),
+                  ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        Consumer(
+                          builder: (context, pRef, _) {
+                            final isPrivate = pRef.watch(privateSessionProvider);
+                            return SwitchListTile.adaptive(
+                              key: const Key('settings_private_session_toggle'),
+                              title: const Text(
+                                'Private Session',
+                                style: OledTokens.trackTitle,
+                              ),
+                              subtitle: const Text(
+                                'Pause history, stats, and recommendations until turned off or reopened',
+                                style: OledTokens.microLabel,
+                              ),
+                              value: isPrivate,
+                              activeTrackColor: const Color(0xFFA78BFA),
+                              onChanged: (val) {
+                                HapticFeedback.selectionClick();
+                                setPrivateSessionEnabled(pRef, val);
+                              },
+                            );
+                          },
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  const SizedBox(height: 24),
+
                   // 1. APPEARANCE
                   const _SectionHeading(title: 'Appearance'),
                   const SizedBox(height: 10),
@@ -1044,7 +1176,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 Text(
                                   cloud.statusHint!,
                                   style: OledTokens.microLabel.copyWith(
-                                    color: Colors.white70,
+                                    color: cloud.hasSyncError
+                                        ? const Color(0xFFF87171)
+                                        : Colors.white70,
                                   ),
                                 ),
                               ],

@@ -20,6 +20,10 @@ import {
   normalizeArtistKey,
 } from '../lib/recEngine';
 import {
+  recordLocalPlayTelemetry,
+  inferPlayOriginSource,
+} from '../lib/hardcoreStatsEngine';
+import {
   normalizeExternalAddonBaseUrl,
   resolveExternalLosslessStream,
   prefetchExternalLosslessStream,
@@ -1030,7 +1034,7 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     })();
     const offlineUrl = await Promise.race([
       offlineUrlPromise,
-      new Promise<null>((r) => setTimeout(() => r(null), 400)),
+      new Promise<null>((r) => setTimeout(() => r(null), 2500)),
     ]);
     offlineMs = Math.round(performance.now() - offlineStart);
     if (offlineUrl) {
@@ -1523,8 +1527,17 @@ export function warmupStandbyTrack(track: Track, options?: WarmupOptions) {
       usePlayerStore.getState().addWarmedTrackId(id);
     }
 
-    const shouldPrimeStandby = options?.isSoleStandby === true;
-    if (!shouldPrimeStandby || !targetUrl) return;
+    if (!targetUrl) return;
+    const isLocalOrBlob =
+      targetUrl.startsWith('blob:') ||
+      targetUrl.startsWith('asset:') ||
+      targetUrl.includes('asset.localhost');
+    const playerState = usePlayerStore.getState();
+    const hasCrossfadeEnabled =
+      (playerState.crossfadeDuration ?? 0) > 0 && playerState.transitionMode !== 'off';
+    const shouldPrimeStandby =
+      options?.isSoleStandby === true || (isLocalOrBlob && hasCrossfadeEnabled);
+    if (!shouldPrimeStandby) return;
 
     // Do not disturb standby element while a crossfade is actively running or starting
     if (isCrossfading || isStartingCrossfade) return;
@@ -1534,7 +1547,8 @@ export function warmupStandbyTrack(track: Track, options?: WarmupOptions) {
     if (!standby) return;
 
     const now = Date.now();
-    const isSocketStale = now - standbyPrimedTimestamp > 45000; // Refresh socket if older than 45s
+    // Offline/blob & asset URLs never suffer CDN socket expiry — never reload needlessly
+    const isSocketStale = !isLocalOrBlob && now - standbyPrimedTimestamp > 45000;
 
     // If standby already primed for this exact track ID and still fresh, DO NOT reload it!
     if (standbyPrimedTrackId === id && standby.src && !isSocketStale && !standby.error) {
@@ -1833,9 +1847,19 @@ const startEqualPowerCrossfade = async (
 
     isCrossfading = false;
     preloadedNext = null;
+    warmedUpTrackId = null;
+    standbyPrimedTrackId = null;
+    standbyPrimedTimestamp = 0;
     skipNextFetchForTrackId = getTrackId(nextTrack);
 
     logCrossfadeDiagnostic('complete', outgoingTag, incomingTag, outGain, inGain, inEl, fadeDuration, currentVol);
+
+    const latestAfterFade = usePlayerStore.getState();
+    const upcomingAfterFade = latestAfterFade.queue[latestAfterFade.currentIndex + 1];
+    if (upcomingAfterFade && !useListenTogetherStore.getState().isInRoom) {
+      warmupStandbyTrack(upcomingAfterFade, { isSoleStandby: true });
+      checkAndPreloadNextTrack();
+    }
 
     if (typeof window !== 'undefined' && ('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
@@ -3887,24 +3911,32 @@ function ensureStoreSubscriptions() {
       if (state.currentIndex !== prevState.currentIndex) {
         cancelDelayedPostPlayTasks();
       }
-      // If queue is updated while active song has already been playing stably for > 5s, refresh standby deck
-      const activeAudio = getActiveAudio();
+      // Whenever queue[currentIndex + 1] changes (e.g. Play Next, Add to Queue, Reorder, Remove),
+      // immediately invalidate stale standby deck and re-warm the new next track regardless of playhead/pause state.
+      const prevNextTrack =
+        prevState.currentIndex >= 0 ? prevState.queue[prevState.currentIndex + 1] : undefined;
+      const nextTrack =
+        state.currentIndex >= 0 ? state.queue[state.currentIndex + 1] : undefined;
+      const prevNextId = prevNextTrack ? getTrackId(prevNextTrack) : '';
+      const nextId = nextTrack ? getTrackId(nextTrack) : '';
+      const nextChanged = nextId !== prevNextId;
+
       if (
-        state.currentIndex === prevState.currentIndex &&
+        (nextChanged || (state.currentIndex === prevState.currentIndex && state.queue !== prevState.queue)) &&
         state.currentIndex !== -1 &&
         state.queue.length > 0 &&
-        activeAudio &&
-        !activeAudio.paused &&
-        activeAudio.currentTime > 5 &&
         !isChangingTrack &&
         !isCrossfading &&
         !isStartingCrossfade
       ) {
-        const nextTrack = state.queue[state.currentIndex + 1];
         if (nextTrack) {
-          const nextId = getTrackId(nextTrack);
           if (preloadedNext && preloadedNext.trackId !== nextId) {
             preloadedNext = null;
+          }
+          if (standbyPrimedTrackId && standbyPrimedTrackId !== nextId) {
+            standbyPrimedTrackId = null;
+            standbyPrimedTimestamp = 0;
+            warmedUpTrackId = null;
           }
           const isJamActive = useListenTogetherStore.getState().isInRoom;
           warmupStandbyTrack(nextTrack, { isSoleStandby: !isJamActive });
@@ -3912,6 +3944,11 @@ function ensureStoreSubscriptions() {
           import('../lib/providers/YoutubeStreamProvider').then(({ YoutubeStreamProvider }) => {
             YoutubeStreamProvider.warmupQueueStreams(state.queue, state.currentIndex);
           }).catch(() => {});
+        } else if (nextChanged) {
+          preloadedNext = null;
+          standbyPrimedTrackId = null;
+          standbyPrimedTimestamp = 0;
+          warmedUpTrackId = null;
         }
       }
     }
@@ -3925,6 +3962,27 @@ function ensureStoreSubscriptions() {
         const prevDur = activePlayFeedback?.durationSec || Number(prevState.currentTrack?.duration) || 0;
         const prevElapsed = activePlayFeedback?.maxTimeSec || 0;
         const wasCompleted = Boolean(activePlayFeedback?.completed);
+
+        if (prevState.currentTrack && (prevElapsed >= 3 || wasCompleted)) {
+          recordLocalPlayTelemetry({
+            trackId: prevId,
+            title: prevState.currentTrack.title,
+            artist: prevState.currentTrack.artist,
+            album: prevState.currentTrack.album,
+            albumArt: prevState.currentTrack.albumArt,
+            provider: prevState.currentTrack.provider,
+            durationSec: prevDur,
+            playedMs: Math.round(prevElapsed * 1000),
+            trackDurationMs: Math.round(prevDur * 1000),
+            wasSkipped: !wasCompleted && prevElapsed < 25,
+            playSource: inferPlayOriginSource(prevState.queueSource),
+            isOffline: Boolean(
+              (prevState.currentTrack as any).isLocalFlac ||
+                (prevState.currentTrack as any).isOffline ||
+                (prevState.currentTrack as any).localPath
+            ),
+          });
+        }
 
         if (!wasCompleted && prevDur > 60 && prevElapsed > 0.5 && prevElapsed < 20) {
           recordFeedback({

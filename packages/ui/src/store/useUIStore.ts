@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { Track } from './usePlayerStore';
 import type { MoodDial } from '../lib/recEngine';
+import { setPrivateSessionActive } from '../lib/privateSession';
 
 export type ThemePalette = 'amber' | 'cyberpunk' | 'tokyo' | 'nordic' | 'emerald' | 'oled' | 'chameleon' | 'minimal';
 export type BackgroundStyle = 'ambient' | 'matte';
@@ -65,6 +66,7 @@ interface UIState {
   cinemaClockEnabled: boolean;
   idleScreensaverMinutes: 0 | 2 | 5;
   isIdleScreensaverActive: boolean;
+  isPrivateSession: boolean;
 
   // Pinned Quick-Access & Saved Queue Snapshots
   pinnedItems: PinnedSidebarItem[];
@@ -101,6 +103,8 @@ interface UIState {
   setCinemaClockEnabled: (enabled: boolean) => void;
   setIdleScreensaverMinutes: (minutes: 0 | 2 | 5) => void;
   setIsIdleScreensaverActive: (active: boolean) => void;
+  setPrivateSession: (enabled: boolean) => void;
+  togglePrivateSession: () => boolean;
   togglePinItem: (item: PinnedSidebarItem) => void;
   isItemPinned: (id: string) => boolean;
   saveQueueSession: (name: string, tracks: any[], currentIndex: number, progressSeconds: number) => void;
@@ -285,6 +289,7 @@ export const useUIStore = create<UIState>((set, get) => ({
   cinemaClockEnabled: getInitialCinemaClockEnabled(),
   idleScreensaverMinutes: getInitialIdleScreensaverMinutes(),
   isIdleScreensaverActive: false,
+  isPrivateSession: false,
 
   pinnedItems: getInitialPinnedItems(),
   savedSessions: getInitialSavedSessions(),
@@ -302,6 +307,16 @@ export const useUIStore = create<UIState>((set, get) => ({
   toggleVisualizer: () => set((state) => ({ isVisualizerOpen: !state.isVisualizerOpen })),
   setVisualizerMode: (mode) => set({ visualizerMode: mode }),
   setIsNowPlayingClosing: (closing) => set({ isNowPlayingClosing: closing }),
+  setPrivateSession: (enabled: boolean) => {
+    setPrivateSessionActive(enabled);
+    set({ isPrivateSession: Boolean(enabled) });
+  },
+  togglePrivateSession: () => {
+    const next = !get().isPrivateSession;
+    setPrivateSessionActive(next);
+    set({ isPrivateSession: next });
+    return next;
+  },
   toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ isSidebarCollapsed: collapsed }),
   openSettingsModal: () => set({ isSettingsModalOpen: true }),

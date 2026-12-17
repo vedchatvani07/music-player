@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../audio/audio_providers.dart';
 import '../core/constants/app_constants.dart';
+import '../core/social/collab_blend_service.dart';
 import '../core/sync/cloud_sync_models.dart';
 import '../core/theme/oled_tokens.dart';
 import '../core/utils/formatters.dart';
@@ -16,6 +17,7 @@ import '../data/db/daos/library_dao.dart';
 import '../data/models/download_item.dart';
 import '../data/models/track.dart';
 import '../features/settings/settings_screen.dart';
+import '../features/social/social_sheets.dart';
 import '../features/sync/cloud_sync_sheet.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/downloaded_badge.dart';
@@ -158,6 +160,35 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     final likedArtists =
         ref.watch(favoriteArtistsStreamProvider).valueOrNull ??
         const <LikedArtistEntry>[];
+    final collabPlaylists =
+        ref.watch(collabPlaylistsProvider).valueOrNull ??
+        const <CollabPlaylistDetails>[];
+    final localCollabMeta =
+        ref.watch(localCollabMetaProvider).valueOrNull ??
+        const <String, PlaylistCollabMeta>{};
+    final friendBlends =
+        ref.watch(friendBlendsProvider).valueOrNull ??
+        const <FriendBlendModel>[];
+    final timeCapsules =
+        ref.watch(timeCapsulesProvider).valueOrNull ??
+        const <TimeCapsuleModel>[];
+    ref.listen<AsyncValue<String>>(endedCollabNoticesProvider, (_, next) {
+      final msg = next.valueOrNull;
+      if (msg != null && msg.isNotEmpty) {
+        _showSnackBar(msg);
+      }
+    });
+    final isCloudSignedIn = ref.watch(
+      cloudSyncControllerProvider.select((s) => s.isSignedIn),
+    );
+    final collabById = {
+      for (final c in collabPlaylists)
+        if (c.hasActiveCollab) c.id: c,
+    };
+    final localPlaylistIds = {for (final p in playlists) p.id};
+    final remoteOnlyCollabs = collabPlaylists
+        .where((c) => !localPlaylistIds.contains(c.id))
+        .toList(growable: false);
 
     final downloadedOnly = ref.watch(downloadedOnlyModeProvider);
     final currentTrackId = ref.watch(
@@ -222,9 +253,11 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                   key: const Key('library_cloud_sync_button'),
                                   tooltip: !cloud.isSignedIn
                                       ? 'Cloud Sync'
-                                      : (cloud.syncDirty
-                                          ? 'Unsynced changes · Tap to Sync Now'
-                                          : 'Cloud Sync · Up to date'),
+                                      : cloud.hasSyncError
+                                          ? 'Sync issue · Tap to retry'
+                                          : (cloud.syncDirty
+                                              ? 'Unsynced changes · Tap to Sync Now'
+                                              : 'Cloud Sync · Up to date'),
                                   icon: cloud.isSyncing
                                       ? const SizedBox(
                                           width: 19,
@@ -234,9 +267,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             color: Colors.white,
                                           ),
                                         )
-                                      : const Icon(
-                                          Icons.cloud_outlined,
-                                          color: Colors.white,
+                                      : Icon(
+                                          cloud.hasSyncError
+                                              ? Icons.cloud_off_outlined
+                                              : (cloud.isSignedIn &&
+                                                      !cloud.syncDirty &&
+                                                      cloud.lastSyncedAtMs != null
+                                                  ? Icons.cloud_done_outlined
+                                                  : Icons.cloud_outlined),
+                                          color: cloud.hasSyncError
+                                              ? const Color(0xFFF87171)
+                                              : Colors.white,
                                         ),
                                   onPressed: cloud.isSyncing
                                       ? null
@@ -267,9 +308,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                             );
                                         },
                                 ),
-                                if (cloud.isSignedIn &&
-                                    cloud.syncDirty &&
-                                    !cloud.isSyncing)
+                                if (!cloud.isSyncing &&
+                                    (cloud.hasSyncError ||
+                                        (cloud.isSignedIn && cloud.syncDirty)))
                                   Positioned(
                                     right: 10,
                                     top: 10,
@@ -280,8 +321,10 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                         ),
                                         width: 8,
                                         height: 8,
-                                        decoration: const BoxDecoration(
-                                          color: Color(0xFF22D3EE),
+                                        decoration: BoxDecoration(
+                                          color: cloud.hasSyncError
+                                              ? const Color(0xFFF87171)
+                                              : const Color(0xFF22D3EE),
                                           shape: BoxShape.circle,
                                         ),
                                       ),
@@ -462,6 +505,64 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                         ),
                         ActionChip(
                           avatar: const Icon(
+                            Icons.group_add_outlined,
+                            size: 16,
+                            color: Color(0xFF67E8F9),
+                          ),
+                          label: const Text(
+                            'Join Playlist',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                          backgroundColor: OledTokens.obsidianSurface,
+                          side: BorderSide(color: OledTheme.hairlineColor),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              OledTokens.radiusPill,
+                            ),
+                          ),
+                          onPressed: () async {
+                            if (!isCloudSignedIn) {
+                              await showCloudSyncSheet(context, ref);
+                              return;
+                            }
+                            final joined = await showJoinCollabSheet(context, ref);
+                            if (joined != null && context.mounted) {
+                              await context.push(
+                                '/playlist/${Uri.encodeComponent(joined.id)}?title=${Uri.encodeComponent(joined.name)}',
+                                extra: <String, String?>{'title': joined.name},
+                              );
+                            }
+                          },
+                        ),
+                        ActionChip(
+                          avatar: const Icon(
+                            Icons.auto_awesome_rounded,
+                            size: 16,
+                            color: Color(0xFFE879F9),
+                          ),
+                          label: const Text(
+                            'Stats & Wrapped',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                          backgroundColor: OledTokens.obsidianSurface,
+                          side: BorderSide(color: OledTheme.hairlineColor),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              OledTokens.radiusPill,
+                            ),
+                          ),
+                          onPressed: () => context.push('/stats'),
+                        ),
+                        ActionChip(
+                          avatar: const Icon(
                             Icons.settings_rounded,
                             size: 15,
                             color: Colors.white,
@@ -581,8 +682,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 ),
               ),
             ),
-            if (_activeTab == LibrarySectionTab.playlists)
-              if (playlists.isEmpty)
+            if (_activeTab == LibrarySectionTab.playlists) ...[
+              if (playlists.isEmpty && remoteOnlyCollabs.isEmpty)
                 SliverPadding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   sliver: SliverToBoxAdapter(
@@ -598,23 +699,317 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 SliverPadding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   sliver: SliverList.builder(
-                    itemCount: playlists.length,
+                    itemCount: playlists.length + remoteOnlyCollabs.length,
                     itemBuilder: (context, index) {
-                      final pl = playlists[index];
-                      return RepaintBoundary(
-                        child: _UserPlaylistTile(
-                          playlist: pl,
-                          downloadedOnly: downloadedOnly,
-                          completedIds: completedIds,
-                          onTap: () => context.push(
-                            '/playlist/${Uri.encodeComponent(pl.id)}?title=${Uri.encodeComponent(pl.name)}',
-                            extra: <String, String?>{'title': pl.name},
+                      if (index < playlists.length) {
+                        final pl = playlists[index];
+                        return RepaintBoundary(
+                          child: _UserPlaylistTile(
+                            playlist: pl,
+                            collabInfo: collabById[pl.id],
+                            localCollabMeta: localCollabMeta[pl.id],
+                            downloadedOnly: downloadedOnly,
+                            completedIds: completedIds,
+                            onTap: () => context.push(
+                              '/playlist/${Uri.encodeComponent(pl.id)}?title=${Uri.encodeComponent(pl.name)}',
+                              extra: <String, String?>{'title': pl.name},
+                            ),
+                          ),
+                        );
+                      }
+                      final c = remoteOnlyCollabs[index - playlists.length];
+                      return Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: Material(
+                          color: OledTokens.obsidianSurface,
+                          clipBehavior: Clip.antiAlias,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(
+                              OledTokens.radiusCard,
+                            ),
+                            side: BorderSide(
+                              color: const Color(0xFF06B6D4).withValues(alpha: 0.4),
+                            ),
+                          ),
+                          child: ListTile(
+                            onTap: () => context.push(
+                              '/playlist/${Uri.encodeComponent(c.id)}?title=${Uri.encodeComponent(c.name)}',
+                              extra: <String, String?>{'title': c.name},
+                            ),
+                            leading: PlaylistCollageArtwork(
+                              tracks: c.tracks.map((e) => e.track).toList(),
+                              size: 52,
+                              radius: 10,
+                            ),
+                            title: Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    c.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: OledTokens.trackTitle,
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                _CollabPillBadge(
+                                  memberCount: c.members.isNotEmpty
+                                      ? c.members.length
+                                      : 1,
+                                ),
+                              ],
+                            ),
+                            subtitle: Text(
+                              '${c.tracks.length} songs',
+                              style: OledTokens.trackSubtitle,
+                            ),
+                            trailing: const Icon(
+                              Icons.chevron_right_rounded,
+                              color: OledTokens.textMuted,
+                            ),
                           ),
                         ),
                       );
                     },
                   ),
-                )
+                ),
+              // Friend Blends Section
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(16, 20, 16, 0),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Friend Blends',
+                              style: OledTokens.sectionHeader,
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              if (!isCloudSignedIn) {
+                                await showCloudSyncSheet(context, ref);
+                                return;
+                              }
+                              final res = await showCreateOrJoinBlendSheet(
+                                context,
+                                ref,
+                              );
+                              if (res != null && context.mounted) {
+                                await showBlendDetailSheet(context, ref, res);
+                              }
+                            },
+                            icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                            label: const Text('New / Join'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (friendBlends.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: OledTokens.obsidianSurface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: OledTheme.hairlineColor),
+                          ),
+                          child: Text(
+                            isCloudSignedIn
+                                ? 'Create a Friend Blend code or join a friend to get a shared mix.'
+                                : 'Sign in under Cloud Sync to share a Friend Blend.',
+                            style: OledTokens.trackSubtitle,
+                          ),
+                        )
+                      else
+                        for (final b in friendBlends)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Material(
+                              color: OledTokens.obsidianElevated,
+                              borderRadius: BorderRadius.circular(16),
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(16),
+                                onTap: () => unawaited(
+                                  showBlendDetailSheet(context, ref, b),
+                                ),
+                                child: Container(
+                                  padding: const EdgeInsets.all(14),
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(16),
+                                    border: Border.all(color: OledTheme.hairlineColor),
+                                  ),
+                                  child: Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.auto_awesome_rounded,
+                                        color: Color(0xFFE879F9),
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: [
+                                            Text(
+                                              b.displayTitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: OledTokens.trackTitle,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              b.isPending
+                                                  ? 'Invite Code: ${b.inviteCode}'
+                                                  : '${b.sharedVibeLabel} · ${b.tracks.length} songs',
+                                              style: OledTokens.microLabel,
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (!b.isPending)
+                                        Text(
+                                          '${b.matchPercent}%',
+                                          style: const TextStyle(
+                                            color: Color(0xFFE879F9),
+                                            fontWeight: FontWeight.w800,
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      const SizedBox(height: 20),
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Time Capsules',
+                              style: OledTokens.sectionHeader,
+                            ),
+                          ),
+                          TextButton.icon(
+                            onPressed: () async {
+                              final ctrl = TextEditingController();
+                              final link = await showDialog<String>(
+                                context: context,
+                                builder: (dCtx) => AlertDialog(
+                                  backgroundColor: OledTokens.obsidianElevated,
+                                  title: const Text(
+                                    'Import Time Capsule',
+                                    style: OledTokens.sectionHeader,
+                                  ),
+                                  content: TextField(
+                                    controller: ctrl,
+                                    autofocus: true,
+                                    style: OledTokens.trackTitle,
+                                    decoration: InputDecoration(
+                                      hintText: 'Paste melo://capsule?d=...',
+                                      filled: true,
+                                      fillColor: OledTokens.obsidianSurface,
+                                      border: OutlineInputBorder(
+                                        borderRadius: BorderRadius.circular(12),
+                                        borderSide: BorderSide(
+                                          color: OledTheme.hairlineColor,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.of(dCtx).pop(),
+                                      child: const Text('Cancel'),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () => Navigator.of(dCtx)
+                                          .pop(ctrl.text.trim()),
+                                      child: const Text('Import'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              ctrl.dispose();
+                              if (link == null || link.isEmpty || !context.mounted) {
+                                return;
+                              }
+                              final decoded = TimeCapsuleModel.decodeLink(link);
+                              if (decoded == null) {
+                                _showSnackBar('Invalid Time Capsule link.');
+                                return;
+                              }
+                              await ref
+                                  .read(timeCapsuleRepositoryProvider)
+                                  .createCapsule(
+                                    title: decoded.title,
+                                    note: decoded.note,
+                                    tracks: decoded.tracks,
+                                    unlockAtMs: decoded.unlockAtMs,
+                                  );
+                              ref.invalidate(timeCapsulesProvider);
+                              _showSnackBar(
+                                'Imported capsule "${decoded.title}"',
+                              );
+                            },
+                            icon: const Icon(Icons.link_rounded, size: 16),
+                            label: const Text('Import'),
+                          ),
+                          TextButton.icon(
+                            onPressed: () => unawaited(
+                              showSealTimeCapsuleSheet(
+                                context,
+                                ref,
+                                candidateTracks: [
+                                  ...favorites,
+                                  ...mostPlayed,
+                                ],
+                              ),
+                            ),
+                            icon: const Icon(Icons.lock_clock_outlined, size: 16),
+                            label: const Text('Seal'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      if (timeCapsules.isEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: OledTokens.obsidianSurface,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(color: OledTheme.hairlineColor),
+                          ),
+                          child: const Text(
+                            'Seal 1–5 favorite songs with a note to unlock at a future date.',
+                            style: OledTokens.trackSubtitle,
+                          ),
+                        )
+                      else
+                        for (final cap in timeCapsules)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: TimeCapsuleCard(
+                              capsule: cap,
+                              onTapUnlocked: () => unawaited(
+                                showTimeCapsuleOpenSheet(context, ref, cap),
+                              ),
+                              onDelete: () async {
+                                await ref
+                                    .read(timeCapsuleRepositoryProvider)
+                                    .deleteCapsule(cap.id);
+                                ref.invalidate(timeCapsulesProvider);
+                              },
+                            ),
+                          ),
+                    ],
+                  ),
+                ),
+              ),
+            ]
             else if (_activeTab == LibrarySectionTab.artists)
               if (likedArtists.isEmpty)
                 const SliverPadding(
@@ -1121,15 +1516,47 @@ class _SectionTabPill extends StatelessWidget {
   }
 }
 
+class _CollabPillBadge extends StatelessWidget {
+  const _CollabPillBadge({required this.memberCount});
+
+  final int memberCount;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+      decoration: BoxDecoration(
+        color: const Color(0xFF06B6D4).withValues(alpha: 0.18),
+        borderRadius: BorderRadius.circular(99),
+        border: Border.all(
+          color: const Color(0xFF67E8F9).withValues(alpha: 0.4),
+        ),
+      ),
+      child: Text(
+        'Collab · $memberCount',
+        style: const TextStyle(
+          color: Color(0xFFA5F3FC),
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+}
+
 class _UserPlaylistTile extends ConsumerWidget {
   const _UserPlaylistTile({
     required this.playlist,
+    this.collabInfo,
+    this.localCollabMeta,
     required this.downloadedOnly,
     required this.completedIds,
     required this.onTap,
   });
 
   final PlaylistRow playlist;
+  final CollabPlaylistDetails? collabInfo;
+  final PlaylistCollabMeta? localCollabMeta;
   final bool downloadedOnly;
   final Set<String> completedIds;
   final VoidCallback onTap;
@@ -1168,11 +1595,28 @@ class _UserPlaylistTile extends ConsumerWidget {
                   size: 52,
                   radius: 10,
                 ),
-                title: Text(
-                  playlist.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: OledTokens.trackTitle,
+                title: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        playlist.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: OledTokens.trackTitle,
+                      ),
+                    ),
+                    if ((collabInfo?.hasActiveCollab ?? false) ||
+                        (localCollabMeta?.hasActiveCollab ?? false)) ...[
+                      const SizedBox(width: 6),
+                      _CollabPillBadge(
+                        memberCount:
+                            (collabInfo != null &&
+                                collabInfo!.members.isNotEmpty)
+                            ? collabInfo!.members.length
+                            : 1,
+                      ),
+                    ],
+                  ],
                 ),
                 subtitle: Text(
                   downloadedOnly

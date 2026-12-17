@@ -2,17 +2,19 @@
 
 import { useState, useRef, useEffect } from 'react';
 import { useRouter } from '../../shims/navigation';
-import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings, Radio } from 'lucide-react';
+import { User as UserIcon, LogOut, Sparkles, ChevronLeft, ChevronRight, Settings, Radio, EyeOff } from 'lucide-react';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useUIStore } from '../../store/useUIStore';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { useLyricsStyleStore } from '../../lyrics/useLyricsStyleStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { AuroControlPopover } from '../auro/AuroControlPopover';
+import { formatUsername } from '../../lib/username';
+import { toast } from 'sonner';
 
 export function Header() {
   const { user, logout } = useAuthStore();
-  const { openSettingsModal } = useUIStore();
+  const { openSettingsModal, isPrivateSession, togglePrivateSession } = useUIStore();
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const { cinemaFullscreen, setCinemaFullscreen } = useLyricsStyleStore();
   const { openModal: openListenTogetherModal, isInRoom, roomCode, members } = useListenTogetherStore();
@@ -41,7 +43,7 @@ export function Header() {
     router.push('/login');
   };
 
-  const rawName = (user?.username || user?.name || 'Account').replace(/^@/, '');
+  const rawName = formatUsername(user?.username || user?.name) || 'Account';
   const displayHandle = rawName;
   const initial = rawName.charAt(0).toUpperCase() || 'U';
 
@@ -71,6 +73,22 @@ export function Header() {
       </div>
 
       <div className="flex items-center gap-2.5 ml-4">
+        {isPrivateSession && (
+          <button
+            type="button"
+            onClick={() => {
+              const next = togglePrivateSession();
+              toast(next ? 'Private Session on — history & taste paused' : 'Private Session off');
+            }}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-zinc-900/90 border border-amber-400/35 text-zinc-100 hover:bg-zinc-800 transition-all active:scale-95 cursor-pointer"
+            title="Private Session active — tap to resume normal history & recommendations"
+          >
+            <EyeOff className="w-3.5 h-3.5 text-amber-400" />
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span className="hidden md:inline">Private Session</span>
+          </button>
+        )}
+
         {/* Listen Together Quick Pill */}
         <button
           onClick={openListenTogetherModal}
@@ -185,6 +203,23 @@ export function Header() {
               </div>
 
               <div className="p-1 space-y-0.5">
+                <button
+                  onClick={() => {
+                    const next = togglePrivateSession();
+                    setIsOpen(false);
+                    toast(next ? 'Private Session on — history & taste paused' : 'Private Session off');
+                  }}
+                  className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left active:scale-95 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2.5">
+                    <EyeOff className={`w-4 h-4 ${isPrivateSession ? 'text-amber-400' : 'text-zinc-400'}`} />
+                    <span>Private Session</span>
+                  </span>
+                  <span className={`text-[10px] font-bold uppercase ${isPrivateSession ? 'text-amber-400' : 'text-zinc-500'}`}>
+                    {isPrivateSession ? 'On' : 'Off'}
+                  </span>
+                </button>
+
                 <button
                   onClick={() => {
                     setIsOpen(false);

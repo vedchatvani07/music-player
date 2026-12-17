@@ -34,6 +34,7 @@ import { useNavigationStore } from '../../store/useNavigationStore';
 import { sqliteGetSetting, sqliteSetSetting, isTauriEnvironment } from '../../lib/sqliteBridge';
 import { APP_VERSION, checkDesktopForUpdates } from '../../lib/appUpdater';
 import { PrivacyPolicyModal } from './PrivacyPolicyModal';
+import { formatUsername, formatUsernameLive } from '../../lib/username';
 import { toast } from 'sonner';
 
 const PALETTE_OPTIONS: { id: ThemePalette; name: string; desc: string; previewColors: string[] }[] = [
@@ -405,7 +406,7 @@ export function SettingsModal() {
         un = user.username;
       }
       if (un) {
-        const clean = un.replace(/^@/, '');
+        const clean = formatUsername(un);
         setCurrentUsername(clean);
         setUsernameInput(clean);
       }
@@ -417,7 +418,7 @@ export function SettingsModal() {
 
   const handleSaveUsername = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    const clean = usernameInput.trim().replace(/^@/, '').toLowerCase().replace(/[^a-z0-9_.-]/g, '');
+    const clean = formatUsername(usernameInput).replace(/[^\p{L}\p{N}_.-]/gu, '');
     if (!clean) {
       toast.error('Please enter a valid username');
       return;
@@ -570,8 +571,8 @@ export function SettingsModal() {
                     <input
                       type="text"
                       value={usernameInput}
-                      onChange={(e) => setUsernameInput(e.target.value.replace(/^@/, ''))}
-                      placeholder="your_username"
+                      onChange={(e) => setUsernameInput(formatUsernameLive(e.target.value))}
+                      placeholder="Your_username"
                       maxLength={30}
                       className="w-full px-3.5 py-2.5 rounded-xl bg-black/40 border border-white/15 text-white text-xs font-medium placeholder-zinc-500 focus:outline-none focus:border-primary/50 focus:ring-1 focus:ring-primary/50 transition-all font-mono"
                     />

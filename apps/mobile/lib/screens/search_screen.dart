@@ -15,6 +15,7 @@ import '../data/models/download_item.dart';
 import '../data/models/track.dart';
 import '../data/services/artist_album_service.dart';
 import '../data/services/playlist_import_service.dart';
+import '../data/services/search_suggestions_service.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
 import '../widgets/mini_equalizer.dart';
@@ -38,25 +39,106 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   final ValueNotifier<bool> _hasQueryNotifier = ValueNotifier<bool>(false);
   Timer? _debounceTimer;
+  Timer? _suggestionDebounceTimer;
   CancelToken? _searchCancelToken;
+  CancelToken? _suggestionCancelToken;
+  int _suggestionRequestId = 0;
 
   List<Track> _songResults = const [];
   List<ArtistSearchHit> _artistResults = const [];
   List<AlbumSearchHit> _albumResults = const [];
+  List<SearchSuggestion> _suggestions = const [];
+  bool _showSuggestions = false;
   SearchCategoryFilter _activeCategory = SearchCategoryFilter.all;
   bool _searching = false;
   String? _statusMessage;
   String? _lastAutoTriggeredImportUrl;
 
   @override
+  void initState() {
+    super.initState();
+    _searchFocusNode.addListener(_handleFocusChange);
+  }
+
+  void _handleFocusChange() {
+    if (!mounted) return;
+    if (_searchFocusNode.hasFocus && _searchController.text.trim().isNotEmpty) {
+      _requestSuggestions(_searchController.text.trim());
+    } else if (!_searchFocusNode.hasFocus && _showSuggestions) {
+      setState(() => _showSuggestions = false);
+    }
+  }
+
+  @override
   void dispose() {
+    _searchFocusNode.removeListener(_handleFocusChange);
+    _searchFocusNode.dispose();
     _debounceTimer?.cancel();
+    _suggestionDebounceTimer?.cancel();
     _searchCancelToken?.cancel();
+    _suggestionCancelToken?.cancel();
     _searchController.dispose();
     _hasQueryNotifier.dispose();
     super.dispose();
+  }
+
+  void _dismissSuggestions({bool clearList = false}) {
+    _suggestionDebounceTimer?.cancel();
+    _suggestionCancelToken?.cancel();
+    _suggestionRequestId++;
+    if (!mounted) return;
+    if (_showSuggestions || (clearList && _suggestions.isNotEmpty)) {
+      setState(() {
+        _showSuggestions = false;
+        if (clearList) _suggestions = const [];
+      });
+    }
+  }
+
+  void _requestSuggestions(String trimmed) {
+    _suggestionDebounceTimer?.cancel();
+    _suggestionCancelToken?.cancel();
+    final reqId = ++_suggestionRequestId;
+    final svc = ref.read(searchSuggestionsServiceProvider);
+
+    unawaited(() async {
+      final local = await svc.fetchLocalSuggestions(trimmed, limit: 3);
+      if (!mounted ||
+          reqId != _suggestionRequestId ||
+          _searchController.text.trim() != trimmed ||
+          !_searchFocusNode.hasFocus) {
+        return;
+      }
+      if (local.isNotEmpty) {
+        setState(() {
+          _suggestions = local;
+          _showSuggestions = true;
+        });
+      }
+    }());
+
+    _suggestionDebounceTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted || reqId != _suggestionRequestId) return;
+      final token = CancelToken();
+      _suggestionCancelToken = token;
+      unawaited(() async {
+        final merged = await svc.fetchSuggestions(trimmed, cancelToken: token);
+        if (!mounted ||
+            token.isCancelled ||
+            reqId != _suggestionRequestId ||
+            _searchController.text.trim() != trimmed ||
+            !_searchFocusNode.hasFocus) {
+          return;
+        }
+        setState(() {
+          _suggestions = merged;
+          _showSuggestions = merged.isNotEmpty;
+        });
+      }());
+    });
   }
 
   void _onQueryChanged(String value) {
@@ -65,6 +147,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (PlaylistImportService.isSupportedPlaylistUrl(trimmed)) {
       _debounceTimer?.cancel();
+      _dismissSuggestions(clearList: true);
       if (_lastAutoTriggeredImportUrl != trimmed) {
         _lastAutoTriggeredImportUrl = trimmed;
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -83,6 +166,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     if (trimmed.isEmpty) {
       _searchCancelToken?.cancel();
+      _dismissSuggestions(clearList: true);
       setState(() {
         _songResults = const [];
         _artistResults = const [];
@@ -92,6 +176,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         _activeCategory = SearchCategoryFilter.all;
       });
       return;
+    }
+
+    if (_searchFocusNode.hasFocus) {
+      _requestSuggestions(trimmed);
     }
 
     _debounceTimer = Timer(const Duration(milliseconds: 300), () {
@@ -106,15 +194,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     _hasQueryNotifier.value = query.isNotEmpty;
     if (query.isEmpty) return;
 
+    if (recordHistory) {
+      _dismissSuggestions();
+      FocusScope.of(context).unfocus();
+      unawaited(ref.read(libraryDaoProvider).addRecentSearch(query));
+    }
+
     if (PlaylistImportService.isSupportedPlaylistUrl(query)) {
+      _dismissSuggestions(clearList: true);
       FocusScope.of(context).unfocus();
       await showImportPlaylistSheet(context, ref, initialUrl: query);
       return;
-    }
-
-    if (recordHistory) {
-      FocusScope.of(context).unfocus();
-      unawaited(ref.read(libraryDaoProvider).addRecentSearch(query));
     }
 
     _searchCancelToken?.cancel();
@@ -244,41 +334,50 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                               width: 1,
                             ),
                           ),
-                          child: TextField(
-                            controller: _searchController,
-                            style: OledTokens.trackTitle,
-                            textInputAction: TextInputAction.search,
-                            onChanged: _onQueryChanged,
-                            onSubmitted: (_) => unawaited(_runSearch()),
-                            decoration: InputDecoration(
-                              hintText: 'Songs, artists, albums, or playlist link',
-                              hintStyle: OledTokens.trackSubtitle,
-                              prefixIcon: const Icon(
-                                Icons.search_rounded,
-                                color: OledTokens.textSecondary,
-                              ),
-                              suffixIcon: ValueListenableBuilder<bool>(
-                                valueListenable: _hasQueryNotifier,
-                                builder: (context, hasQuery, _) {
-                                  if (!hasQuery) return const SizedBox.shrink();
-                                  return IconButton(
-                                    tooltip: 'Clear search',
-                                    icon: const Icon(
-                                      Icons.close_rounded,
-                                      size: 18,
-                                      color: OledTokens.textSecondary,
-                                    ),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      _onQueryChanged('');
-                                    },
-                                  );
-                                },
-                              ),
-                              border: InputBorder.none,
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 13,
+                          child: TapRegion(
+                            groupId: 'search_autocomplete_group',
+                            onTapOutside: (_) {
+                              if (_showSuggestions) {
+                                _dismissSuggestions();
+                              }
+                            },
+                            child: TextField(
+                              controller: _searchController,
+                              focusNode: _searchFocusNode,
+                              style: OledTokens.trackTitle,
+                              textInputAction: TextInputAction.search,
+                              onChanged: _onQueryChanged,
+                              onSubmitted: (_) => unawaited(_runSearch()),
+                              decoration: InputDecoration(
+                                hintText: 'Songs, artists, albums, or playlist link',
+                                hintStyle: OledTokens.trackSubtitle,
+                                prefixIcon: const Icon(
+                                  Icons.search_rounded,
+                                  color: OledTokens.textSecondary,
+                                ),
+                                suffixIcon: ValueListenableBuilder<bool>(
+                                  valueListenable: _hasQueryNotifier,
+                                  builder: (context, hasQuery, _) {
+                                    if (!hasQuery) return const SizedBox.shrink();
+                                    return IconButton(
+                                      tooltip: 'Clear search',
+                                      icon: const Icon(
+                                        Icons.close_rounded,
+                                        size: 18,
+                                        color: OledTokens.textSecondary,
+                                      ),
+                                      onPressed: () {
+                                        _searchController.clear();
+                                        _onQueryChanged('');
+                                      },
+                                    );
+                                  },
+                                ),
+                                border: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 13,
+                                ),
                               ),
                             ),
                           ),
@@ -369,12 +468,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ),
             ),
             Expanded(
-              child: ListView(
-                padding: EdgeInsets.fromLTRB(16, 4, 16, bottomReserve),
-                physics: const BouncingScrollPhysics(
-                  parent: AlwaysScrollableScrollPhysics(),
-                ),
+              child: Stack(
                 children: [
+                  NotificationListener<ScrollStartNotification>(
+                    onNotification: (_) {
+                      if (_showSuggestions || _searchFocusNode.hasFocus) {
+                        _dismissSuggestions();
+                        _searchFocusNode.unfocus();
+                      }
+                      return false;
+                    },
+                    child: ListView(
+                      padding: EdgeInsets.fromLTRB(16, 4, 16, bottomReserve),
+                      physics: const BouncingScrollPhysics(
+                        parent: AlwaysScrollableScrollPhysics(),
+                      ),
+                      children: [
                   if (_statusMessage != null)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 28),
@@ -579,7 +688,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           onPlay: () {
                             HapticFeedback.selectionClick();
                             unawaited(
-                              ref.read(audioHandlerProvider).playTrack(track),
+                              ref
+                                  .read(audioHandlerProvider)
+                                  .playTrackFromSource(
+                                    track,
+                                    playSource: 'search',
+                                  ),
                             );
                           },
                           onDownload: () => unawaited(
@@ -604,7 +718,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           onPlay: () {
                             HapticFeedback.selectionClick();
                             unawaited(
-                              ref.read(audioHandlerProvider).playTrack(track),
+                              ref
+                                  .read(audioHandlerProvider)
+                                  .playTrackFromSource(
+                                    track,
+                                    playSource: 'search',
+                                  ),
                             );
                           },
                           onDownload: () => unawaited(
@@ -749,6 +868,124 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       ),
                   ],
+                ],
+              ),
+            ),
+                  if (_showSuggestions && _suggestions.isNotEmpty)
+                    Positioned(
+                      top: 0,
+                      left: 16,
+                      right: 16,
+                      child: TapRegion(
+                        groupId: 'search_autocomplete_group',
+                        child: Material(
+                          color: const Color(0xFF18181B).withValues(alpha: 0.96),
+                          elevation: 10,
+                          shadowColor: Colors.black.withValues(alpha: 0.65),
+                          clipBehavior: Clip.antiAlias,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                            side: BorderSide(
+                              color: Colors.white.withValues(alpha: 0.12),
+                            ),
+                          ),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 336),
+                            child: ListView.separated(
+                              shrinkWrap: true,
+                              padding: const EdgeInsets.symmetric(vertical: 4),
+                              itemCount: _suggestions.length,
+                              separatorBuilder: (_, _) => Divider(
+                                height: 1,
+                                color: Colors.white.withValues(alpha: 0.06),
+                              ),
+                              itemBuilder: (context, index) {
+                                final s = _suggestions[index];
+                                final isLocal =
+                                    s.source == SearchSuggestionSource.local;
+                                return InkWell(
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    _searchController.value = TextEditingValue(
+                                      text: s.text,
+                                      selection: TextSelection.collapsed(
+                                        offset: s.text.length,
+                                      ),
+                                    );
+                                    _hasQueryNotifier.value =
+                                        s.text.trim().isNotEmpty;
+                                    _dismissSuggestions();
+                                    unawaited(_runSearch(recordHistory: true));
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.fromLTRB(
+                                      14,
+                                      9,
+                                      6,
+                                      9,
+                                    ),
+                                    child: Row(
+                                      children: [
+                                        Icon(
+                                          isLocal
+                                              ? Icons.history_rounded
+                                              : Icons.search_rounded,
+                                          size: 18,
+                                          color: isLocal
+                                              ? const Color(0xFFFBBF24)
+                                              : OledTokens.textSecondary,
+                                        ),
+                                        const SizedBox(width: 12),
+                                        Expanded(
+                                          child: Text(
+                                            s.text,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: OledTokens.trackTitle,
+                                          ),
+                                        ),
+                                        if (s.subtitle != null &&
+                                            s.subtitle!.isNotEmpty) ...[
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            s.subtitle!,
+                                            style: OledTokens.microLabel
+                                                .copyWith(fontSize: 11),
+                                          ),
+                                        ],
+                                        IconButton(
+                                          tooltip: 'Fill search box',
+                                          visualDensity: VisualDensity.compact,
+                                          icon: const Icon(
+                                            Icons.north_west_rounded,
+                                            size: 16,
+                                            color: OledTokens.textMuted,
+                                          ),
+                                          onPressed: () {
+                                            _searchController.value =
+                                                TextEditingValue(
+                                                  text: s.text,
+                                                  selection:
+                                                      TextSelection.collapsed(
+                                                        offset: s.text.length,
+                                                      ),
+                                                );
+                                            _hasQueryNotifier.value =
+                                                s.text.trim().isNotEmpty;
+                                            _searchFocusNode.requestFocus();
+                                            _requestSuggestions(s.text.trim());
+                                          },
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),

@@ -161,6 +161,11 @@ class FakeMeloAudioPlayer implements MeloAudioPlayer {
     _positionCtrl.add(position);
   }
 
+  void emitDuration(Duration? duration) {
+    _duration = duration;
+    _durationCtrl.add(duration);
+  }
+
   void emitError(PlayerException error) {
     _errorCtrl.add(error);
   }
@@ -1194,6 +1199,104 @@ void main() {
       expect(sw.elapsedMilliseconds, lessThan(50));
       await startFuture;
       expect(harness.handler.isRadioLoading, isFalse);
+    });
+
+    test('local downloaded playback updates mediaItem.duration from durationStream and emits non-zero speed + advancing position', () async {
+      final harness = await _createHarness(
+        onResolve: (track, quality, cancelToken) async => ResolvedStream(
+          uri: '/data/user/0/com.melo.mobile/files/vault/${track.id}.m4a',
+          isLocal: true,
+          format: 'm4a',
+          bitrateKbps: 256,
+          source: 'youtube',
+        ),
+      );
+      addTearDown(harness.dispose);
+
+      const localTrack = Track(
+        id: 'yt:dl_hyper_1',
+        title: 'Offline Lockscreen Check',
+        artist: 'The Weeknd',
+        durationMs: 0,
+        source: 'youtube',
+        sourceId: 'dl_hyper_1',
+      );
+      await harness.db.tracksDao.upsertTrack(localTrack);
+
+      await harness.handler.playTrack(localTrack);
+      harness.player.emitDuration(const Duration(seconds: 215));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      final mi = harness.handler.mediaItem.value;
+      expect(mi, isNotNull);
+      expect(mi!.duration, const Duration(seconds: 215));
+
+      harness.player.emitPosition(const Duration(seconds: 42));
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      final pb = harness.handler.playbackState.value;
+      expect(pb.playing, isTrue);
+      expect(pb.speed, greaterThan(0.0));
+      expect(pb.processingState, AudioProcessingState.ready);
+      expect(pb.updatePosition, const Duration(seconds: 42));
+    });
+
+    test('Osmosis crossfade primes standby inside crossfade window for local downloaded tracks without early 60% preload', () async {
+      final secondary = FakeMeloAudioPlayer();
+      final harness = await _createHarness(
+        secondaryPlayer: secondary,
+        onResolve: (track, quality, cancelToken) async => ResolvedStream(
+          uri: '/data/user/0/com.melo.mobile/files/vault/${track.id}.m4a',
+          isLocal: true,
+          format: 'm4a',
+          bitrateKbps: 256,
+          source: 'youtube',
+        ),
+      );
+      addTearDown(() async {
+        await harness.dispose();
+        await secondary.dispose();
+      });
+
+      await harness.handler.setTransitionPreferences(
+        const TransitionPreferences(
+          mode: TransitionMode.osmosis,
+          timedSeconds: 6,
+        ),
+      );
+
+      const dl1 = Track(
+        id: 'yt:dl_xfade_1',
+        title: 'First Local',
+        artist: 'Artist A',
+        album: 'Album Alpha',
+        durationMs: 180000,
+        source: 'youtube',
+        sourceId: 'dl_xfade_1',
+      );
+      const dl2 = Track(
+        id: 'yt:dl_xfade_2',
+        title: 'Second Local',
+        artist: 'Artist B',
+        album: 'Album Beta',
+        durationMs: 185000,
+        source: 'youtube',
+        sourceId: 'dl_xfade_2',
+      );
+      await harness.db.tracksDao.upsertTracks(const [dl1, dl2]);
+
+      await harness.handler.playQueue(const [dl1, dl2], initialIndex: 0);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+
+      // Early position (65% = 117s): normal early preload must stay disabled for local downloads
+      harness.player.emitPosition(const Duration(seconds: 117));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(secondary.loadedStreams, isEmpty);
+
+      // Inside Osmosis crossfade window (remaining <= 6s + 1.5s -> at 174s): primes standby and transitions
+      harness.player.emitPosition(const Duration(seconds: 174));
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(secondary.loadedStreams, isNotEmpty);
+      expect(secondary.loadedStreams.first.isLocal, isTrue);
     });
   });
 }

@@ -8,11 +8,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../audio/audio_providers.dart';
 import '../core/constants/app_constants.dart';
+import '../core/social/collab_blend_service.dart';
 import '../core/theme/oled_tokens.dart';
 import '../core/utils/formatters.dart';
 import '../data/db/app_database.dart';
+import '../data/db/daos/library_dao.dart';
 import '../data/models/download_item.dart';
 import '../data/models/track.dart';
+import '../features/social/social_sheets.dart';
+import '../features/sync/cloud_sync_sheet.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
 import '../widgets/mini_equalizer.dart';
@@ -71,7 +75,11 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
-  Future<void> _playTracks(List<Track> tracks, {bool shuffle = false}) async {
+  Future<void> _playTracks(
+    List<Track> tracks, {
+    bool shuffle = false,
+    String playSource = 'playlist',
+  }) async {
     if (tracks.isEmpty) return;
     HapticFeedback.selectionClick();
     _touchPlaylistPlayed();
@@ -79,7 +87,9 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
     if (shuffle && queue.length > 1) {
       queue.shuffle(math.Random());
     }
-    await ref.read(audioHandlerProvider).playQueue(queue, initialIndex: 0);
+    await ref
+        .read(audioHandlerProvider)
+        .playQueueFromSource(queue, initialIndex: 0, playSource: playSource);
   }
 
   Future<void> _downloadAll(
@@ -135,6 +145,54 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
       artworkUrl: playlist.artworkUrl,
       sourceUrl: playlist.sourceUrl,
     );
+  }
+
+  Future<void> _removeCollaboration(PlaylistRow playlist) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      useRootNavigator: true,
+      builder: (dialogCtx) {
+        return AlertDialog(
+          backgroundColor: OledTokens.obsidianSurface,
+          title: const Text('Remove Collaboration?', style: OledTokens.sectionHeader),
+          content: const Text(
+            'Remove collaboration? Invite codes will stop working, your playlist will return to private across your devices, and friends will keep a frozen personal copy.',
+            style: OledTokens.trackSubtitle,
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogCtx).pop(true),
+              style: FilledButton.styleFrom(
+                backgroundColor: OledTokens.statusDanger,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Remove'),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed != true || !mounted) return;
+    final res = await ref
+        .read(collabBlendServiceProvider)
+        .removeCollaborationAsOwner(
+          playlistId: playlist.id,
+          playlistName: playlist.name,
+          libraryDao: ref.read(libraryDaoProvider),
+          tracksDao: ref.read(tracksDaoProvider),
+        );
+    if (!mounted) return;
+    if (!res.ok) {
+      _showSnackBar(res.error ?? 'Could not remove collaboration right now.');
+      return;
+    }
+    ref.invalidate(collabPlaylistsProvider);
+    ref.invalidate(playlistsStreamProvider);
+    _showSnackBar('Collaboration removed — playlist is private again');
   }
 
   Future<void> _deletePlaylist(PlaylistRow playlist) async {
@@ -210,6 +268,33 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
       playlistId: widget.playlistId,
       trackId: track.id,
     );
+    if (!widget.isSmartPlaylist) {
+      final isSignedIn = ref.read(cloudSyncControllerProvider).isSignedIn;
+      if (isSignedIn) {
+        final colList =
+            ref.read(collabPlaylistsProvider).valueOrNull ?? const <CollabPlaylistDetails>[];
+        final localMeta = ref.read(localCollabMetaProvider).valueOrNull?[widget.playlistId];
+        final isCollab = colList.any((c) => c.id == widget.playlistId && c.hasActiveCollab) ||
+            (localMeta?.hasActiveCollab ?? false);
+        if (isCollab) {
+          unawaited(
+            ref
+                .read(collabBlendServiceProvider)
+                .syncCollabChanges(
+                  playlistId: widget.playlistId,
+                  changes: [
+                    <String, dynamic>{
+                      'trackKey': '${track.source}:${track.sourceId.isNotEmpty ? track.sourceId : track.id}',
+                      'isDeleted': true,
+                      'updatedAt': DateTime.now().millisecondsSinceEpoch,
+                    },
+                  ],
+                )
+                .then((_) => ref.invalidate(collabPlaylistsProvider)),
+          );
+        }
+      }
+    }
     if (!mounted) return;
     final messenger = ScaffoldMessenger.maybeOf(context);
     messenger
@@ -304,14 +389,54 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
           const <Track>[];
     }
 
+    final collabList =
+        ref.watch(collabPlaylistsProvider).valueOrNull ??
+        const <CollabPlaylistDetails>[];
+    final localCollabMap =
+        ref.watch(localCollabMetaProvider).valueOrNull ??
+        const <String, PlaylistCollabMeta>{};
+    final localCollabMeta = widget.isSmartPlaylist
+        ? null
+        : localCollabMap[widget.playlistId];
+    CollabPlaylistDetails? collabInfo;
+    if (!widget.isSmartPlaylist) {
+      for (final c in collabList) {
+        if (c.id == widget.playlistId && c.hasActiveCollab) {
+          collabInfo = c;
+          break;
+        }
+      }
+    }
+    final hasActiveCollab = !widget.isSmartPlaylist &&
+        ((collabInfo != null && collabInfo.hasActiveCollab) ||
+            (localCollabMeta != null && localCollabMeta.hasActiveCollab));
+    final collabMemberCount =
+        (collabInfo != null && collabInfo.members.isNotEmpty)
+        ? collabInfo.members.length
+        : 1;
+    final currentCachedUserId = ref.read(cloudSyncServiceProvider).cachedUserId;
+    final isCollabOwner = hasActiveCollab &&
+        ((collabInfo != null &&
+                collabInfo.ownerId == (currentCachedUserId ?? collabInfo.ownerId)) ||
+            (localCollabMeta?.collabRole == 'owner'));
+    final effectiveRawTracks =
+        (collabInfo != null && (dbPlaylist == null || collabInfo.tracks.isNotEmpty))
+            ? collabInfo.tracks.map((e) => e.track).toList(growable: false)
+            : rawTracks;
+    final addedByByTrackId = <String, String>{
+      if (collabInfo != null)
+        for (final item in collabInfo.tracks)
+          item.track.id: item.addedByName,
+    };
+
     final baseTracks = downloadedOnly
-        ? rawTracks
+        ? effectiveRawTracks
             .where((t) {
               if (t.source == 'local') return true;
               return downloadsMap[t.id]?.status == DownloadStatus.completed;
             })
             .toList(growable: false)
-        : rawTracks;
+        : effectiveRawTracks;
 
     final queryNormalized = _searchQuery.trim().toLowerCase();
     final displayedTracks = queryNormalized.isEmpty
@@ -327,7 +452,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
 
     final title = widget.isSmartPlaylist
         ? _smartTitle()
-        : (dbPlaylist?.name ?? widget.titleHint ?? 'Playlist');
+        : (dbPlaylist?.name ?? collabInfo?.name ?? widget.titleHint ?? 'Playlist');
     final totalDurationMs = displayedTracks.fold<int>(
       0,
       (sum, t) => sum + t.durationMs,
@@ -404,11 +529,144 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                           },
                         ),
                         Expanded(
-                          child: Text(
-                            widget.isSmartPlaylist ? 'Smart Collection' : 'Playlist',
-                            style: OledTokens.microLabel,
+                          child: Row(
+                            children: [
+                              Text(
+                                widget.isSmartPlaylist
+                                    ? 'Smart Collection'
+                                    : (hasActiveCollab
+                                          ? 'Collaborative Playlist'
+                                          : 'Playlist'),
+                                style: OledTokens.microLabel,
+                              ),
+                              if (hasActiveCollab) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  key: const Key('playlist_collab_pill'),
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFF06B6D4)
+                                        .withValues(alpha: 0.18),
+                                    borderRadius: BorderRadius.circular(99),
+                                    border: Border.all(
+                                      color: const Color(0xFF67E8F9)
+                                          .withValues(alpha: 0.45),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    'Collab · $collabMemberCount',
+                                    style: const TextStyle(
+                                      color: Color(0xFFA5F3FC),
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ),
+                        if (hasActiveCollab)
+                          IconButton(
+                            tooltip: 'Manage Collaborators',
+                            icon: const Icon(
+                              Icons.group_outlined,
+                              color: Color(0xFF67E8F9),
+                            ),
+                            onPressed: () {
+                              final sync = ref.read(cloudSyncServiceProvider);
+                              final svc = ref.read(collabBlendServiceProvider);
+                              final cachedInfo = collabInfo;
+                              final fallbackCollabId =
+                                  localCollabMeta?.collabId ?? widget.playlistId;
+                              unawaited(() async {
+                                CollabPlaylistDetails? targetInfo = cachedInfo;
+                                if (targetInfo == null) {
+                                  final fetched = await svc.getCollabPlaylist(
+                                    fallbackCollabId,
+                                  );
+                                  if (fetched.ok && fetched.details != null) {
+                                    svc.recordOptimisticCollab(fetched.details!);
+                                    targetInfo = fetched.details;
+                                    ref.invalidate(collabPlaylistsProvider);
+                                  }
+                                }
+                                final sess = await sync.loadSession();
+                                if (!context.mounted) return;
+                                if (targetInfo == null) {
+                                  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                    const SnackBar(
+                                      content: Text(
+                                        'Could not load collaboration details right now.',
+                                      ),
+                                    ),
+                                  );
+                                  return;
+                                }
+                                await showCollabManageSheet(
+                                  context,
+                                  ref,
+                                  details: targetInfo,
+                                  currentUserId: sess?.userId,
+                                );
+                              }());
+                            },
+                          )
+                        else if (dbPlaylist != null)
+                          IconButton(
+                            key: const Key('playlist_make_collab_button'),
+                            tooltip: 'Make Collaborative',
+                            icon: const Icon(
+                              Icons.group_add_outlined,
+                              color: Colors.white70,
+                            ),
+                            onPressed: () async {
+                              final targetPlaylist = dbPlaylist;
+                              if (targetPlaylist == null) return;
+                              final isSignedIn = ref
+                                  .read(cloudSyncControllerProvider)
+                                  .isSignedIn;
+                              if (!isSignedIn) {
+                                await showCloudSyncSheet(context, ref);
+                                return;
+                              }
+                              final res = await ref
+                                  .read(collabBlendServiceProvider)
+                                  .createCollabPlaylist(
+                                    name: targetPlaylist.name,
+                                    playlistId: targetPlaylist.id,
+                                    tracks: effectiveRawTracks,
+                                    libraryDaoOverride:
+                                        ref.read(libraryDaoProvider),
+                                  );
+                              if (!context.mounted) return;
+                              if (!res.ok || res.details == null) {
+                                ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                      res.error ?? 'Could not share playlist',
+                                    ),
+                                  ),
+                                );
+                                return;
+                              }
+                              ref.invalidate(collabPlaylistsProvider);
+                              ref.invalidate(playlistsStreamProvider);
+                              final sess = await ref
+                                  .read(cloudSyncServiceProvider)
+                                  .loadSession();
+                              if (!context.mounted) return;
+                              await showCollabManageSheet(
+                                context,
+                                ref,
+                                details: res.details!,
+                                currentUserId: sess?.userId,
+                              );
+                            },
+                          ),
                         if (dbPlaylist != null)
                           PopupMenuButton<String>(
                             key: const Key('playlist_overflow_menu'),
@@ -436,6 +694,36 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                                 unawaited(
                                   _downloadAll(displayedTracks, downloadsMap),
                                 );
+                              } else if (choice == 'share_collab') {
+                                final sync = ref.read(cloudSyncServiceProvider);
+                                final svc = ref.read(collabBlendServiceProvider);
+                                final cachedInfo = collabInfo;
+                                final fallbackCollabId =
+                                    localCollabMeta?.collabId ?? row.id;
+                                unawaited(() async {
+                                  CollabPlaylistDetails? targetInfo =
+                                      cachedInfo;
+                                  if (targetInfo == null) {
+                                    final fetched = await svc.getCollabPlaylist(
+                                      fallbackCollabId,
+                                    );
+                                    if (fetched.ok && fetched.details != null) {
+                                      targetInfo = fetched.details;
+                                    }
+                                  }
+                                  final sess = await sync.loadSession();
+                                  if (!context.mounted || targetInfo == null) {
+                                    return;
+                                  }
+                                  await showCollabManageSheet(
+                                    context,
+                                    ref,
+                                    details: targetInfo,
+                                    currentUserId: sess?.userId,
+                                  );
+                                }());
+                              } else if (choice == 'remove_collab') {
+                                unawaited(_removeCollaboration(row));
                               } else if (choice == 'delete') {
                                 unawaited(_deletePlaylist(row));
                               }
@@ -462,6 +750,24 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                                   style: OledTokens.trackTitle,
                                 ),
                               ),
+                              if (hasActiveCollab)
+                                const PopupMenuItem(
+                                  value: 'share_collab',
+                                  child: Text(
+                                    'Share Collab QR & Code',
+                                    style: OledTokens.trackTitle,
+                                  ),
+                                ),
+                              if (isCollabOwner)
+                                PopupMenuItem(
+                                  value: 'remove_collab',
+                                  child: Text(
+                                    'Remove Collaboration',
+                                    style: OledTokens.trackTitle.copyWith(
+                                      color: OledTokens.statusDanger,
+                                    ),
+                                  ),
+                                ),
                               PopupMenuItem(
                                 value: 'delete',
                                 child: Text(
@@ -788,6 +1094,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                           ),
                           child: _PlaylistTrackTile(
                             track: track,
+                            addedByName: addedByByTrackId[track.id],
                             index: index,
                             downloadItem: downloadsMap[track.id],
                             isActivePlaying:
@@ -796,9 +1103,12 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                             onPlay: () {
                               _touchPlaylistPlayed();
                               unawaited(
-                                ref.read(audioHandlerProvider).playQueue(
+                                ref.read(audioHandlerProvider).playQueueFromSource(
                                       displayedTracks,
                                       initialIndex: index,
+                                      playSource: collabInfo != null
+                                          ? 'collab'
+                                          : 'playlist',
                                     ),
                               );
                             },
@@ -832,6 +1142,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                         final track = displayedTracks[index];
                         return _PlaylistTrackTile(
                           track: track,
+                          addedByName: addedByByTrackId[track.id],
                           index: index,
                           downloadItem: downloadsMap[track.id],
                           isActivePlaying:
@@ -840,9 +1151,12 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                           onPlay: () {
                             _touchPlaylistPlayed();
                             unawaited(
-                              ref.read(audioHandlerProvider).playQueue(
+                              ref.read(audioHandlerProvider).playQueueFromSource(
                                     displayedTracks,
                                     initialIndex: index,
+                                    playSource: collabInfo != null
+                                        ? 'collab'
+                                        : 'playlist',
                                   ),
                             );
                           },
@@ -876,6 +1190,7 @@ final _playlistTracksProvider = StreamProvider.family<List<Track>, String>((
 class _PlaylistTrackTile extends StatelessWidget {
   const _PlaylistTrackTile({
     required this.track,
+    this.addedByName,
     required this.index,
     required this.downloadItem,
     required this.isActivePlaying,
@@ -886,6 +1201,7 @@ class _PlaylistTrackTile extends StatelessWidget {
   });
 
   final Track track;
+  final String? addedByName;
   final int index;
   final DownloadItem? downloadItem;
   final bool isActivePlaying;
@@ -955,10 +1271,12 @@ class _PlaylistTrackTile extends StatelessWidget {
             children: [
               Expanded(
                 child: Text(
-                  MeloFormatters.formatArtistSubtitle(
-                    track.artist,
-                    track.durationMs,
-                  ),
+                  addedByName != null && addedByName!.isNotEmpty
+                      ? '${MeloFormatters.formatArtistSubtitle(track.artist, track.durationMs)} · Added by $addedByName'
+                      : MeloFormatters.formatArtistSubtitle(
+                          track.artist,
+                          track.durationMs,
+                        ),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: OledTokens.trackSubtitle,

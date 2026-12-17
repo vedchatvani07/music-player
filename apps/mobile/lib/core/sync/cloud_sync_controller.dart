@@ -24,6 +24,40 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
   final CloudSyncAppliedCallback? onRemoteApplied;
   final DateTime Function() _now;
   StreamSubscription<void>? _dirtySub;
+  bool _inFlightSync = false;
+  Timer? _syncWatchdog;
+
+  static const Duration _syncWatchdogTimeout = Duration(seconds: 20);
+  static const Duration _syncCallTimeout = Duration(seconds: 18);
+
+  void _beginSyncGuard({String? hint}) {
+    _inFlightSync = true;
+    _syncWatchdog?.cancel();
+    if (mounted) {
+      state = state.copyWith(
+        isSyncing: true,
+        hasSyncError: false,
+        statusHint: hint,
+        clearStatusHint: hint == null,
+      );
+    }
+    _syncWatchdog = Timer(_syncWatchdogTimeout, () {
+      _inFlightSync = false;
+      if (mounted && state.isSyncing) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: true,
+          statusHint: 'Taking longer than expected. Please try again in a moment.',
+        );
+      }
+    });
+  }
+
+  void _endSyncGuard() {
+    _syncWatchdog?.cancel();
+    _syncWatchdog = null;
+    _inFlightSync = false;
+  }
 
   Future<void> hydrate() async {
     final session = await service.loadSession();
@@ -39,6 +73,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
       lastSyncedAtMs: meta.lastSyncedAtMs,
       syncVersion: meta.syncVersion,
       quota: meta.quota,
+      isSyncing: _inFlightSync,
     );
     if (isSignedIn) {
       unawaited(_refreshQuotaQuietly());
@@ -47,7 +82,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
 
   Future<void> _refreshQuotaQuietly() async {
     try {
-      final q = await service.fetchQuota().timeout(const Duration(seconds: 5));
+      final q = await service.fetchQuota().timeout(const Duration(seconds: 8));
       if (mounted && q != null) {
         state = state.copyWith(quota: q);
       }
@@ -79,69 +114,136 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
     required String email,
     required String password,
   }) async {
-    state = state.copyWith(isSyncing: true, clearStatusHint: true);
-    final res = await service.signUp(email: email, password: password);
-    if (!res.ok || res.data == null) {
-      if (mounted) state = state.copyWith(isSyncing: false);
-      return (
-        ok: false,
-        recoveryKey: null,
-        error: res.error ?? 'Could not create account.',
-      );
+    if (_inFlightSync) {
+      return (ok: false, recoveryKey: null, error: 'Sync already in progress.');
     }
-    if (mounted) {
-      state = state.copyWith(
-        isSignedIn: true,
-        email: res.data!.session.email,
-      );
+    _beginSyncGuard();
+    try {
+      final res = await service
+          .signUp(email: email, password: password)
+          .timeout(_syncCallTimeout);
+      if (!res.ok || res.data == null) {
+        if (mounted) {
+          state = state.copyWith(
+            isSyncing: false,
+            hasSyncError: true,
+            statusHint: res.error ?? 'Could not create account.',
+          );
+        }
+        return (
+          ok: false,
+          recoveryKey: null,
+          error: res.error ?? 'Could not create account.',
+        );
+      }
+      if (mounted) {
+        state = state.copyWith(
+          isSignedIn: true,
+          email: res.data!.session.email,
+        );
+      }
+      final mergeRes = await service
+          .syncLibraryNow(firstSignIn: true)
+          .timeout(_syncCallTimeout);
+      await refreshMeta();
+      if (mergeRes.ok && mergeRes.data != null) {
+        onRemoteApplied?.call(mergeRes.data!);
+      }
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: !mergeRes.ok,
+          statusHint: mergeRes.ok
+              ? 'Library synced cleanly.'
+              : (mergeRes.error ?? ''),
+        );
+      }
+      return (ok: true, recoveryKey: res.data!.recoveryKey, error: null);
+    } catch (_) {
+      const msg = 'Could not reach Cloud Sync right now. Please try again.';
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: true,
+          statusHint: msg,
+        );
+      }
+      return (ok: false, recoveryKey: null, error: msg);
+    } finally {
+      _endSyncGuard();
+      if (mounted && state.isSyncing) {
+        state = state.copyWith(isSyncing: false);
+      }
     }
-    final mergeRes = await service.syncLibraryNow(firstSignIn: true);
-    await refreshMeta();
-    if (mergeRes.ok && mergeRes.data != null) {
-      onRemoteApplied?.call(mergeRes.data!);
-    }
-    if (mounted) {
-      state = state.copyWith(
-        isSyncing: false,
-        statusHint: 'Library synced cleanly.',
-      );
-    }
-    return (ok: true, recoveryKey: res.data!.recoveryKey, error: null);
   }
 
   Future<({bool ok, String? error})> signIn({
     required String email,
     required String password,
   }) async {
-    state = state.copyWith(isSyncing: true, clearStatusHint: true);
-    final res = await service.login(email: email, password: password);
-    if (!res.ok || res.data == null) {
-      if (mounted) state = state.copyWith(isSyncing: false);
-      return (ok: false, error: res.error ?? 'Incorrect email or password.');
+    if (_inFlightSync) {
+      return (ok: false, error: 'Sync already in progress.');
     }
-    if (mounted) {
-      state = state.copyWith(isSignedIn: true, email: res.data!.email);
+    _beginSyncGuard();
+    try {
+      final res = await service
+          .login(email: email, password: password)
+          .timeout(_syncCallTimeout);
+      if (!res.ok || res.data == null) {
+        if (mounted) {
+          state = state.copyWith(
+            isSyncing: false,
+            hasSyncError: true,
+            statusHint: res.error ?? 'Incorrect email or password.',
+          );
+        }
+        return (ok: false, error: res.error ?? 'Incorrect email or password.');
+      }
+      if (mounted) {
+        state = state.copyWith(isSignedIn: true, email: res.data!.email);
+      }
+      final mergeRes = await service
+          .syncLibraryNow(firstSignIn: true)
+          .timeout(_syncCallTimeout);
+      await refreshMeta();
+      if (mergeRes.ok && mergeRes.data != null) {
+        onRemoteApplied?.call(mergeRes.data!);
+      }
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: !mergeRes.ok,
+          statusHint:
+              mergeRes.ok ? 'Library synced cleanly.' : (mergeRes.error ?? ''),
+        );
+      }
+      return (ok: true, error: null);
+    } catch (_) {
+      const msg = 'Could not reach Cloud Sync right now. Please try again.';
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: true,
+          statusHint: msg,
+        );
+      }
+      return (ok: false, error: msg);
+    } finally {
+      _endSyncGuard();
+      if (mounted && state.isSyncing) {
+        state = state.copyWith(isSyncing: false);
+      }
     }
-    final mergeRes = await service.syncLibraryNow(firstSignIn: true);
-    await refreshMeta();
-    if (mergeRes.ok && mergeRes.data != null) {
-      onRemoteApplied?.call(mergeRes.data!);
-    }
-    if (mounted) {
-      state = state.copyWith(
-        isSyncing: false,
-        statusHint:
-            mergeRes.ok ? 'Library synced cleanly.' : (mergeRes.error ?? ''),
-      );
-    }
-    return (ok: true, error: null);
   }
 
   Future<void> signOut() async {
+    _endSyncGuard();
     await service.logout();
     if (!mounted) return;
     state = state.copyWith(
       isSignedIn: false,
+      isSyncing: false,
+      hasSyncError: false,
       clearEmail: true,
       statusHint: 'Signed out. Your local library stays on this device.',
     );
@@ -235,7 +337,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
       state = state.copyWith(statusHint: msg);
       return (ok: false, error: msg, retryAfterSec: null);
     }
-    if (state.isSyncing) {
+    if (_inFlightSync || state.isSyncing) {
       return (ok: false, error: 'Sync already in progress.', retryAfterSec: null);
     }
     final nowMs = _now().millisecondsSinceEpoch;
@@ -246,62 +348,104 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
       return (ok: false, error: hint, retryAfterSec: waitSec);
     }
 
-    state = state.copyWith(isSyncing: true, statusHint: 'Syncing library...');
-    final res = await service.syncLibraryNow(trigger: trigger);
-    await refreshMeta();
-    if (!mounted) {
-      return (ok: res.ok, error: res.error, retryAfterSec: res.retryAfterSec);
-    }
-
-    if (res.ok) {
-      if (res.data != null) {
-        onRemoteApplied?.call(res.data!);
+    _beginSyncGuard(hint: 'Syncing library...');
+    try {
+      final res = await service
+          .syncLibraryNow(trigger: trigger)
+          .timeout(_syncCallTimeout);
+      await refreshMeta();
+      if (!mounted) {
+        return (ok: res.ok, error: res.error, retryAfterSec: res.retryAfterSec);
       }
+
+      if (res.ok) {
+        if (res.data != null) {
+          onRemoteApplied?.call(res.data!);
+        }
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: false,
+          quota: res.quota ?? state.quota,
+          cooldownUntilMs:
+              _now().millisecondsSinceEpoch + manualSyncCooldown.inMilliseconds,
+          statusHint: 'Library synced across devices',
+        );
+        return (ok: true, error: null, retryAfterSec: null);
+      }
+
+      final retryMs = (res.retryAfterSec ?? 0) * 1000;
+      final errorMsg = (res.error != null && res.error!.trim().isNotEmpty)
+          ? res.error!.trim()
+          : 'Could not sync right now. Please try again.';
       state = state.copyWith(
         isSyncing: false,
+        hasSyncError: true,
         quota: res.quota ?? state.quota,
         cooldownUntilMs:
-            _now().millisecondsSinceEpoch + manualSyncCooldown.inMilliseconds,
-        statusHint: 'Library synced across devices',
+            retryMs > 0
+                ? _now().millisecondsSinceEpoch + retryMs
+                : state.cooldownUntilMs,
+        statusHint: errorMsg,
       );
-      return (ok: true, error: null, retryAfterSec: null);
+      return (ok: false, error: errorMsg, retryAfterSec: res.retryAfterSec);
+    } on TimeoutException {
+      const errorMsg =
+          'Taking longer than expected. Please try again in a moment.';
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: true,
+          statusHint: errorMsg,
+        );
+      }
+      return (ok: false, error: errorMsg, retryAfterSec: null);
+    } catch (_) {
+      const errorMsg = 'Could not sync right now. Please try again.';
+      if (mounted) {
+        state = state.copyWith(
+          isSyncing: false,
+          hasSyncError: true,
+          statusHint: errorMsg,
+        );
+      }
+      return (ok: false, error: errorMsg, retryAfterSec: null);
+    } finally {
+      _endSyncGuard();
+      if (mounted && state.isSyncing) {
+        state = state.copyWith(isSyncing: false);
+      }
     }
-
-    final retryMs = (res.retryAfterSec ?? 0) * 1000;
-    final errorMsg = (res.error != null && res.error!.trim().isNotEmpty)
-        ? res.error!.trim()
-        : 'Could not sync right now. Please try again.';
-    state = state.copyWith(
-      isSyncing: false,
-      quota: res.quota ?? state.quota,
-      cooldownUntilMs:
-          retryMs > 0
-              ? _now().millisecondsSinceEpoch + retryMs
-              : state.cooldownUntilMs,
-      statusHint: errorMsg,
-    );
-    return (ok: false, error: errorMsg, retryAfterSec: res.retryAfterSec);
   }
 
   Future<void> syncOnOpen() async {
-    await hydrate();
-    if (!state.isSignedIn) return;
-    final report = await service.autoSyncOnAppOpen();
-    await refreshMeta();
-    if (report != null) {
-      onRemoteApplied?.call(report);
-    }
+    try {
+      await hydrate();
+      if (!state.isSignedIn || _inFlightSync || state.isSyncing) return;
+      final report = await service
+          .autoSyncOnAppOpen()
+          .timeout(_syncCallTimeout);
+      await refreshMeta();
+      if (report != null) {
+        onRemoteApplied?.call(report);
+      }
+    } catch (_) {}
   }
 
   Future<void> flushOnClose() async {
-    final pushed = await service.flushDirtySyncOnClose();
-    if (pushed) {
-      await refreshMeta();
-    }
+    if (_inFlightSync || state.isSyncing) return;
+    try {
+      final pushed = await service
+          .flushDirtySyncOnClose()
+          .timeout(_syncCallTimeout);
+      if (pushed) {
+        await refreshMeta();
+      }
+    } catch (_) {}
   }
 
   @override
   void dispose() {
+    _syncWatchdog?.cancel();
     unawaited(_dirtySub?.cancel());
     super.dispose();
   }

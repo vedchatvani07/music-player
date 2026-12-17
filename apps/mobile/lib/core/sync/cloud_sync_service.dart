@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
+import 'package:dio/io.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -14,6 +16,7 @@ import '../../data/db/daos/tracks_dao.dart';
 import '../../data/models/track.dart';
 import '../constants/app_constants.dart';
 import '../audio/audio_source_preference.dart';
+import '../utils/private_session_state.dart';
 import 'cloud_sync_models.dart';
 
 abstract class SecureTokenStore {
@@ -90,18 +93,41 @@ class CloudSyncService {
        _settingsDao = database.settingsDao,
        _dio =
            dio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: const Duration(seconds: 20),
-               sendTimeout: const Duration(seconds: 20),
-               receiveTimeout: const Duration(seconds: 20),
-             ),
-           ),
+           _createDefaultSyncDio(),
        _tokenStore = tokenStore ?? FlutterSecureTokenStore(),
        _baseUrl = normalizeCloudSyncHttpUrl(baseUrl),
        _now = nowProvider ?? DateTime.now;
 
+  static Dio _createDefaultSyncDio() {
+    final dio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 10),
+        sendTimeout: const Duration(seconds: 12),
+        receiveTimeout: const Duration(seconds: 12),
+      ),
+    );
+    dio.httpClientAdapter = IOHttpClientAdapter(
+      createHttpClient: () =>
+          HttpClient()..connectionTimeout = const Duration(seconds: 10),
+    );
+    return dio;
+  }
+
+  static const Duration _hardRequestTimeout = Duration(seconds: 12);
   static const String _secureSessionKey = 'melo_cloud_session_v1';
+
+  bool _inFlightSync = false;
+  bool _isApplyingRemoteChanges = false;
+  int _lastAutoSyncAtMs = 0;
+  String? _cachedUserId;
+
+  String? get cachedUserId => _cachedUserId;
+
+  @visibleForTesting
+  bool get isApplyingRemoteChanges => _isApplyingRemoteChanges;
+
+  @visibleForTesting
+  bool get isSyncInFlight => _inFlightSync;
 
   final AppDatabase _db;
   final TracksDao _tracksDao;
@@ -127,18 +153,25 @@ class CloudSyncService {
   Future<CloudAuthSession?> loadSession() async {
     try {
       final raw = await _tokenStore.read(_secureSessionKey);
-      if (raw == null || raw.isEmpty) return null;
-      return CloudAuthSession.tryFromJson(jsonDecode(raw));
+      if (raw == null || raw.isEmpty) {
+        _cachedUserId = null;
+        return null;
+      }
+      final parsed = CloudAuthSession.tryFromJson(jsonDecode(raw));
+      _cachedUserId = parsed?.userId;
+      return parsed;
     } catch (_) {
       return null;
     }
   }
 
   Future<void> saveSession(CloudAuthSession session) async {
+    _cachedUserId = session.userId;
     await _tokenStore.write(_secureSessionKey, jsonEncode(session.toJson()));
   }
 
   Future<void> clearSession() async {
+    _cachedUserId = null;
     await _tokenStore.delete(_secureSessionKey);
   }
 
@@ -162,25 +195,27 @@ class CloudSyncService {
     String? accessToken,
   }) async {
     try {
-      final res = await _dio.request<dynamic>(
-        '$_baseUrl$path',
-        data: body,
-        options: Options(
-          method: method,
-          sendTimeout: const Duration(seconds: 20),
-          receiveTimeout: const Duration(seconds: 20),
-          headers: <String, String>{
-            // Dart HttpHeaders enforces 7-bit US-ASCII header field values;
-            // non-ASCII characters throw FormatException before any network I/O.
-            'X-Device-Name': 'MELO Android',
-            'Accept': 'application/json',
-            if (body != null) 'Content-Type': 'application/json',
-            if (accessToken != null && accessToken.isNotEmpty)
-              'Authorization': 'Bearer $accessToken',
-          },
-          validateStatus: (_) => true,
-        ),
-      );
+      final res = await _dio
+          .request<dynamic>(
+            '$_baseUrl$path',
+            data: body,
+            options: Options(
+              method: method,
+              sendTimeout: const Duration(seconds: 12),
+              receiveTimeout: const Duration(seconds: 12),
+              headers: <String, String>{
+                // Dart HttpHeaders enforces 7-bit US-ASCII header field values;
+                // non-ASCII characters throw FormatException before any network I/O.
+                'X-Device-Name': 'MELO Android',
+                'Accept': 'application/json',
+                if (body != null) 'Content-Type': 'application/json',
+                if (accessToken != null && accessToken.isNotEmpty)
+                  'Authorization': 'Bearer $accessToken',
+              },
+              validateStatus: (_) => true,
+            ),
+          )
+          .timeout(_hardRequestTimeout);
       final code = res.statusCode ?? 0;
       SyncQuotaStatus? headerQuota;
       final rawQuotaHeader = res.headers.value('x-sync-quota');
@@ -246,6 +281,12 @@ class CloudSyncService {
         statusCode: e.response?.statusCode ?? 0,
         error: msg,
       );
+    } on TimeoutException {
+      return const CloudApiResult(
+        ok: false,
+        statusCode: 0,
+        error: 'Taking longer than expected. Please try again in a moment.',
+      );
     } catch (_) {
       return const CloudApiResult(
         ok: false,
@@ -282,6 +323,12 @@ class CloudSyncService {
     await saveSession(updated);
     return updated;
   }
+
+  Future<CloudApiResult<Map<String, dynamic>>> authedRequest(
+    String path, {
+    String method = 'GET',
+    Map<String, dynamic>? body,
+  }) => _authedRequest(path, method: method, body: body);
 
   Future<CloudApiResult<Map<String, dynamic>>> _authedRequest(
     String path, {
@@ -618,14 +665,24 @@ class CloudSyncService {
       }
     }
 
-    // 2. Playlists
+    // 2. Playlists (preserve active collab_id / collab_role metadata; keep collab_tracks authoritative on /api/collab/:id)
     final playlists = await _libraryDao.watchPlaylists().first;
+    final collabMetaById = await _libraryDao.getAllPlaylistCollabMeta();
     final plMap = <String, CloudBucketItem>{};
     for (final pl in playlists) {
       final plTracks = await _libraryDao.getPlaylistTracks(pl.id);
-      final plUpdated =
-          meta.itemTimestamps['playlists']![pl.id] ??
-          pl.updatedAt.millisecondsSinceEpoch;
+      final collabMeta = collabMetaById[pl.id];
+      final activeCollabId = collabMeta?.collabId?.trim();
+      final isActiveCollab =
+          collabMeta?.hasActiveCollab ??
+          (activeCollabId != null && activeCollabId.isNotEmpty);
+      final plUpdated = math.max(
+        meta.itemTimestamps['playlists']![pl.id] ?? 0,
+        math.max(
+          collabMeta?.updatedAtMs ?? 0,
+          pl.updatedAt.millisecondsSinceEpoch,
+        ),
+      );
       final trackTsMap = meta.playlistTrackTimestamps[pl.id] ?? const {};
       final removedMap = meta.playlistRemovedTracks[pl.id] ?? const {};
       plMap[pl.id] = CloudBucketItem(
@@ -634,19 +691,24 @@ class CloudSyncService {
           'name': pl.name,
           'description': pl.description,
           'artworkUrl': pl.artworkUrl,
+          'collabId': isActiveCollab ? activeCollabId : null,
+          'collabRole': isActiveCollab ? collabMeta?.collabRole : null,
+          'collabMetadataOnly': isActiveCollab,
           'createdAtMs': pl.createdAt.millisecondsSinceEpoch,
           'updatedAtMs': plUpdated,
           'removedTrackTombstones': removedMap,
-          'tracks': [
-            for (final t in plTracks)
-              if (t.source != 'local')
-                _trackToJson(
-                  t,
-                  addedAtMs:
-                      trackTsMap[canonicalSyncTrackKey(t.id, source: t.source)] ??
-                      plUpdated,
-                ),
-          ],
+          'tracks': isActiveCollab
+              ? const <Map<String, dynamic>>[]
+              : [
+                  for (final t in plTracks)
+                    if (t.source != 'local')
+                      _trackToJson(
+                        t,
+                        addedAtMs:
+                            trackTsMap[canonicalSyncTrackKey(t.id, source: t.source)] ??
+                            plUpdated,
+                      ),
+                ],
         },
         updatedAtMs: plUpdated,
       );
@@ -789,6 +851,7 @@ class CloudSyncService {
     var lyricsUpdated = false;
     var settingsUpdated = false;
 
+    _isApplyingRemoteChanges = true;
     CloudSyncDirtyTracker.instance.beginApplyingRemote();
     try {
       // 1. Favorites (canonicalized key lookup + batch upsert)
@@ -865,14 +928,45 @@ class CloudSyncService {
           meta.tombstones['playlists']!.remove(entry.key);
           if (env.data is! Map) continue;
           final pData = (env.data as Map).cast<String, dynamic>();
+          final existingMeta = await _libraryDao.getPlaylistCollabMeta(entry.key);
+          final incomingCollabId = pData['collabId']?.toString().trim();
+          final incomingCollabRole = pData['collabRole']?.toString().trim();
+          final metadataOnly = pData['collabMetadataOnly'] == true ||
+              (incomingCollabId != null && incomingCollabId.isNotEmpty);
+
           await _libraryDao.upsertPlaylist(
             id: entry.key,
             name: (pData['name'] ?? 'Playlist').toString(),
             description: pData['description']?.toString(),
             artworkUrl: pData['artworkUrl']?.toString(),
           );
+          if (incomingCollabId != null && incomingCollabId.isNotEmpty) {
+            await _libraryDao.setPlaylistCollabMeta(
+              entry.key,
+              collabId: incomingCollabId,
+              collabRole: incomingCollabRole?.isNotEmpty == true
+                  ? incomingCollabRole
+                  : 'editor',
+              collabStatus: 'active',
+              updatedAtMs: env.updatedAtMs,
+              markPersonalSyncDirty: false,
+            );
+          } else if (existingMeta.collabId != null &&
+              existingMeta.collabId!.isNotEmpty &&
+              env.updatedAtMs >= existingMeta.updatedAtMs) {
+            await _libraryDao.setPlaylistCollabMeta(
+              entry.key,
+              collabId: null,
+              collabRole: null,
+              collabStatus: null,
+              inviteCode: null,
+              ownerId: null,
+              updatedAtMs: env.updatedAtMs,
+              markPersonalSyncDirty: false,
+            );
+          }
           final rawTracks = pData['tracks'];
-          if (rawTracks is List) {
+          if (rawTracks is List && (!metadataOnly || rawTracks.isNotEmpty)) {
             final parsedTracks = <Track>[];
             final trackTs = meta.playlistTrackTimestamps.putIfAbsent(
               entry.key,
@@ -1047,6 +1141,7 @@ class CloudSyncService {
       }
       await writeMeta(meta);
     } finally {
+      _isApplyingRemoteChanges = false;
       CloudSyncDirtyTracker.instance.endApplyingRemote();
     }
 
@@ -1065,109 +1160,184 @@ class CloudSyncService {
     bool firstSignIn = false,
     SyncTrigger trigger = SyncTrigger.manual,
   }) async {
-    final nowMs = _now().millisecondsSinceEpoch;
-    final meta = await readMeta();
-
-    if (!firstSignIn &&
-        trigger == SyncTrigger.manual &&
-        meta.lastManualSyncAtMs > 0 &&
-        nowMs - meta.lastManualSyncAtMs < manualSyncCooldown.inMilliseconds) {
-      final waitSec =
-          ((manualSyncCooldown.inMilliseconds - (nowMs - meta.lastManualSyncAtMs)) /
-                  1000)
-              .ceil();
-      return CloudApiResult(
+    if (_inFlightSync) {
+      return const CloudApiResult(
         ok: false,
-        statusCode: 429,
-        retryAfterSec: waitSec,
-        quota: meta.quota,
-        error: 'Up to date · try again in ${waitSec}s',
+        statusCode: 409,
+        error: 'Sync already in progress.',
       );
     }
+    _inFlightSync = true;
+    try {
+      final nowMs = _now().millisecondsSinceEpoch;
+      final meta = await readMeta();
 
-    if (firstSignIn) {
-      final pullRes = await _authedRequest(
-        '/api/sync?sinceVersion=${meta.syncVersion}&trigger=auto_open',
-      );
-      if (pullRes.quota != null) {
-        meta.quota = pullRes.quota;
-      }
-      if (!pullRes.ok) {
+      if (!firstSignIn &&
+          trigger == SyncTrigger.manual &&
+          meta.lastManualSyncAtMs > 0 &&
+          nowMs - meta.lastManualSyncAtMs < manualSyncCooldown.inMilliseconds) {
+        final waitSec =
+            ((manualSyncCooldown.inMilliseconds -
+                        (nowMs - meta.lastManualSyncAtMs)) /
+                    1000)
+                .ceil();
         return CloudApiResult(
           ok: false,
-          statusCode: pullRes.statusCode,
-          error: pullRes.error,
-          retryAfterSec: pullRes.retryAfterSec,
+          statusCode: 429,
+          retryAfterSec: waitSec,
+          quota: meta.quota,
+          error: 'Up to date · try again in ${waitSec}s',
+        );
+      }
+
+      if (firstSignIn) {
+        final pullRes = await _authedRequest(
+          '/api/sync?sinceVersion=${meta.syncVersion}&trigger=auto_open',
+        );
+        if (pullRes.quota != null) {
+          meta.quota = pullRes.quota;
+        }
+        if (!pullRes.ok) {
+          return CloudApiResult(
+            ok: false,
+            statusCode: pullRes.statusCode,
+            error: pullRes.error,
+            retryAfterSec: pullRes.retryAfterSec,
+            quota: pullRes.quota,
+            reason: pullRes.reason,
+          );
+        }
+
+        final localBuckets = await exportLocalBuckets(meta);
+        final hasLocalData = syncBucketKeys.any(
+          (k) => (localBuckets[k]?.isNotEmpty ?? false),
+        );
+        if (pullRes.statusCode == 304 && !hasLocalData) {
+          meta.lastManualSyncAtMs = nowMs;
+          meta.lastSyncedAtMs = nowMs;
+          await writeMeta(meta);
+          return CloudApiResult(
+            ok: true,
+            statusCode: 304,
+            quota: meta.quota,
+            data: CloudSyncApplyReport(syncVersion: meta.syncVersion),
+          );
+        }
+
+        final remoteBuckets = pullRes.statusCode == 304
+            ? <String, Map<String, CloudBucketItem>>{
+                for (final k in syncBucketKeys) k: <String, CloudBucketItem>{},
+              }
+            : _parseBucketsPayload(pullRes.data?['buckets']);
+        final remoteVersion =
+            (pullRes.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+        final merged = <String, Map<String, CloudBucketItem>>{};
+        for (final k in syncBucketKeys) {
+          merged[k] = mergeCloudBucketMaps(
+            localBuckets[k] ?? const {},
+            remoteBuckets[k] ?? const {},
+            bucketKey: k,
+          );
+        }
+        var report = await applyMergedBucketsLocally(
+          merged,
+          remoteVersion,
+          meta,
           quota: pullRes.quota,
-          reason: pullRes.reason,
+        );
+
+        final pushRes = await _authedRequest(
+          '/api/sync',
+          method: 'POST',
+          body: <String, dynamic>{
+            'baseVersion': remoteVersion,
+            'mode': 'auto',
+            'trigger': 'auto_open',
+            'buckets': {
+              for (final k in syncBucketKeys)
+                k: {
+                  for (final e in (merged[k] ?? const {}).entries)
+                    e.key: e.value.toJson(),
+                },
+            },
+          },
+        );
+        if (pushRes.ok && pushRes.data != null) {
+          final nextVer =
+              (pushRes.data!['syncVersion'] as num?)?.toInt() ?? remoteVersion;
+          report = await applyMergedBucketsLocally(
+            _parseBucketsPayload(pushRes.data!['mergedBuckets']),
+            nextVer,
+            meta,
+            quota: pushRes.quota ?? meta.quota,
+          );
+        }
+
+        meta.lastManualSyncAtMs = nowMs;
+        await writeMeta(meta);
+        return CloudApiResult(
+          ok: true,
+          statusCode: 200,
+          data: report,
+          quota: meta.quota,
         );
       }
 
       final localBuckets = await exportLocalBuckets(meta);
-      final hasLocalData = syncBucketKeys.any(
-        (k) => (localBuckets[k]?.isNotEmpty ?? false),
-      );
-      if (pullRes.statusCode == 304 && !hasLocalData) {
-        meta.lastManualSyncAtMs = nowMs;
-        meta.lastSyncedAtMs = nowMs;
-        await writeMeta(meta);
-        return CloudApiResult(
-          ok: true,
-          statusCode: 304,
-          quota: meta.quota,
-          data: CloudSyncApplyReport(syncVersion: meta.syncVersion),
-        );
-      }
-
-      final remoteBuckets = pullRes.statusCode == 304
-          ? <String, Map<String, CloudBucketItem>>{
-              for (final k in syncBucketKeys) k: <String, CloudBucketItem>{},
-            }
-          : _parseBucketsPayload(pullRes.data?['buckets']);
-      final remoteVersion =
-          (pullRes.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
-      final merged = <String, Map<String, CloudBucketItem>>{};
-      for (final k in syncBucketKeys) {
-        merged[k] = mergeCloudBucketMaps(
-          localBuckets[k] ?? const {},
-          remoteBuckets[k] ?? const {},
-          bucketKey: k,
-        );
-      }
-      var report = await applyMergedBucketsLocally(
-        merged,
-        remoteVersion,
-        meta,
-        quota: pullRes.quota,
-      );
-
       final pushRes = await _authedRequest(
         '/api/sync',
         method: 'POST',
         body: <String, dynamic>{
-          'baseVersion': remoteVersion,
-          'mode': 'auto',
-          'trigger': 'auto_open',
+          'baseVersion': meta.syncVersion,
+          'mode': trigger == SyncTrigger.manual ? 'manual' : 'auto',
+          'trigger': trigger.wireValue,
           'buckets': {
             for (final k in syncBucketKeys)
               k: {
-                for (final e in (merged[k] ?? const {}).entries)
+                for (final e in (localBuckets[k] ?? const {}).entries)
                   e.key: e.value.toJson(),
               },
           },
         },
       );
-      if (pushRes.ok && pushRes.data != null) {
-        final nextVer =
-            (pushRes.data!['syncVersion'] as num?)?.toInt() ?? remoteVersion;
-        report = await applyMergedBucketsLocally(
-          _parseBucketsPayload(pushRes.data!['mergedBuckets']),
-          nextVer,
-          meta,
-          quota: pushRes.quota ?? meta.quota,
+
+      if (pushRes.quota != null) {
+        meta.quota = pushRes.quota;
+        await writeMeta(meta);
+      }
+
+      if (pushRes.ok && pushRes.statusCode == 304) {
+        meta.lastManualSyncAtMs = nowMs;
+        meta.lastSyncedAtMs = nowMs;
+        meta.syncDirty = false;
+        await writeMeta(meta);
+        return CloudApiResult(
+          ok: true,
+          statusCode: 304,
+          data: CloudSyncApplyReport(syncVersion: meta.syncVersion),
+          quota: meta.quota,
         );
       }
 
+      if (!pushRes.ok || pushRes.data == null) {
+        return CloudApiResult(
+          ok: false,
+          statusCode: pushRes.statusCode,
+          error: pushRes.error ?? 'Could not sync right now. Please try again.',
+          retryAfterSec: pushRes.retryAfterSec,
+          quota: pushRes.quota,
+          reason: pushRes.reason,
+        );
+      }
+
+      final nextVer =
+          (pushRes.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      final report = await applyMergedBucketsLocally(
+        _parseBucketsPayload(pushRes.data!['mergedBuckets']),
+        nextVer,
+        meta,
+        quota: pushRes.quota,
+      );
       meta.lastManualSyncAtMs = nowMs;
       await writeMeta(meta);
       return CloudApiResult(
@@ -1176,151 +1346,135 @@ class CloudSyncService {
         data: report,
         quota: meta.quota,
       );
-    }
-
-    final localBuckets = await exportLocalBuckets(meta);
-    final pushRes = await _authedRequest(
-      '/api/sync',
-      method: 'POST',
-      body: <String, dynamic>{
-        'baseVersion': meta.syncVersion,
-        'mode': trigger == SyncTrigger.manual ? 'manual' : 'auto',
-        'trigger': trigger.wireValue,
-        'buckets': {
-          for (final k in syncBucketKeys)
-            k: {
-              for (final e in (localBuckets[k] ?? const {}).entries)
-                e.key: e.value.toJson(),
-            },
-        },
-      },
-    );
-
-    if (pushRes.quota != null) {
-      meta.quota = pushRes.quota;
-      await writeMeta(meta);
-    }
-
-    if (pushRes.ok && pushRes.statusCode == 304) {
-      meta.lastManualSyncAtMs = nowMs;
-      meta.lastSyncedAtMs = nowMs;
-      meta.syncDirty = false;
-      await writeMeta(meta);
-      return CloudApiResult(
-        ok: true,
-        statusCode: 304,
-        data: CloudSyncApplyReport(syncVersion: meta.syncVersion),
-        quota: meta.quota,
-      );
-    }
-
-    if (!pushRes.ok || pushRes.data == null) {
-      return CloudApiResult(
+    } on TimeoutException {
+      return const CloudApiResult(
         ok: false,
-        statusCode: pushRes.statusCode,
-        error: pushRes.error ?? 'Could not sync right now. Please try again.',
-        retryAfterSec: pushRes.retryAfterSec,
-        quota: pushRes.quota,
-        reason: pushRes.reason,
+        statusCode: 0,
+        error: 'Taking longer than expected. Please try again in a moment.',
       );
+    } catch (_) {
+      return const CloudApiResult(
+        ok: false,
+        statusCode: 0,
+        error: 'Could not sync right now. Please try again.',
+      );
+    } finally {
+      _inFlightSync = false;
     }
-
-    final nextVer =
-        (pushRes.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
-    final report = await applyMergedBucketsLocally(
-      _parseBucketsPayload(pushRes.data!['mergedBuckets']),
-      nextVer,
-      meta,
-      quota: pushRes.quota,
-    );
-    meta.lastManualSyncAtMs = nowMs;
-    await writeMeta(meta);
-    return CloudApiResult(
-      ok: true,
-      statusCode: 200,
-      data: report,
-      quota: meta.quota,
-    );
   }
 
   Future<CloudSyncApplyReport?> autoSyncOnAppOpen() async {
-    final session = await loadSession();
-    if (session == null || session.accessToken.isEmpty) return null;
-    final meta = await readMeta();
-    if (!meta.autoSyncEnabled) return null;
-    final nowMs = _now().millisecondsSinceEpoch;
-    if (nowMs - meta.lastAutoPullAtMs < autoPullCooldown.inMilliseconds) {
+    if (PrivateSessionGuard.isActive ||
+        _inFlightSync ||
+        _isApplyingRemoteChanges) {
       return null;
     }
-    meta.lastAutoPullAtMs = nowMs;
-    await writeMeta(meta);
+    final nowMs = _now().millisecondsSinceEpoch;
+    if (_lastAutoSyncAtMs > 0 &&
+        nowMs - _lastAutoSyncAtMs < autoPullCooldown.inMilliseconds) {
+      return null;
+    }
+    _inFlightSync = true;
+    try {
+      final session = await loadSession();
+      if (session == null || session.accessToken.isEmpty) return null;
+      final meta = await readMeta();
+      if (!meta.autoSyncEnabled) return null;
+      if (nowMs - meta.lastAutoPullAtMs < autoPullCooldown.inMilliseconds) {
+        return null;
+      }
+      _lastAutoSyncAtMs = nowMs;
+      meta.lastAutoPullAtMs = nowMs;
+      await writeMeta(meta);
 
-    final res = await _authedRequest(
-      '/api/sync?sinceVersion=${meta.syncVersion}&trigger=auto_open',
-    );
-    if (res.quota != null) {
-      meta.quota = res.quota;
-      await writeMeta(meta);
+      final res = await _authedRequest(
+        '/api/sync?sinceVersion=${meta.syncVersion}&trigger=auto_open',
+      );
+      if (res.quota != null) {
+        meta.quota = res.quota;
+        await writeMeta(meta);
+      }
+      if (!res.ok) return null;
+      if (res.statusCode == 304) {
+        meta.lastSyncedAtMs = nowMs;
+        await writeMeta(meta);
+        return CloudSyncApplyReport(syncVersion: meta.syncVersion);
+      }
+      final nextVer =
+          (res.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      return await applyMergedBucketsLocally(
+        _parseBucketsPayload(res.data?['buckets']),
+        nextVer,
+        meta,
+        quota: res.quota,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      _inFlightSync = false;
     }
-    if (!res.ok) return null;
-    if (res.statusCode == 304) {
-      meta.lastSyncedAtMs = nowMs;
-      await writeMeta(meta);
-      return CloudSyncApplyReport(syncVersion: meta.syncVersion);
-    }
-    final nextVer =
-        (res.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
-    return applyMergedBucketsLocally(
-      _parseBucketsPayload(res.data?['buckets']),
-      nextVer,
-      meta,
-      quota: res.quota,
-    );
   }
 
   Future<bool> flushDirtySyncOnClose() async {
-    final session = await loadSession();
-    if (session == null || session.accessToken.isEmpty) return false;
-    final meta = await readMeta();
-    if (!meta.autoSyncEnabled || !meta.syncDirty) return false;
-    final nowMs = _now().millisecondsSinceEpoch;
-    if (nowMs - meta.lastAutoPushAtMs < autoPushCooldown.inMilliseconds) {
+    if (PrivateSessionGuard.isActive ||
+        _inFlightSync ||
+        _isApplyingRemoteChanges) {
       return false;
     }
-    meta.lastAutoPushAtMs = nowMs;
-    await writeMeta(meta);
-
-    final localBuckets = await exportLocalBuckets(meta);
-    final res = await _authedRequest(
-      '/api/sync',
-      method: 'POST',
-      body: <String, dynamic>{
-        'baseVersion': meta.syncVersion,
-        'mode': 'auto',
-        'trigger': 'auto_close',
-        'buckets': {
-          for (final k in syncBucketKeys)
-            k: {
-              for (final e in (localBuckets[k] ?? const {}).entries)
-                e.key: e.value.toJson(),
-            },
-        },
-      },
-    );
-    if (res.quota != null) {
-      meta.quota = res.quota;
-      await writeMeta(meta);
+    final nowMs = _now().millisecondsSinceEpoch;
+    if (_lastAutoSyncAtMs > 0 &&
+        nowMs - _lastAutoSyncAtMs < autoPushCooldown.inMilliseconds) {
+      return false;
     }
-    if (!res.ok || res.data == null) return false;
-    final nextVer =
-        (res.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
-    await applyMergedBucketsLocally(
-      _parseBucketsPayload(res.data!['mergedBuckets']),
-      nextVer,
-      meta,
-      quota: res.quota,
-    );
-    return true;
+    _inFlightSync = true;
+    try {
+      final session = await loadSession();
+      if (session == null || session.accessToken.isEmpty) return false;
+      final meta = await readMeta();
+      if (!meta.autoSyncEnabled || !meta.syncDirty) return false;
+      if (nowMs - meta.lastAutoPushAtMs < autoPushCooldown.inMilliseconds) {
+        return false;
+      }
+      _lastAutoSyncAtMs = nowMs;
+      meta.lastAutoPushAtMs = nowMs;
+      await writeMeta(meta);
+
+      final localBuckets = await exportLocalBuckets(meta);
+      final res = await _authedRequest(
+        '/api/sync',
+        method: 'POST',
+        body: <String, dynamic>{
+          'baseVersion': meta.syncVersion,
+          'mode': 'auto',
+          'trigger': 'auto_close',
+          'buckets': {
+            for (final k in syncBucketKeys)
+              k: {
+                for (final e in (localBuckets[k] ?? const {}).entries)
+                  e.key: e.value.toJson(),
+              },
+          },
+        },
+      );
+      if (res.quota != null) {
+        meta.quota = res.quota;
+        await writeMeta(meta);
+      }
+      if (!res.ok || res.data == null) return false;
+      final nextVer =
+          (res.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      await applyMergedBucketsLocally(
+        _parseBucketsPayload(res.data!['mergedBuckets']),
+        nextVer,
+        meta,
+        quota: res.quota,
+      );
+      return true;
+    } catch (_) {
+      return false;
+    } finally {
+      _inFlightSync = false;
+    }
   }
 
   /// Exposed cleanly for tests needing AudioSourcePreference sanity without unused warning.
