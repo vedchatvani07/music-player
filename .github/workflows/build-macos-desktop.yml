@@ -113,8 +113,10 @@ jobs:
               bundle["resources"] = sanitized
 
           bundle["createUpdaterArtifacts"] = False
+          cfg.setdefault("bundle", {}).setdefault("macOS", {})["minimumSystemVersion"] = "13.4"
           cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
           print("Sanitized macOS bundle.resources:", json.dumps(bundle.get("resources"), indent=2))
+          print("macOS minimumSystemVersion:", bundle.get("macOS", {}).get("minimumSystemVersion"))
           print("Preserved CSP:", bool(cfg.get("app", {}).get("security", {}).get("csp")))
           PY
 
@@ -149,6 +151,11 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          CLANG_RT_DIR="$(clang --print-resource-dir)/lib/darwin"
+          CLANG_RT_LIB="${CLANG_RT_DIR}/libclang_rt.osx.a"
+          test -f "${CLANG_RT_LIB}"
+          export MACOSX_DEPLOYMENT_TARGET="13.4"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS="${CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS:-} -C link-arg=${CLANG_RT_LIB}"
           npm --workspace=apps/desktop run tauri build -- \
             --target "${{ matrix.target }}" \
             --bundles dmg,app
