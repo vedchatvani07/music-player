@@ -1,6 +1,5 @@
 import 'package:dio/dio.dart';
 
-import '../../core/constants/app_constants.dart';
 import '../db/daos/settings_dao.dart';
 import '../models/track.dart';
 import 'audio_provider.dart';
@@ -10,14 +9,15 @@ class SoundCloudProvider implements AudioSourceProvider {
   SoundCloudProvider({
     Dio? dio,
     this._settingsDao,
-  }) : _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: AppConstants.defaultNetworkTimeout,
-               receiveTimeout: AppConstants.defaultNetworkTimeout,
-             ),
-           );
+  }) : _hasExplicitDio = dio != null,
+       _dio = dio ?? _createDio();
+
+  static Dio _createDio() => Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 6),
+      receiveTimeout: const Duration(seconds: 6),
+    ),
+  );
 
   static const String _clientIdSettingKey = 'soundcloud_client_id';
   static const String _apiV2Base = 'https://api-v2.soundcloud.com';
@@ -31,9 +31,26 @@ class SoundCloudProvider implements AudioSourceProvider {
     r'''src=["'](https://a-v2\.sndcdn\.com/assets/[^"']+\.js)["']''',
   );
 
-  final Dio _dio;
+  final bool _hasExplicitDio;
+  Dio _dio;
   final SettingsDao? _settingsDao;
   String? _cachedClientId;
+
+  /// Drops dead keep-alive sockets and clears cached session state.
+  void resetNetworkTransport() {
+    if (!_hasExplicitDio) {
+      try {
+        _dio.close(force: true);
+      } catch (_) {}
+      _dio = _createDio();
+    }
+    _cachedClientId = null;
+  }
+
+  /// SoundCloud has no provider-wide cooldown; clears cached client id.
+  void clearCooldowns() {
+    _cachedClientId = null;
+  }
 
   @override
   String get sourceKey => 'soundcloud';

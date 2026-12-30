@@ -201,6 +201,7 @@ class MeloVaultBackupService {
     final vaultSubdir = Directory(p.join(backupDir.path, 'vault'));
     final audioSubdir = Directory(p.join(backupDir.path, 'audio'));
     final artSubdir = Directory(p.join(backupDir.path, 'artwork'));
+    final coversSubdir = Directory(p.join(backupDir.path, 'covers'));
 
     if (encryptEnabled) {
       await vaultSubdir.create(recursive: true);
@@ -208,6 +209,7 @@ class MeloVaultBackupService {
       await audioSubdir.create(recursive: true);
     }
     await artSubdir.create(recursive: true);
+    await coversSubdir.create(recursive: true);
 
     final masterKey = encryptEnabled ||
             (await _downloadsDao.watchCompletedDownloads().first).any(
@@ -326,11 +328,17 @@ class MeloVaultBackupService {
         }
       }
 
-      if (dl.artworkPath != null && dl.artworkPath!.isNotEmpty) {
-        final artSrc = File(dl.artworkPath!);
+      final coverCandidates = <String>[
+        if (dl.artworkPath != null && dl.artworkPath!.isNotEmpty) dl.artworkPath!,
+        p.join((await _cacheManager.getDownloadsCoversDir()).path, '$stem.jpg'),
+        p.join((await _cacheManager.getDownloadsArtworkDir()).path, '$stem.jpg'),
+      ];
+      for (final candPath in coverCandidates) {
+        final artSrc = File(candPath);
         if (await artSrc.exists()) {
-          final artDest = File(p.join(artSubdir.path, '$stem.jpg'));
-          await artSrc.copy(artDest.path);
+          final coverDest = File(p.join(coversSubdir.path, '$stem.jpg'));
+          await artSrc.copy(coverDest.path);
+          break;
         }
       }
 
@@ -508,10 +516,11 @@ class MeloVaultBackupService {
     final masterKey = await _crypto.getOrCreateMasterKey();
     final vaultDir = await _cacheManager.getMeloVaultDir();
     final audioDir = await _cacheManager.getDownloadsAudioDir();
-    final dlArtDir = await _cacheManager.getDownloadsArtworkDir();
+    final dlArtDir = await _cacheManager.getDownloadsCoversDir();
     final vaultSubdir = Directory(p.join(backupDir.path, 'vault'));
     final audioSubdir = Directory(p.join(backupDir.path, 'audio'));
     final artSubdir = Directory(p.join(backupDir.path, 'artwork'));
+    final coversSubdir = Directory(p.join(backupDir.path, 'covers'));
 
     final vaultFiles = raw['vaultFiles'] as List<dynamic>? ?? const [];
     for (final item in vaultFiles.whereType<Map<String, dynamic>>()) {
@@ -607,10 +616,15 @@ class MeloVaultBackupService {
 
       final stem = MeloFormatters.sanitizeFileName(trackId);
       String? localArtPath;
+      final backupCover = File(p.join(coversSubdir.path, '$stem.jpg'));
       final backupArt = File(p.join(artSubdir.path, '$stem.jpg'));
-      if (await backupArt.exists()) {
+      final chosenBackupArt =
+          await backupCover.exists()
+              ? backupCover
+              : (await backupArt.exists() ? backupArt : null);
+      if (chosenBackupArt != null) {
         final targetArt = File(p.join(dlArtDir.path, '$stem.jpg'));
-        await backupArt.copy(targetArt.path);
+        await chosenBackupArt.copy(targetArt.path);
         localArtPath = targetArt.path;
       }
 

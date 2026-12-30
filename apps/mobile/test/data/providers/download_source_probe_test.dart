@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:mobile/data/db/app_database.dart';
 import 'package:mobile/data/models/download_source_option.dart';
 import 'package:mobile/data/models/track.dart';
@@ -68,6 +69,8 @@ void main() {
   );
 
   setUp(() {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     db = AppDatabase(NativeDatabase.memory());
   });
 

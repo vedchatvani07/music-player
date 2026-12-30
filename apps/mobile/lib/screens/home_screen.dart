@@ -17,6 +17,7 @@ import '../data/models/track.dart';
 import '../data/services/fresh_finds_service.dart';
 import '../data/services/new_release_radar_service.dart';
 import '../data/services/recommendation_service.dart';
+import '../features/discovery/unheard_discovery_section.dart';
 import '../features/jam/wavelength_sheet.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/settings/settings_screen.dart';
@@ -24,7 +25,9 @@ import '../features/social/social_sheets.dart';
 import '../features/stats/stats_and_wrapped_screen.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/downloaded_badge.dart';
+import '../widgets/melo_shell.dart';
 import '../widgets/mini_equalizer.dart';
+import '../widgets/offline_status_banner.dart';
 import '../widgets/tactile_scale.dart';
 import '../widgets/track_artwork.dart';
 import '../widgets/track_options_sheet.dart';
@@ -53,13 +56,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       final playable = await radar.resolvePlayableTracksForRelease(rel);
       if (!mounted) return;
       if (playable.isEmpty) {
-        ScaffoldMessenger.maybeOf(context)
-          ?..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text("Couldn't load this track right now"),
-            ),
-          );
+        showMeloNotice(
+          ScaffoldMessenger.maybeOf(context),
+          "Couldn't load this track right now",
+        );
         return;
       }
       final handler = ref.read(audioHandlerProvider);
@@ -70,13 +70,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     } catch (_) {
       if (mounted) {
-        ScaffoldMessenger.maybeOf(context)
-          ?..hideCurrentSnackBar()
-          ..showSnackBar(
-            const SnackBar(
-              content: Text("Couldn't load this track right now"),
-            ),
-          );
+        showMeloNotice(
+          ScaffoldMessenger.maybeOf(context),
+          "Couldn't load this track right now",
+        );
       }
     } finally {
       if (mounted) setState(() => _loadingReleaseId = null);
@@ -145,11 +142,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     } catch (_) {}
 
     if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(content: Text('Couldn\'t start radio for ${artist.name}')),
-      );
+    showMeloNotice(
+      messenger,
+      'Couldn\'t start radio for ${artist.name}',
+    );
   }
 
   void _openArtistPage(ArtistSpotlight artist) {
@@ -386,6 +382,11 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       ),
                     ),
                   ),
+                  const SliverToBoxAdapter(
+                    child: OfflineStatusBanner(
+                      margin: EdgeInsets.fromLTRB(16, 0, 16, 12),
+                    ),
+                  ),
                   ...feedAsync.when(
                     data: (feed) => _buildFeedSlivers(
                       feed,
@@ -423,40 +424,132 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   List<Widget> _buildFeedSlivers(
-    HomeFeedData feed, {
+    HomeFeedData rawFeed, {
     required String? currentTrackId,
     required bool isPlaying,
     required Set<String> completedIds,
   }) {
-    final heroTrack = feed.topPicks.isNotEmpty
-        ? feed.topPicks.first
-        : (feed.quickResume.isNotEmpty
-              ? feed.quickResume.first
-              : (feed.quickPicks.isNotEmpty ? feed.quickPicks.first : null));
-    final heroQueue = feed.topPicks.isNotEmpty
-        ? feed.topPicks
-        : (feed.quickResume.isNotEmpty ? feed.quickResume : feed.quickPicks);
+    final isOffline = ref.watch(downloadedOnlyModeProvider);
+    List<Track> filterLocal(List<Track> list) {
+      if (!isOffline) return list;
+      return list
+          .where((t) => t.source == 'local' || completedIds.contains(t.id))
+          .toList(growable: false);
+    }
 
+    final filteredTopPicks = filterLocal(rawFeed.topPicks);
+    final filteredQuickResume = filterLocal(rawFeed.quickResume);
+    final filteredQuickPicks = filterLocal(rawFeed.quickPicks);
+    final filteredFreshFinds = filterLocal(rawFeed.freshFinds);
+    final filteredRecentlyPlayed = filterLocal(rawFeed.recentlyPlayed);
+    final filteredHeavyRotation = filterLocal(rawFeed.heavyRotation);
+    final filteredUnheard = filterLocal(rawFeed.unheardFromTaste);
+    final filteredContextualTracks = filterLocal(rawFeed.contextualArtistTracks);
+    final filteredDailyMixes = isOffline
+        ? rawFeed.dailyMixes
+              .map((m) {
+                final tracks = filterLocal(m.tracks);
+                return tracks.isEmpty
+                    ? null
+                    : HomeMix(
+                        id: m.id,
+                        title: m.title,
+                        subtitle: m.subtitle,
+                        tracks: tracks,
+                        accentLabel: m.accentLabel,
+                      );
+              })
+              .whereType<HomeMix>()
+              .toList(growable: false)
+        : rawFeed.dailyMixes;
+    final filteredMoodMixes = isOffline
+        ? rawFeed.moodMixes
+              .map((m) {
+                final tracks = filterLocal(m.tracks);
+                return tracks.isEmpty
+                    ? null
+                    : HomeMix(
+                        id: m.id,
+                        title: m.title,
+                        subtitle: m.subtitle,
+                        tracks: tracks,
+                        accentLabel: m.accentLabel,
+                      );
+              })
+              .whereType<HomeMix>()
+              .toList(growable: false)
+        : rawFeed.moodMixes;
+    final rawArtistShelves = rawFeed.artistShelves.isNotEmpty
+        ? rawFeed.artistShelves
+        : [
+            if (rawFeed.contextualArtistName != null &&
+                filteredContextualTracks.isNotEmpty)
+              ArtistSeededShelf(
+                artistName: rawFeed.contextualArtistName!,
+                tracks: filteredContextualTracks,
+              ),
+          ];
     final effectiveArtistShelves = RecommendationService.deduplicateArtistShelves(
-      feed.artistShelves.isNotEmpty
-          ? feed.artistShelves
-          : [
-              if (feed.contextualArtistName != null &&
-                  feed.contextualArtistTracks.isNotEmpty)
-                ArtistSeededShelf(
-                  artistName: feed.contextualArtistName!,
-                  tracks: feed.contextualArtistTracks,
-                ),
-            ],
+      isOffline
+          ? rawArtistShelves
+                .map((s) {
+                  final tracks = filterLocal(s.tracks);
+                  return tracks.isEmpty
+                      ? null
+                      : ArtistSeededShelf(
+                          artistName: s.artistName,
+                          tracks: tracks,
+                        );
+                })
+                .whereType<ArtistSeededShelf>()
+                .toList(growable: false)
+          : rawArtistShelves,
     );
 
+    final heroTrack = filteredTopPicks.isNotEmpty
+        ? filteredTopPicks.first
+        : (filteredQuickResume.isNotEmpty
+              ? filteredQuickResume.first
+              : (filteredQuickPicks.isNotEmpty ? filteredQuickPicks.first : null));
+    final heroQueue = filteredTopPicks.isNotEmpty
+        ? filteredTopPicks
+        : (filteredQuickResume.isNotEmpty
+              ? filteredQuickResume
+              : filteredQuickPicks);
+
     final effectiveQuickPicks =
-        feed.quickPicks.isNotEmpty ? feed.quickPicks : feed.topPicks;
-    final newReleases = ref.watch(newReleaseRadarProvider).valueOrNull ??
-        const <NewReleaseEntry>[];
-    final friendBlends = ref.watch(friendBlendsProvider).valueOrNull ??
-        const <FriendBlendModel>[];
+        filteredQuickPicks.isNotEmpty ? filteredQuickPicks : filteredTopPicks;
+    final newReleases = isOffline
+        ? const <NewReleaseEntry>[]
+        : (ref.watch(newReleaseRadarProvider).valueOrNull ??
+              const <NewReleaseEntry>[]);
+    final friendBlends = isOffline
+        ? const <FriendBlendModel>[]
+        : (ref.watch(friendBlendsProvider).valueOrNull ??
+              const <FriendBlendModel>[]);
     final seasonalWrapped = WrappedEngine.seasonalBannerEdition();
+
+    final localArtistsLower = isOffline
+        ? <String>{
+            for (final t in <Track>[
+              ...filteredTopPicks,
+              ...filteredQuickResume,
+              ...filteredQuickPicks,
+              ...filteredRecentlyPlayed,
+              ...filteredHeavyRotation,
+            ])
+              t.artist.trim().toLowerCase(),
+          }
+        : const <String>{};
+    final visibleArtists = isOffline
+        ? rawFeed.artists
+              .where(
+                (a) => localArtistsLower.any(
+                  (name) => name.contains(a.name.trim().toLowerCase()),
+                ),
+              )
+              .toList(growable: false)
+        : rawFeed.artists;
 
     return [
       if (heroTrack != null)
@@ -465,7 +558,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
             child: _FeaturedHeroCard(
               track: heroTrack,
-              eyebrow: feed.isColdStart ? 'FOR YOU' : 'HEAVY ROTATION',
+              eyebrow: rawFeed.isColdStart ? 'FOR YOU' : 'HEAVY ROTATION',
               onPlay: () => unawaited(_playMix(heroQueue)),
               onShuffle: () => unawaited(_playMix(heroQueue, shuffle: true)),
               onMore: () =>
@@ -473,7 +566,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.quickResume.isNotEmpty)
+      if (filteredQuickResume.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 28),
@@ -483,7 +576,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 const Text('Quick Resume', style: OledTokens.sectionHeader),
                 const SizedBox(height: 12),
                 _QuickResumeGrid(
-                  tracks: feed.quickResume,
+                  tracks: filteredQuickResume,
                   currentTrackId: currentTrackId,
                   isPlaying: isPlaying,
                   completedIds: completedIds,
@@ -498,13 +591,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      _FreshFindsShelfSliver(
-        feedFallbackTracks: feed.freshFinds,
-        currentTrackId: currentTrackId,
-        isPlaying: isPlaying,
-        completedIds: completedIds,
-      ),
-      if (feed.topPicks.isNotEmpty)
+      if (!isOffline || filteredFreshFinds.isNotEmpty)
+        _FreshFindsShelfSliver(
+          feedFallbackTracks: filteredFreshFinds,
+          currentTrackId: currentTrackId,
+          isPlaying: isPlaying,
+          completedIds: completedIds,
+        ),
+      if (filteredTopPicks.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 28),
@@ -526,10 +620,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.topPicks.length,
+                      itemCount: filteredTopPicks.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
-                        final track = feed.topPicks[index];
+                        final track = filteredTopPicks[index];
                         return _BorderlessArtworkCard(
                           track: track,
                           artSize: 160,
@@ -542,7 +636,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           onTap: () {
                             unawaited(
                               ref.read(audioHandlerProvider).playQueue(
-                                feed.topPicks,
+                                filteredTopPicks,
                                 initialIndex: index,
                               ),
                             );
@@ -587,7 +681,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.dailyMixes.isNotEmpty)
+      if (filteredDailyMixes.isNotEmpty)
         SliverToBoxAdapter(
           key: const Key('home_daily_mixes_section'),
           child: Padding(
@@ -610,10 +704,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.dailyMixes.length,
+                      itemCount: filteredDailyMixes.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
-                        final mix = feed.dailyMixes[index];
+                        final mix = filteredDailyMixes[index];
                         return _HomeMixCard(
                           mix: mix,
                           onOpen: () => unawaited(
@@ -634,7 +728,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.moodMixes.isNotEmpty)
+      if (filteredMoodMixes.isNotEmpty)
         SliverToBoxAdapter(
           key: const Key('home_mood_mixes_section'),
           child: Padding(
@@ -657,10 +751,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.moodMixes.length,
+                      itemCount: filteredMoodMixes.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
-                        final mix = feed.moodMixes[index];
+                        final mix = filteredMoodMixes[index];
                         return _HomeMixCard(
                           mix: mix,
                           onOpen: () => unawaited(
@@ -736,7 +830,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (!feed.isColdStart && newReleases.isNotEmpty)
+      if (!rawFeed.isColdStart && newReleases.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 24),
@@ -895,7 +989,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.unheardFromTaste.isNotEmpty)
+      if (filteredUnheard.isNotEmpty)
         SliverToBoxAdapter(
           key: const Key('home_unheard_section'),
           child: Padding(
@@ -918,10 +1012,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.unheardFromTaste.length,
+                      itemCount: filteredUnheard.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
-                        final track = feed.unheardFromTaste[index];
+                        final track = filteredUnheard[index];
                         return _BorderlessArtworkCard(
                           track: track,
                           artSize: 144,
@@ -934,7 +1028,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           onTap: () {
                             unawaited(
                               ref.read(audioHandlerProvider).playQueue(
-                                feed.unheardFromTaste,
+                                filteredUnheard,
                                 initialIndex: index,
                               ),
                             );
@@ -951,6 +1045,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
               ],
             ),
+          ),
+        ),
+      if (!isOffline)
+        const SliverToBoxAdapter(
+          child: Padding(
+            padding: EdgeInsets.only(bottom: 24),
+            child: UnheardDiscoverySection(),
           ),
         ),
       for (final shelf in effectiveArtistShelves)
@@ -1012,7 +1113,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.recentlyPlayed.isNotEmpty)
+      if (filteredRecentlyPlayed.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 28),
@@ -1034,10 +1135,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.recentlyPlayed.length,
+                      itemCount: filteredRecentlyPlayed.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 12),
                       itemBuilder: (context, index) {
-                        final track = feed.recentlyPlayed[index];
+                        final track = filteredRecentlyPlayed[index];
                         return _BorderlessArtworkCard(
                           track: track,
                           artSize: 128,
@@ -1050,7 +1151,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           onTap: () {
                             unawaited(
                               ref.read(audioHandlerProvider).playQueue(
-                                feed.recentlyPlayed,
+                                filteredRecentlyPlayed,
                                 initialIndex: index,
                               ),
                             );
@@ -1069,7 +1170,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.heavyRotation.isNotEmpty)
+      if (filteredHeavyRotation.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 28),
@@ -1091,10 +1192,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.heavyRotation.length,
+                      itemCount: filteredHeavyRotation.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 14),
                       itemBuilder: (context, index) {
-                        final track = feed.heavyRotation[index];
+                        final track = filteredHeavyRotation[index];
                         return _BorderlessArtworkCard(
                           track: track,
                           artSize: 144,
@@ -1107,7 +1208,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           onTap: () {
                             unawaited(
                               ref.read(audioHandlerProvider).playQueue(
-                                feed.heavyRotation,
+                                filteredHeavyRotation,
                                 initialIndex: index,
                               ),
                             );
@@ -1126,7 +1227,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             ),
           ),
         ),
-      if (feed.artists.isNotEmpty)
+      if (visibleArtists.isNotEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.only(bottom: 12),
@@ -1136,7 +1237,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Text(
-                    feed.artists.first.isStarter
+                    visibleArtists.first.isStarter
                         ? 'Starter Artists'
                         : 'Favorite Artists',
                     style: OledTokens.sectionHeader,
@@ -1150,10 +1251,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
                       physics: const BouncingScrollPhysics(),
-                      itemCount: feed.artists.length,
+                      itemCount: visibleArtists.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 16),
                       itemBuilder: (context, index) {
-                        final artist = feed.artists[index];
+                        final artist = visibleArtists[index];
                         return _ArtistAvatarTile(
                           artist: artist,
                           onTap: () => _openArtistPage(artist),
@@ -2511,6 +2612,19 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final freshAsync = ref.watch(freshFindsProvider);
+    ref.listen<AsyncValue<FreshFindsStateResult>>(freshFindsProvider, (
+      previous,
+      next,
+    ) {
+      final isStale = next.valueOrNull?.usedStaleFallback ?? false;
+      final wasStale = previous?.valueOrNull?.usedStaleFallback ?? false;
+      if (isStale && !wasStale) {
+        showMeloNotice(
+          ScaffoldMessenger.maybeOf(context),
+          'Showing saved Fresh Finds — could not refresh right now.',
+        );
+      }
+    });
     final selectedLangPref = ref.watch(freshFindsSelectedLanguageProvider);
     final selectedGenrePref = ref.watch(freshFindsSelectedGenreProvider);
     final data = freshAsync.valueOrNull;
@@ -2576,7 +2690,7 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                       height: 13,
                       child: CircularProgressIndicator(
                         strokeWidth: 1.8,
-                        color: Color(0xFFFBBF24),
+                        color: Colors.white70,
                       ),
                     ),
                   ],
@@ -2586,6 +2700,7 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                     borderRadius: BorderRadius.circular(999),
                     onTap: () {
                       HapticFeedback.selectionClick();
+                      ref.read(freshFindsServiceProvider).invalidateMemoryCache();
                       ref.read(freshFindsRefreshNonceProvider.notifier).state++;
                     },
                     child: Container(
@@ -2639,7 +2754,6 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                       key: Key('fresh_finds_lang_$lang'),
                       label: lang,
                       selected: activeLanguage == lang,
-                      accentColor: const Color(0xFFFBBF24),
                       onTap: () {
                         HapticFeedback.selectionClick();
                         ref
@@ -2661,7 +2775,6 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                     key: const Key('fresh_finds_edit_languages_button'),
                     label: '+ Edit Languages',
                     selected: false,
-                    accentColor: const Color(0xFFFBBF24),
                     onTap: () async {
                       HapticFeedback.selectionClick();
                       await showEditMusicTasteSheet(context);
@@ -2688,7 +2801,6 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                       key: Key('fresh_finds_genre_${genre.name}'),
                       label: genre.label,
                       selected: activeGenre == genre,
-                      accentColor: const Color(0xFF34D399),
                       compact: true,
                       onTap: () {
                         HapticFeedback.selectionClick();
@@ -2800,14 +2912,18 @@ class _FreshFindsShelfSliver extends ConsumerWidget {
                       ),
                       const SizedBox(width: 10),
                       TextButton(
+                        key: const Key('fresh_finds_empty_refresh_button'),
                         onPressed: () {
+                          ref
+                              .read(freshFindsServiceProvider)
+                              .invalidateMemoryCache();
                           ref
                               .read(freshFindsRefreshNonceProvider.notifier)
                               .state++;
                         },
                         child: const Text(
                           'Refresh',
-                          style: TextStyle(color: Color(0xFFFBBF24)),
+                          style: TextStyle(color: Colors.white),
                         ),
                       ),
                     ],
@@ -2826,19 +2942,31 @@ class _FreshFilterPill extends StatelessWidget {
     super.key,
     required this.label,
     required this.selected,
-    required this.accentColor,
     required this.onTap,
     this.compact = false,
   });
 
   final String label;
   final bool selected;
-  final Color accentColor;
   final VoidCallback onTap;
   final bool compact;
 
   @override
   Widget build(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final inactiveFill = isDark
+        ? Colors.white.withValues(alpha: 0.06)
+        : Colors.black.withValues(alpha: 0.05);
+    final inactiveBorder = isDark
+        ? Colors.white.withValues(alpha: 0.11)
+        : Colors.black.withValues(alpha: 0.12);
+    final activeFill = isDark
+        ? const Color(0xFFF2F2F2)
+        : const Color(0xFF18181B);
+    final activeText = isDark ? OledTokens.oledBlack : Colors.white;
+    final inactiveText = (isDark ? Colors.white : Colors.black).withValues(
+      alpha: 0.72,
+    );
     return GestureDetector(
       onTap: onTap,
       child: Container(
@@ -2847,14 +2975,10 @@ class _FreshFilterPill extends StatelessWidget {
           vertical: compact ? 5 : 6,
         ),
         decoration: BoxDecoration(
-          color: selected
-              ? accentColor.withValues(alpha: 0.16)
-              : const Color(0xFF18181B),
+          color: selected ? activeFill : inactiveFill,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: selected
-                ? accentColor.withValues(alpha: 0.65)
-                : Colors.white.withValues(alpha: 0.10),
+            color: selected ? activeFill : inactiveBorder,
           ),
         ),
         child: Center(
@@ -2863,7 +2987,7 @@ class _FreshFilterPill extends StatelessWidget {
             style: TextStyle(
               fontSize: compact ? 11.5 : 12,
               fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-              color: selected ? accentColor : Colors.white70,
+              color: selected ? activeText : inactiveText,
             ),
           ),
         ),

@@ -41,6 +41,66 @@ class LyricsDao extends DatabaseAccessor<AppDatabase> with _$LyricsDaoMixin {
     )..where((l) => l.trackId.equals(trackId))).getSingleOrNull();
   }
 
+  Future<ExtendedLyricsCacheRow?> getOfflineLyrics(
+    String trackId, {
+    String? normalizedKey,
+  }) async {
+    try {
+      final row = await attachedDatabase
+          .customSelect(
+            'SELECT track_id, normalized_key, synced_lrc, plain_lyrics, source, updated_at '
+            'FROM offline_lyrics WHERE track_id = ? LIMIT 1',
+            variables: [Variable.withString(trackId)],
+          )
+          .getSingleOrNull();
+      final hit =
+          row ??
+          ((normalizedKey != null && normalizedKey.isNotEmpty)
+              ? await attachedDatabase
+                    .customSelect(
+                      'SELECT track_id, normalized_key, synced_lrc, plain_lyrics, source, updated_at '
+                      'FROM offline_lyrics WHERE normalized_key = ? ORDER BY updated_at DESC LIMIT 1',
+                      variables: [Variable.withString(normalizedKey)],
+                    )
+                    .getSingleOrNull()
+              : null);
+      if (hit == null) return null;
+      return ExtendedLyricsCacheRow(
+        trackId: hit.read<String>('track_id'),
+        syncedLrc: hit.readNullable<String>('synced_lrc'),
+        plainLyrics: hit.readNullable<String>('plain_lyrics'),
+        source: hit.readNullable<String>('source'),
+        fetchedAtMs: hit.readNullable<int>('updated_at') ?? 0,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> saveOfflineLyrics({
+    required String trackId,
+    String? normalizedKey,
+    String? syncedLrc,
+    String? plainLyrics,
+    String? source,
+  }) async {
+    try {
+      await attachedDatabase.customStatement(
+        'INSERT OR REPLACE INTO offline_lyrics '
+        '(track_id, normalized_key, synced_lrc, plain_lyrics, source, updated_at) '
+        'VALUES (?, ?, ?, ?, ?, ?);',
+        [
+          trackId,
+          normalizedKey,
+          syncedLrc,
+          plainLyrics,
+          source,
+          DateTime.now().millisecondsSinceEpoch,
+        ],
+      );
+    } catch (_) {}
+  }
+
   Future<ExtendedLyricsCacheRow?> getCachedLyricsExtended(String trackId) async {
     try {
       final row = await attachedDatabase

@@ -3,8 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion';
 import { Radio, Check, Sparkles, ChevronUp, Music2, RefreshCcw, Settings, Zap, Download, Loader2 } from 'lucide-react';
 import { usePlayerStore, TrackAvailableSource, getTrackId } from '../../store/usePlayerStore';
 import { useUIStore } from '../../store/useUIStore';
+import { useOfflineModeStore } from '../../store/useOfflineModeStore';
 import { switchCurrentTrackSource, probeAvailableSources } from '../../hooks/useAudioPlayer';
-import { downloadTrackAsFlac, normalizeExternalAddonBaseUrl } from '../../lib/externalLosslessAddon';
+import {
+  downloadTrackAsFlac,
+  normalizeExternalAddonBaseUrl,
+  isLosslessAllowedByOutputPolicy,
+} from '../../lib/externalLosslessAddon';
 import {
   useDownloadProgressStore,
   getActiveDownloadForTrack,
@@ -22,17 +27,34 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     currentTrack,
     activeStreamSource,
     activeStreamIdentity,
+    verifiedAudioTelemetry,
     availableSourcesForCurrentTrack,
     preferredAudioProfile,
   } = usePlayerStore();
   const openSettingsModal = useUIStore((s) => s.openSettingsModal);
   const externalLosslessUrl = useUIStore((s) => s.externalLosslessUrl);
+  const losslessAddons = useUIStore((s) => s.losslessAddons);
   const externalLosslessQuality = useUIStore((s) => s.externalLosslessQuality);
-  const hasConfiguredLossless = Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
+  const losslessOutputPolicy = useUIStore((s) => s.losslessOutputPolicy);
+  const effectiveOfflineMode = useOfflineModeStore((s) => s.effectiveOfflineMode);
+  const hasConfiguredLossless = Boolean(
+    losslessOutputPolicy !== 'off' &&
+      ((Array.isArray(losslessAddons) &&
+        losslessAddons.some((a) => a.enabled && normalizeExternalAddonBaseUrl(a.url))) ||
+        normalizeExternalAddonBaseUrl(externalLosslessUrl))
+  );
+  const [outputSupportsLossless, setOutputSupportsLossless] = useState(true);
   const activeDownloads = useDownloadProgressStore((s) => s.activeDownloads);
   const downloadedFlacs = useDownloadProgressStore((s) => s.downloadedFlacs);
   const activeProgress = getActiveDownloadForTrack(activeDownloads, currentTrack);
   const localFlacMatch = matchLocalFlacEntry(currentTrack, downloadedFlacs);
+
+  useEffect(() => {
+    if (!isOpen || !hasConfiguredLossless) return;
+    isLosslessAllowedByOutputPolicy()
+      .then((ok) => setOutputSupportsLossless(ok))
+      .catch(() => {});
+  }, [isOpen, hasConfiguredLossless, losslessOutputPolicy]);
 
   // Close dropup when clicking outside
   useEffect(() => {
@@ -60,6 +82,8 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
     : isLocalFlac
     ? 'Local FLAC'
     : (activeStreamIdentity?.sourceLabel || activeStreamSource || 'YouTube Music');
+  const verifiedBadgeText =
+    verifiedAudioTelemetry?.displayBadge || null;
 
   const handleManualProbe = async (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -119,15 +143,20 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
 
   return (
     <div className={`relative ${className}`} ref={containerRef}>
-      {/* Trigger Button */}
+      {/* Trigger Button (Strict Monochrome + Decoder-Verified Quality Readout) */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-200 hover:scale-105 active:scale-95 cursor-pointer bg-white/10 hover:bg-white/15 text-emerald-300 border-emerald-500/30 select-none shadow-sm tracking-wide"
+        className="flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium border transition-all duration-200 hover:bg-white/15 active:scale-95 cursor-pointer bg-white/[0.07] text-zinc-200 border-white/15 select-none shadow-sm tracking-wide"
         title={isLiveRadio ? 'Live Radio Stream' : 'Audio Source & Available Services (Click to Switch)'}
       >
-        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+        <span className="w-1.5 h-1.5 rounded-full bg-zinc-300" />
         <span className="truncate max-w-[110px]">{currentDisplayLabel}</span>
-        <ChevronUp className={`w-3 h-3 text-emerald-400/80 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
+        {verifiedBadgeText && !isLiveRadio && (
+          <span className="hidden sm:inline text-[10px] text-zinc-400 font-mono truncate max-w-[125px]">
+            · {verifiedBadgeText}
+          </span>
+        )}
+        <ChevronUp className={`w-3 h-3 text-zinc-400 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`} />
       </button>
 
       {/* Upward Liquid Glass Popover */}
@@ -146,19 +175,24 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
           >
             {/* Header */}
             <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-              <div className="flex items-center gap-1.5">
-                <Radio className="w-3.5 h-3.5 text-emerald-400" />
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Radio className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
                 <span className="text-xs font-bold tracking-tight">Audio Sources</span>
+                {verifiedBadgeText && !isLiveRadio && (
+                  <span className="text-[10px] font-mono text-zinc-400 truncate">
+                    · {verifiedBadgeText}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1">
-                {!isLiveRadio && (
+                {!isLiveRadio && !effectiveOfflineMode && (
                   <button
                     onClick={handleManualProbe}
                     disabled={isProbing}
                     className="p-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
                     title="Check available sources for this song"
                   >
-                    <RefreshCcw className={`w-3 h-3 ${isProbing ? 'animate-spin text-emerald-400' : ''}`} />
+                    <RefreshCcw className={`w-3 h-3 ${isProbing ? 'animate-spin text-white' : ''}`} />
                   </button>
                 )}
                 <button
@@ -193,7 +227,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                 (() => {
                   const displayedSources = [...availableSourcesForCurrentTrack];
                   const addonIdx = displayedSources.findIndex((s) => s.id === 'lossless_addon');
-                  if (hasConfiguredLossless) {
+                  if (hasConfiguredLossless && !effectiveOfflineMode && outputSupportsLossless) {
                     const addonEntry: TrackAvailableSource = {
                       id: 'lossless_addon',
                       label: 'Lossless Server',
@@ -222,6 +256,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       (source.id === 'studio_hd' && (activeStreamSource === 'YouTube' || activeStreamSource === 'Studio HD' || activeStreamSource?.includes('YouTube'))) ||
                       (source.id === 'direct_320k' && activeStreamSource?.includes('JioSaavn')) ||
                       (source.id === 'lossless_addon' && activeStreamSource?.includes('Lossless')) ||
+                      (source.id === 'opensubsonic' && activeStreamSource?.includes('OpenSubsonic')) ||
                       (source.id === 'offline' && activeStreamSource?.includes('Offline')) ||
                       (source.id === 'soundcloud' && activeStreamSource?.includes('SoundCloud')) ||
                       (source.id === 'bandcamp' && activeStreamSource?.includes('Bandcamp')) ||
@@ -233,14 +268,14 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       onClick={() => handleSelectSource(source.id)}
                       className={`w-full flex items-center justify-between p-2 rounded-xl text-left transition-all cursor-pointer ${
                         isActive
-                          ? 'bg-emerald-500/15 border border-emerald-500/30 text-white'
+                          ? 'bg-white/15 border border-white/25 text-white'
                           : 'bg-white/[0.03] hover:bg-white/[0.08] border border-white/5 text-zinc-300 hover:text-white'
                       }`}
                     >
                       <div className="flex items-center gap-2 min-w-0">
                         <div
                           className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                            isActive ? 'bg-emerald-500/20 text-emerald-400' : 'bg-white/10 text-zinc-400'
+                            isActive ? 'bg-white/20 text-white' : 'bg-white/10 text-zinc-400'
                           }`}
                         >
                           {source.id === 'direct_320k' ? (
@@ -256,7 +291,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                       </div>
 
                       <div className="flex items-center gap-1.5 shrink-0 ml-2">
-                        {isActive && <Check className="w-3.5 h-3.5 text-emerald-400" />}
+                        {isActive && <Check className="w-3.5 h-3.5 text-white" />}
                       </div>
                     </button>
                   );
@@ -319,7 +354,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
             </div>
 
             {/* Download FLAC Action (Visible When External Server Is Configured) */}
-            {!isLiveRadio && !isLocalFlac && hasConfiguredLossless && (
+            {!isLiveRadio && !isLocalFlac && !effectiveOfflineMode && hasConfiguredLossless && (
               <div className="mt-2 pt-2 border-t border-white/10">
                 <button
                   type="button"
@@ -328,17 +363,17 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                   title="Download this track in FLAC to your Downloads folder"
                   className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer disabled:opacity-65 ${
                     flacStatus === 'saved'
-                      ? 'bg-emerald-500/20 border border-emerald-500/35 text-emerald-300'
-                      : 'bg-cyan-500/12 hover:bg-cyan-500/22 border border-cyan-400/25 text-cyan-200'
+                      ? 'bg-white/15 border border-white/25 text-white'
+                      : 'bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-100'
                   }`}
                 >
                   <span className="flex items-center gap-2">
                     {flacStatus === 'downloading' ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-300" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-zinc-300" />
                     ) : flacStatus === 'saved' ? (
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      <Check className="w-3.5 h-3.5 text-white" />
                     ) : (
-                      <Download className="w-3.5 h-3.5 text-cyan-300" />
+                      <Download className="w-3.5 h-3.5 text-zinc-300" />
                     )}
                     <span>
                       {flacStatus === 'downloading' || activeProgress?.kind === 'flac'
@@ -350,7 +385,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                         : 'Download FLAC'}
                     </span>
                   </span>
-                  <span className="text-[10px] font-medium text-white/50">FLAC</span>
+                  <span className="text-[10px] font-medium text-zinc-400">FLAC</span>
                 </button>
               </div>
             )}
@@ -363,7 +398,7 @@ export function AudioSourceSwitcher({ className = '' }: { className?: string }) 
                   setIsOpen(false);
                   openSettingsModal();
                 }}
-                className="text-emerald-400 hover:underline cursor-pointer font-medium"
+                className="text-zinc-200 hover:underline cursor-pointer font-medium"
               >
                 Settings
               </button>

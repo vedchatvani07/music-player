@@ -48,6 +48,7 @@ import { ZigzagProgressBar } from '../../components/ui/ZigzagProgressBar';
 import { FluidWavyProgressBar } from '../../components/ui/FluidWavyProgressBar';
 import { EqualizerModal } from '../../components/audio/EqualizerModal';
 import { SleepTimerModal } from '../../components/audio/SleepTimerModal';
+import { SleepTimerControl } from '../../components/audio/SleepTimerControl';
 import { fetchFastItunesArtwork, getCachedArtwork } from '../../lib/itunes';
 import { rememberAlbumMetadata } from '../../lib/albumNavigationCache';
 import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
@@ -69,11 +70,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
   const menuRef = useRef<HTMLDivElement>(null);
 
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
-  const {
-    isActive: isSleepTimerActive,
-    remainingSeconds: sleepTimerSeconds,
-    toggleModal: toggleSleepTimerModal,
-  } = useSleepTimerStore();
+  const isSleepTimerActive = useSleepTimerStore((s) => s.isActive);
   const {
     openPlaylistModal,
     previousPath,
@@ -768,8 +765,10 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
               <span className="font-semibold text-[11px]">
                 {transitionMode === 'off' || crossfadeDuration === 0
                   ? 'Fade Off'
+                  : transitionMode === 'solstice'
+                  ? 'Solstice'
                   : transitionMode === 'timed'
-                  ? `Fade ${crossfadeDuration}s`
+                  ? `Crossfade ${crossfadeDuration}s`
                   : 'Osmosis'}
               </span>
               {(isEqEnabled || isSleepTimerActive) && (
@@ -807,8 +806,10 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                         <p className="text-[10px] text-zinc-400">
                           {transitionMode === 'off' || crossfadeDuration === 0
                             ? 'Off · Instant gapless switches'
+                            : transitionMode === 'solstice'
+                            ? 'Solstice · On-device beat & vocal mix'
                             : transitionMode === 'timed'
-                            ? `Fade · Fixed ${crossfadeDuration}s overlap`
+                            ? `Crossfade · Fixed ${crossfadeDuration}s overlap`
                             : `Beat & album-aware (${crossfadeDuration}s max)`}
                         </p>
                       </div>
@@ -821,12 +822,13 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                         </button>
                       )}
                     </div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/40 border border-white/10">
+                    <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-black/40 border border-white/10">
                       {(
                         [
                           { id: 'off', label: 'Off' },
-                          { id: 'timed', label: 'Fade' },
+                          { id: 'timed', label: 'Crossfade' },
                           { id: 'osmosis', label: 'Osmosis' },
+                          { id: 'solstice', label: 'Solstice' },
                         ] as const
                       ).map((opt) => (
                         <button
@@ -834,9 +836,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                           onClick={() => setTransitionMode(opt.id)}
                           className={`py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
                             transitionMode === opt.id
-                              ? opt.id === 'osmosis'
-                                ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
-                                : 'bg-white/15 text-white'
+                              ? 'bg-white/15 text-white'
                               : 'text-zinc-400 hover:text-white'
                           }`}
                         >
@@ -888,29 +888,7 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
                     </button>
                   </div>
 
-                  {/* Sleep Timer */}
-                  <div className="flex items-center justify-between p-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] transition-colors">
-                    <div>
-                      <p className="text-xs font-semibold text-white">Sleep Timer</p>
-                      <p className="text-[10px] text-zinc-400">
-                        {isSleepTimerActive
-                          ? `${Math.floor(sleepTimerSeconds / 60)}:${(sleepTimerSeconds % 60).toString().padStart(2, '0')} remaining`
-                          : 'Smooth audio fadeout'}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => {
-                        setIsAudioFxOpen(false);
-                        toggleSleepTimerModal();
-                      }}
-                      className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
-                        isSleepTimerActive ? 'bg-cyan-500/20 text-cyan-300' : 'bg-white/10 hover:bg-white/20 text-white'
-                      }`}
-                      title="Set Sleep Timer"
-                    >
-                      <Moon className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+
                 </motion.div>
               )}
             </AnimatePresence>
@@ -940,6 +918,9 @@ export function PlayerBar({ forceShow = false, cinemaMode = false }: PlayerBarPr
               <Mic2 className="w-4.5 h-4.5" />
             </Link>
           )}
+
+          {/* Sleep Timer (monochrome icon + popover + pill) */}
+          <SleepTimerControl compact />
 
           {/* Playback Queue Drawer */}
           <button

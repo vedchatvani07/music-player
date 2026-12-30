@@ -699,6 +699,7 @@ export const AuroEdgeCanvas: React.FC<AuroEdgeCanvasProps> = ({ className, exter
       const render2d = (now: number) => {
         if (!isRunning) return;
         rafId = requestAnimationFrame(render2d);
+        if (typeof document !== 'undefined' && document.documentElement.dataset.queuePanel === 'open') return;
         if (!ctx2d) return;
 
         const dt = Math.min((now - stateRef.current.lastTime) / 1000, 0.1);
@@ -953,6 +954,10 @@ export const AuroEdgeCanvas: React.FC<AuroEdgeCanvasProps> = ({ className, exter
     const render = (now: number) => {
       if (!isRunning) return;
       rafId = requestAnimationFrame(render);
+      if (typeof document !== 'undefined' && document.documentElement.dataset.queuePanel === 'open') {
+        stateRef.current.lastTime = now;
+        return;
+      }
 
       const dt = Math.min((now - stateRef.current.lastTime) / 1000, 0.1);
       stateRef.current.lastTime = now;

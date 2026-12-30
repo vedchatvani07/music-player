@@ -9,20 +9,23 @@ import 'audio_provider.dart';
 /// Pure Dart JioSaavn music search and stream resolver with DES-ECB decryption.
 class JioSaavnProvider implements AudioSourceProvider {
   JioSaavnProvider({Dio? dio})
-    : _dio =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: _fastTimeout,
-              receiveTimeout: _fastTimeout,
-              headers: const {
-                'Connection': 'keep-alive',
-                'Referer': 'https://www.jiosaavn.com/',
-              },
-            ),
-          );
+    : _hasExplicitDio = dio != null,
+      _dio = dio ?? _createDio();
 
-  static const Duration _fastTimeout = Duration(seconds: 4);
+  static Dio _createDio() => Dio(
+    BaseOptions(
+      connectTimeout: _fastTimeout,
+      receiveTimeout: _fastTimeout,
+      headers: const {
+        'Connection': 'keep-alive',
+        'Referer': 'https://www.jiosaavn.com/',
+      },
+    ),
+  );
+
+  static const Duration _fastTimeout = Duration(seconds: 6);
+  static const String _streamUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36';
   static const Duration _streamCacheTtl = Duration(minutes: 30);
   static const String _apiUrl = 'https://www.jiosaavn.com/api.php';
   static const String _desKeyAscii = '38346591';
@@ -39,9 +42,27 @@ class JioSaavnProvider implements AudioSourceProvider {
     '8d',
   ];
 
-  final Dio _dio;
+  final bool _hasExplicitDio;
+  Dio _dio;
   final Map<String, _CachedJioSaavnStream> _resolvedCache = {};
   final Map<String, _CachedEncryptedMedia> _searchEncryptedCache = {};
+
+  /// Drops dead keep-alive sockets and evicts all cached stream URLs.
+  void resetNetworkTransport() {
+    if (!_hasExplicitDio) {
+      try {
+        _dio.close(force: true);
+      } catch (_) {}
+      _dio = _createDio();
+    }
+    _resolvedCache.clear();
+    _searchEncryptedCache.clear();
+  }
+
+  /// JioSaavn has no provider-wide cooldown; clears transient caches.
+  void clearCooldowns() {
+    _resolvedCache.clear();
+  }
 
   @override
   String get sourceKey => 'jiosaavn';
@@ -299,7 +320,7 @@ class JioSaavnProvider implements AudioSourceProvider {
             isLocal: false,
             format: 'm4a',
             bitrateKbps: bitrate,
-            headers: const <String, String>{},
+            headers: const <String, String>{'User-Agent': _streamUserAgent},
             source: sourceKey,
           );
           _cacheResolvedStream(cacheKey, stream, now);
@@ -380,7 +401,7 @@ class JioSaavnProvider implements AudioSourceProvider {
         isLocal: false,
         format: 'm4a',
         bitrateKbps: bitrate,
-        headers: const <String, String>{},
+        headers: const <String, String>{'User-Agent': _streamUserAgent},
         source: sourceKey,
       );
       _cacheResolvedStream(cacheKey, stream, now);

@@ -1,6 +1,6 @@
 import type { Track } from '../store/usePlayerStore';
 
-export type TransitionMode = 'off' | 'timed' | 'osmosis';
+export type TransitionMode = 'off' | 'timed' | 'osmosis' | 'solstice';
 
 export interface OsmosisPlan {
   useCrossfade: boolean;
@@ -73,6 +73,8 @@ export function analyzeOsmosisTransition(params: {
 
   const clampedTimed = Math.max(1, Math.min(15, Math.round(timedCrossfadeSeconds || 5)));
 
+  // Mobile parity: same-album consecutive tracks still get refined beat-aligned crossfade.
+  // (Mobile passes sameAlbumConsecutive: false, so doNoHarmSameAlbum is not emitted.)
   if (mode === 'timed') {
     return {
       useCrossfade: true,

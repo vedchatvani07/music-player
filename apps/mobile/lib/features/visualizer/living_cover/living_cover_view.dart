@@ -13,6 +13,7 @@ import '../../../audio/audio_providers.dart';
 import '../../../audio/audio_telemetry.dart';
 import '../../../core/color/palette_extractor.dart';
 import '../../../data/models/audio_telemetry_frame.dart';
+import '../../../widgets/track_artwork.dart';
 import 'living_cover_painter.dart';
 
 /// 6-Layer Impeller Living Cover renderer wrapped in a single `RepaintBoundary`
@@ -26,6 +27,7 @@ class LivingCoverView extends ConsumerStatefulWidget {
     this.paletteOverride,
     this.artworkImageOverride,
     this.blurOnDecode = true,
+    this.paused = false,
   });
 
   final String? artworkUrlOverride;
@@ -34,6 +36,7 @@ class LivingCoverView extends ConsumerStatefulWidget {
   final ExtractedPalette? paletteOverride;
   final ui.Image? artworkImageOverride;
   final bool blurOnDecode;
+  final bool paused;
 
   @override
   LivingCoverViewState createState() => LivingCoverViewState();
@@ -68,6 +71,9 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _isForeground =
+        (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
+        AppLifecycleState.resumed;
     _ticker = createTicker(_onTick);
     _telemetryRef = ref.read(audioTelemetryProvider);
     _latestFrame = widget.telemetryOverride ?? _telemetryRef!.currentFrame;
@@ -86,6 +92,9 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
   @override
   void didUpdateWidget(covariant LivingCoverView oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.paused != oldWidget.paused) {
+      _syncTickerLifecycle();
+    }
     if (widget.telemetryOverride != null) {
       _latestFrame = widget.telemetryOverride!;
     }
@@ -127,7 +136,7 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
   }
 
   void _syncTickerLifecycle() {
-    if (!_isForeground || !_isRouteVisible || _reducedMotion) {
+    if (widget.paused || !_isForeground || !_isRouteVisible || _reducedMotion) {
       _stopTicker();
       return;
     }
@@ -205,7 +214,10 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
       }
       await _installDecodedImage(url, sharp, cloneForOwner: false);
     } catch (_) {
-      // Preserve ambient blobs gracefully on missing/offline artwork.
+      // Allow retry if the next build/toggle happens after a transient error.
+      if (_loadedArtworkUrl == url) {
+        _loadedArtworkUrl = null;
+      }
     }
   }
 
@@ -283,14 +295,36 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
 
   Future<Uint8List?> _fetchArtworkBytes(String source) async {
     if (source.startsWith('http://') || source.startsWith('https://')) {
-      final dio = ref.read(sharedDioProvider);
-      final resp = await dio.get<List<int>>(
-        source,
-        options: Options(responseType: ResponseType.bytes),
+      try {
+        final dio = ref.read(sharedDioProvider);
+        final resp = await dio.get<List<int>>(
+          source,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = resp.data;
+        if (data != null && data.isNotEmpty) {
+          return Uint8List.fromList(data);
+        }
+      } catch (_) {
+        // Retry once with an isolated short-lived Dio if sharedDio had a dead socket.
+      }
+      final fresh = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 5),
+          receiveTimeout: const Duration(seconds: 6),
+        ),
       );
-      final data = resp.data;
-      if (data == null || data.isEmpty) return null;
-      return Uint8List.fromList(data);
+      try {
+        final resp = await fresh.get<List<int>>(
+          source,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = resp.data;
+        if (data == null || data.isEmpty) return null;
+        return Uint8List.fromList(data);
+      } finally {
+        fresh.close(force: true);
+      }
     }
     final path = source.startsWith('file://')
         ? Uri.parse(source).toFilePath()
@@ -305,7 +339,15 @@ class LivingCoverViewState extends ConsumerState<LivingCoverView>
     final track = widget.artworkUrlOverride != null
         ? null
         : ref.watch(currentTrackProvider.select((v) => v.valueOrNull));
+    final localCover = track == null
+        ? null
+        : LocalArtworkIndex.lookup(
+            track.id,
+            title: track.title,
+            artist: track.artist,
+          );
     final upgradedUrl = widget.artworkUrlOverride ??
+        localCover ??
         (track == null
             ? null
             : (ref.watch(upgradedTrackArtworkProvider(track)).valueOrNull ??

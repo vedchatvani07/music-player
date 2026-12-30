@@ -15,6 +15,14 @@ import {
 import { LyricsPayload } from '../types/lyrics';
 import { LyricTimeline, PlaybackSnapshot } from './types';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
+import { computeInstrumentalGaps } from '../lib/ttmlKaraoke';
+import { LYRICS_SOURCE_LABELS } from '../lib/lyricsWaterfall';
+import {
+  KaraokeLineContent,
+  BackingVocals,
+  InstrumentalGapDots,
+  karaokeAlignClasses,
+} from './KaraokeLineContent';
 import { getLyricStyle, getSpiderManEra } from './styles';
 import { LyricStylePicker } from './LyricStylePicker';
 import { useLyricsStyleStore } from './useLyricsStyleStore';
@@ -92,6 +100,8 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
     viewMode,
     setViewMode,
     timingOffsets,
+    nudgeTimingOffset,
+    resetTimingOffset,
     setCinemaFullscreen,
     resolveStyleForTrack,
   } = useLyricsStyleStore();
@@ -193,7 +203,20 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
             endMs: (idx + 1) * 4000,
             words: [],
             clusters: [],
+            bg: [] as string[],
+            align: 'center' as const,
           }));
+
+    const instrumentalGaps = computeInstrumentalGaps(
+      linesToRender.map((l) => ({ startMs: l.startMs, endMs: l.endMs }))
+    );
+    const gapAfter = new Map<number, (typeof instrumentalGaps)[number]>();
+    instrumentalGaps.forEach((gap) => gapAfter.set(gap.afterLineIndex, gap));
+    const audioMs = Math.round(currentTimeRef.current * 1000) + Math.round(timingOffset * 1000);
+    const activeGap = instrumentalGaps.find((g) => audioMs >= g.startMs && audioMs < g.endMs) || null;
+    const activeGapProgress = activeGap
+      ? Math.max(0, Math.min(1, (audioMs - activeGap.startMs) / Math.max(1, activeGap.durationMs)))
+      : null;
 
     if (linesToRender.length === 0) {
       return (
@@ -227,10 +250,13 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
           WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 12%, black 88%, transparent 100%)',
         }}
       >
-        {snapshot.isInstrumental && snapshot.activeLineIndex === -1 && (
-          <div className="py-2 px-4 rounded-full bg-white/[0.05] border border-white/10 text-white/60 text-xs font-medium tracking-wide flex items-center gap-2 animate-pulse my-2">
-            <Music2 className="w-3.5 h-3.5 text-white/60" />
-            <span>Instrumental Intro</span>
+        {gapAfter.has(-1) && (
+          <div className="w-full max-w-xl self-center">
+            <InstrumentalGapDots
+              compact
+              active={activeGap?.afterLineIndex === -1}
+              progress={activeGap?.afterLineIndex === -1 ? activeGapProgress : null}
+            />
           </div>
         )}
 
@@ -239,6 +265,9 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
           const effectiveCenterIdx = snapshot.activeLineIndex >= 0 ? snapshot.activeLineIndex : 0;
           const distance = Math.abs(idx - effectiveCenterIdx);
           const isPast = idx < effectiveCenterIdx;
+          const align = karaokeAlignClasses(line.align);
+          const gap = gapAfter.get(idx);
+          const gapActive = Boolean(gap && activeGap && activeGap.afterLineIndex === idx);
 
           let blurClass = '';
           if (!isActive) {
@@ -247,22 +276,39 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
           }
 
           return (
-            <div
-              key={line.id || idx}
-              ref={(el) => {
-                lineRefs.current[idx] = el;
-              }}
-              onClick={() => onSeek && onSeek(line.startMs / 1000)}
-              className={`w-full max-w-xl text-center cursor-pointer transition-[transform,opacity,filter] duration-500 ease-out transform-gpu py-1.5 px-4 font-bold tracking-tight text-2xl sm:text-3xl ${
-                isActive
-                  ? 'scale-[1.04] -translate-y-0.5 opacity-100 text-white drop-shadow-[0_4px_20px_rgba(255,255,255,0.22)]'
-                  : isPast
-                  ? `scale-[0.97] translate-y-1 opacity-30 hover:opacity-65 text-zinc-500 ${blurClass}`
-                  : `scale-[0.96] translate-y-1.5 opacity-25 hover:opacity-65 text-zinc-500 ${blurClass}`
-              }`}
-            >
-              {line.text}
-            </div>
+            <React.Fragment key={line.id || idx}>
+              <div
+                ref={(el) => {
+                  lineRefs.current[idx] = el;
+                }}
+                onClick={() => onSeek && onSeek(line.startMs / 1000)}
+                className={`w-full max-w-xl ${align.self} ${align.text} cursor-pointer transition-[transform,opacity,filter] duration-500 ease-out transform-gpu py-1.5 px-4 font-bold tracking-tight text-2xl sm:text-3xl ${
+                  isActive
+                    ? 'scale-[1.04] -translate-y-0.5 opacity-100 text-white drop-shadow-[0_4px_20px_rgba(255,255,255,0.22)]'
+                    : isPast
+                    ? `scale-[0.97] translate-y-1 opacity-30 hover:opacity-65 text-zinc-500 ${blurClass}`
+                    : `scale-[0.96] translate-y-1.5 opacity-25 hover:opacity-65 text-zinc-500 ${blurClass}`
+                }`}
+              >
+                <KaraokeLineContent line={line} isActive={isActive} currentMs={audioMs} />
+                {line.bg && line.bg.length > 0 && (
+                  <BackingVocals
+                    lines={line.bg}
+                    align={line.align}
+                    className={`mt-0.5 ${isActive ? '' : 'opacity-70'}`}
+                  />
+                )}
+              </div>
+              {gap && (
+                <div className={`w-full max-w-xl ${align.self}`}>
+                  <InstrumentalGapDots
+                    compact
+                    active={gapActive}
+                    progress={gapActive ? activeGapProgress : null}
+                  />
+                </div>
+              )}
+            </React.Fragment>
           );
         })}
       </div>
@@ -377,6 +423,55 @@ export const AnimatedLyricsStage: React.FC<AnimatedLyricsStageProps> = ({
           </LyricsErrorBoundary>
         )}
       </div>
+
+      {/* Subtle attribution + +/-0.5s sync offset footer */}
+      {(hasLyrics || (lyricsData as any)?.source) && (
+        <div className="shrink-0 relative z-20 border-t border-white/[0.08] px-3 py-1.5 flex items-center justify-between gap-3 text-[11px] text-white/45">
+          <span className="truncate">
+            {(() => {
+              const labels: Record<string, string> = LYRICS_SOURCE_LABELS as unknown as Record<string, string>;
+              const src = (lyricsData as any)?.source as string | undefined;
+              const submitter = (lyricsData as any)?.submitter as string | undefined;
+              if (!src) return '';
+              const label = labels[src] || src;
+              return `Source: ${label}${submitter ? ` · ${submitter}` : ''}`;
+            })()}
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => nudgeTimingOffset(trackId, -0.5)}
+              disabled={timingOffset <= -3}
+              title="Sync lyrics -0.5s"
+              className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/60 hover:text-white disabled:opacity-30 text-[11px] cursor-pointer"
+            >
+              -0.5s
+            </button>
+            <span className="min-w-[46px] text-center tabular-nums text-white/50">
+              {timingOffset > 0 ? '+' : ''}{timingOffset.toFixed(1)}s
+            </span>
+            <button
+              type="button"
+              onClick={() => nudgeTimingOffset(trackId, 0.5)}
+              disabled={timingOffset >= 3}
+              title="Sync lyrics +0.5s"
+              className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/60 hover:text-white disabled:opacity-30 text-[11px] cursor-pointer"
+            >
+              +0.5s
+            </button>
+            {timingOffset !== 0 && (
+              <button
+                type="button"
+                onClick={() => resetTimingOffset(trackId)}
+                title="Reset sync offset"
+                className="px-2 py-0.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-white/60 hover:text-white text-[11px] cursor-pointer"
+              >
+                Reset
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 4. Full-Window Portal LyricStylePicker */}
       <LyricStylePicker

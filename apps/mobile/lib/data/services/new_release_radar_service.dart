@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import '../../core/system/offline_mode_controller.dart';
 import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
@@ -246,6 +247,10 @@ class NewReleaseRadarService {
           }
         } catch (_) {}
       }
+    }
+
+    if (OfflineGuard.isActive) {
+      return const <NewReleaseEntry>[];
     }
 
     final results = await Future.wait(

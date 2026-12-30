@@ -19,6 +19,8 @@ import 'package:mobile/data/models/download_item.dart';
 import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/innertube_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/features/jam/wavelength_sheet.dart';
 import 'package:mobile/screens/home_screen.dart';
@@ -167,7 +169,7 @@ void main() {
       final db = AppDatabase(NativeDatabase.memory());
       addTearDown(db.close);
 
-      expect(db.schemaVersion, equals(3));
+      expect(db.schemaVersion, equals(4));
 
       final cols = await db.customSelect('PRAGMA table_info(playlists);').get();
       expect(
@@ -424,6 +426,21 @@ void main() {
             currentTrackProvider.overrideWith((ref) => Stream<Track?>.value(null)),
             playbackStateProvider.overrideWith((ref) => Stream.value(PlaybackState())),
             completedDownloadIdsProvider.overrideWith((ref) => const <String>{}),
+            favoritesStreamProvider.overrideWith((ref) => Stream.value(const <Track>[])),
+            usernameProvider.overrideWith((ref) async => ''),
+            freshFindsProvider.overrideWith(
+              (ref) async => const FreshFindsStateResult(
+                tracks: [],
+                onboardingLanguages: ['English'],
+                languagePills: ['English'],
+                activeLanguage: 'English',
+                availableGenres: [FreshFindsGenre.mix],
+                activeGenre: FreshFindsGenre.mix,
+              ),
+            ),
+            newReleaseRadarProvider.overrideWith(
+              (ref) async => const <NewReleaseEntry>[],
+            ),
           ],
           child: const MaterialApp(home: HomeScreen()),
         ),

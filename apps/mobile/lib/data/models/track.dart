@@ -52,6 +52,9 @@ class Track {
     this.localPath,
     this.language,
     this.createdAt,
+    this.releaseYear,
+    this.albumId,
+    this.isrc,
   });
 
   final String id;
@@ -61,12 +64,22 @@ class Track {
   final int durationMs;
   final String? artworkUrl;
 
-  /// `'youtube' | 'jiosaavn' | 'soundcloud' | 'addon' | 'local' | 'spotify_import'`
+  /// `'youtube' | 'jiosaavn' | 'soundcloud' | 'addon' | 'opensubsonic' | 'local' | 'spotify_import'`
   final String source;
   final String sourceId;
   final String? localPath;
   final String? language;
   final DateTime? createdAt;
+
+  /// Verified or metadata release year (used by Fresh Finds pre-2000 gate and
+  /// Listening Insights eras). Never set from guesses.
+  final int? releaseYear;
+
+  /// Optional YouTube Music album browse id parsed from search metadata.
+  final String? albumId;
+
+  /// Optional ISRC identifier when known from addon/lyrics/importer metadata.
+  final String? isrc;
 
   Track copyWith({
     String? id,
@@ -83,6 +96,10 @@ class Track {
     bool clearLocalPath = false,
     String? language,
     DateTime? createdAt,
+    int? releaseYear,
+    bool clearReleaseYear = false,
+    String? albumId,
+    String? isrc,
   }) {
     return Track(
       id: id ?? this.id,
@@ -96,6 +113,9 @@ class Track {
       localPath: clearLocalPath ? null : (localPath ?? this.localPath),
       language: language ?? this.language,
       createdAt: createdAt ?? this.createdAt,
+      releaseYear: clearReleaseYear ? null : (releaseYear ?? this.releaseYear),
+      albumId: albumId ?? this.albumId,
+      isrc: isrc ?? this.isrc,
     );
   }
 
@@ -111,6 +131,9 @@ class Track {
     'localPath': localPath,
     'language': language,
     'createdAt': createdAt?.toIso8601String(),
+    'releaseYear': releaseYear,
+    'albumId': albumId,
+    if (isrc != null) 'isrc': isrc,
   };
 
   factory Track.fromJson(Map<String, dynamic> json) {
@@ -128,6 +151,9 @@ class Track {
       createdAt: json['createdAt'] != null
           ? DateTime.tryParse(json['createdAt'] as String)
           : null,
+      releaseYear: (json['releaseYear'] as num?)?.toInt(),
+      albumId: json['albumId'] as String?,
+      isrc: json['isrc'] as String?,
     );
   }
 
@@ -173,6 +199,12 @@ class ResolvedStream {
     this.expiresAt,
     this.headers = const <String, String>{},
     this.resolvedFromTier = 'network',
+    this.claimedFormat,
+    this.claimedBitrateKbps,
+    this.sampleRateHz,
+    this.bitDepth,
+    this.channels,
+    this.contentLengthBytes,
   }) : assert(uri != '', 'ResolvedStream uri cannot be empty');
 
   /// Remote HTTPS URL or local filesystem path.
@@ -186,14 +218,55 @@ class ResolvedStream {
   final String source;
   final Map<String, String> headers;
 
-  /// Diagnostic tier tag for internal routing tests: `'tier2_download' | 'tier1_cache' | 'local' | 'addon' | 'network'`.
+  /// Diagnostic tier tag for internal routing tests: `'tier2_download' | 'tier1_cache' | 'local' | 'addon' | 'opensubsonic' | 'network'`.
   final String resolvedFromTier;
+
+  /// Source-claimed vs verified audio stream properties.
+  final String? claimedFormat;
+  final int? claimedBitrateKbps;
+  final int? sampleRateHz;
+  final int? bitDepth;
+  final int? channels;
+  final int? contentLengthBytes;
+
+  /// True strictly when the actual resolved stream format is a lossless codec
+  /// (and was not downgraded onto compressed lossy audio).
+  bool get isVerifiedLossless {
+    final f = format.trim().toLowerCase();
+    const losslessCodecs = {'flac', 'alac', 'wav', 'aiff', 'dsd', 'dsf', 'dff'};
+    if (!losslessCodecs.contains(f)) return false;
+    // Never advertise lossless on lossy YouTube / JioSaavn compressed cuts.
+    final src = source.trim().toLowerCase();
+    if (src == 'youtube' || src == 'jiosaavn' || src == 'soundcloud') {
+      return false;
+    }
+    return true;
+  }
+
+  /// True if the source claimed lossless/high-res but the actual stream resolved
+  /// to a compressed lossy format or materially lower spec.
+  bool get isFormatDowngraded {
+    final cf = claimedFormat?.trim().toLowerCase();
+    const losslessCodecs = {'flac', 'alac', 'wav', 'aiff'};
+    if (cf != null && losslessCodecs.contains(cf) && !isVerifiedLossless) {
+      return true;
+    }
+    return false;
+  }
 
   String? get url => isLocal ? null : uri;
   String? get filePath => isLocal ? uri : null;
 
   bool get isExpired =>
       expiresAt != null && DateTime.now().isAfter(expiresAt!);
+
+  /// Codec label for badges: `OPUS` for WebM/Opus, `M4A` for AAC/MP4.
+  String get codecLabel {
+    final f = format.trim().toLowerCase();
+    if (f == 'opus' || f == 'webm') return 'OPUS';
+    if (f == 'm4a' || f == 'aac' || f == 'mp4') return 'M4A';
+    return f.toUpperCase();
+  }
 
   ResolvedStream copyWith({
     String? uri,
@@ -204,6 +277,11 @@ class ResolvedStream {
     String? source,
     Map<String, String>? headers,
     String? resolvedFromTier,
+    String? claimedFormat,
+    int? claimedBitrateKbps,
+    int? sampleRateHz,
+    int? bitDepth,
+    int? channels,
   }) {
     return ResolvedStream(
       uri: uri ?? this.uri,
@@ -214,6 +292,11 @@ class ResolvedStream {
       source: source ?? this.source,
       headers: headers ?? this.headers,
       resolvedFromTier: resolvedFromTier ?? this.resolvedFromTier,
+      claimedFormat: claimedFormat ?? this.claimedFormat,
+      claimedBitrateKbps: claimedBitrateKbps ?? this.claimedBitrateKbps,
+      sampleRateHz: sampleRateHz ?? this.sampleRateHz,
+      bitDepth: bitDepth ?? this.bitDepth,
+      channels: channels ?? this.channels,
     );
   }
 }

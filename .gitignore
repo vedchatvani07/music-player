@@ -40,6 +40,21 @@ apps/desktop/src-tauri/backend/
 apps/desktop/assigned
 apps/desktop/eqInputGain
 
+# ── Flutter / Android / iOS Local Caches & Props ─────────────────────────────
+apps/mobile/android/.gradle/
+apps/mobile/ios/Pods/
+apps/mobile/ios/.symlinks/
+apps/mobile/ios/Flutter/ephemeral/
+apps/mobile/android/local.properties
+
+# ── Large ML Models & Windows Native Binaries (handled gracefully by CI) ────
+*.onnx
+apps/desktop/src-tauri/resources/*.dll
+apps/desktop/src-tauri/resources/**/*.dll
+apps/desktop/src-tauri/resources/*.onnx
+apps/desktop/src-tauri/resources/**/*.onnx
+apps/mobile/assets/models/*.onnx
+
 # ── Executables, Installers & Binaries ─────────────────────────────────────────
 *.exe
 *.msi
@@ -129,7 +144,10 @@ GSD-STYLE.md
 MELO_exe_document.md
 PROJECT_RULES.md
 design.md
+melo_*_review*.md
+mel_bitchord_feature_blueprint.md
 LastWave-Native-main/
+_reference/
 _references/
 adapters/
 scratch/

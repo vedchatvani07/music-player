@@ -26,6 +26,7 @@ import 'package:mobile/data/providers/innertube_provider.dart';
 import 'package:mobile/data/providers/jiosaavn_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
 import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/features/player/depth_lyrics_view.dart';
 import 'package:mobile/screens/home_screen.dart';
@@ -43,6 +44,12 @@ class _MemTokenStore implements SecureTokenStore {
   Future<String?> read(String key) async => _initialSession;
   @override
   Future<void> write(String key, String value) async => _initialSession = value;
+}
+
+class _FakeLibraryDao extends Fake implements LibraryDao {
+  @override
+  Stream<List<Track>> watchPlaylistTracks(String playlistId) =>
+      Stream.value(const <Track>[]);
 }
 
 class _NoopCacheManager extends Fake implements CacheManager {
@@ -218,7 +225,6 @@ void main() {
       'creating collab immediately persists meta and shows Collab · 1 pill on PlaylistScreen and LibraryScreen',
       (tester) async {
         final db = AppDatabase(NativeDatabase.memory());
-        addTearDown(() async => db.close());
 
         await db.libraryDao.upsertPlaylist(
           id: 'pl_local_1',
@@ -245,11 +251,13 @@ void main() {
           libraryDao: db.libraryDao,
         );
 
-        final created = await collabSvc.createCollabPlaylist(
-          name: 'Late Night Indie',
-          playlistId: 'pl_local_1',
+        final created = await tester.runAsync(
+          () => collabSvc.createCollabPlaylist(
+            name: 'Late Night Indie',
+            playlistId: 'pl_local_1',
+          ),
         );
-        expect(created.ok, isTrue);
+        expect(created!.ok, isTrue);
 
         final localMeta = await db.libraryDao.getPlaylistCollabMeta('pl_local_1');
         expect(localMeta.collabId, 'pl_local_1');
@@ -257,6 +265,8 @@ void main() {
         expect(localMeta.collabStatus, 'active');
         expect(localMeta.inviteCode, 'ABC123');
         expect(localMeta.hasActiveCollab, isTrue);
+        final localMetaMap =
+            await db.libraryDao.getAllPlaylistCollabMeta();
 
         final signedInController = CloudSyncController(
           service: cloudSync,
@@ -287,6 +297,7 @@ void main() {
           ProviderScope(
             overrides: [
               appDatabaseProvider.overrideWithValue(db),
+              libraryDaoProvider.overrideWithValue(_FakeLibraryDao()),
               cloudSyncServiceProvider.overrideWithValue(cloudSync),
               cloudSyncControllerProvider.overrideWith(
                 (ref) => signedInController,
@@ -297,6 +308,46 @@ void main() {
               deviceOfflineProvider.overrideWith((_) => Stream.value(false)),
               downloadsListProvider.overrideWith(
                 (ref) => Stream.value(const <DownloadItem>[]),
+              ),
+              playlistsStreamProvider.overrideWith(
+                (ref) => Stream.value([
+                  PlaylistRow(
+                    id: 'pl_local_1',
+                    name: 'Late Night Indie',
+                    createdAt: DateTime.fromMillisecondsSinceEpoch(1000),
+                    updatedAt: DateTime.fromMillisecondsSinceEpoch(1000),
+                  ),
+                ]),
+              ),
+              favoritesStreamProvider.overrideWith(
+                (ref) => Stream.value(const <Track>[]),
+              ),
+              mostPlayedTracksProvider.overrideWith(
+                (ref) => Stream.value(const <Track>[]),
+              ),
+              recentlyAddedTracksProvider.overrideWith(
+                (ref) async => const <Track>[],
+              ),
+              localTracksStreamProvider.overrideWith(
+                (ref) => Stream.value(const <Track>[]),
+              ),
+              favoriteArtistsStreamProvider.overrideWith(
+                (ref) => Stream.value(const []),
+              ),
+              localCollabMetaProvider.overrideWith(
+                (ref) => Stream.value(localMetaMap),
+              ),
+              collabPlaylistsProvider.overrideWith(
+                (ref) async => collabSvc.optimisticActiveCollabs,
+              ),
+              friendBlendsProvider.overrideWith(
+                (ref) async => const <FriendBlendModel>[],
+              ),
+              timeCapsulesProvider.overrideWith(
+                (ref) async => const <TimeCapsuleModel>[],
+              ),
+              endedCollabNoticesProvider.overrideWith(
+                (ref) => const Stream.empty(),
               ),
               currentTrackProvider.overrideWith((ref) => Stream.value(null)),
               playbackStateProvider.overrideWith((ref) => const Stream.empty()),
@@ -319,6 +370,28 @@ void main() {
         expect(find.text('Collab · 1'), findsOneWidget);
         expect(find.text('Collaborative Playlist'), findsOneWidget);
 
+        // Neutral monochrome Collab pill (no bright cyan fill/border).
+        final collabPill = tester.widget<Container>(
+          find.byKey(const Key('playlist_collab_pill')),
+        );
+        final collabDeco = collabPill.decoration! as BoxDecoration;
+        expect(
+          collabDeco.color,
+          equals(Colors.white.withValues(alpha: 0.08)),
+        );
+        final collabBorder = collabDeco.border! as Border;
+        expect(
+          collabBorder.top.color,
+          equals(Colors.white.withValues(alpha: 0.14)),
+        );
+        expect(
+          find.descendant(
+            of: find.byKey(const Key('playlist_collab_pill')),
+            matching: find.byIcon(Icons.people_outline),
+          ),
+          findsOneWidget,
+        );
+
         // Navigate to LibraryScreen -> pill still displays immediately at 1 member.
         router.go('/library');
         for (var i = 0; i < 4; i++) {
@@ -328,7 +401,15 @@ void main() {
           );
           await tester.pump(const Duration(milliseconds: 80));
         }
+        await tester.pump(const Duration(milliseconds: 500));
         expect(find.text('Collab · 1'), findsOneWidget);
+
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pump();
+        await tester.runAsync(() async {
+          await Future<void>.delayed(const Duration(milliseconds: 100));
+          await db.close();
+        });
       },
     );
   });
@@ -436,7 +517,12 @@ void main() {
       expect(doc!.hasSyncedLyrics, isTrue);
       expect(doc.source, 'lrclib');
       expect(
-        adapter.requestedUrls.any((u) => u.contains('unison') || u.contains('simpmusic')),
+        adapter.requestedUrls.any(
+          (u) =>
+              u.contains('kugou') ||
+              u.contains('simpmusic') ||
+              u.contains('genius'),
+        ),
         isFalse,
       );
     });
@@ -608,7 +694,9 @@ void main() {
 
     testWidgets('DepthLyricsView displays attribution footer and sync offset nudge', (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(() async => db.close());
+      addTearDown(() async {
+        await tester.runAsync(() => db.close());
+      });
 
       const track = Track(
         id: 'yt:offset_test_1',
@@ -673,8 +761,15 @@ void main() {
       );
       await tester.pump(const Duration(milliseconds: 60));
       expect(find.text('+0.5s'), findsNWidgets(2));
-      final persisted = await db.lyricsDao.getCachedLyricsExtended('yt:offset_test_1');
+      final persisted = await tester.runAsync(
+        () => db.lyricsDao.getCachedLyricsExtended('yt:offset_test_1'),
+      );
       expect(persisted?.offsetMs, 500);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 100)),
+      );
     });
   });
 
@@ -943,7 +1038,9 @@ void main() {
 
     testWidgets('HomeScreen Fresh Finds renders onboarding language/genre pills & auto-resets DHH on English switch', (tester) async {
       final db = AppDatabase(NativeDatabase.memory());
-      addTearDown(() async => db.close());
+      addTearDown(() async {
+        await tester.runAsync(() => db.close());
+      });
 
       final spyYt = _SpyRegionalInnerTube();
       final rec = RecommendationService(
@@ -1016,6 +1113,11 @@ void main() {
             downloadsListProvider.overrideWith(
               (ref) => Stream.value(const <DownloadItem>[]),
             ),
+            favoritesStreamProvider.overrideWith((ref) => Stream.value(const <Track>[])),
+            usernameProvider.overrideWith((ref) async => ''),
+            newReleaseRadarProvider.overrideWith(
+              (ref) async => const <NewReleaseEntry>[],
+            ),
             currentTrackProvider.overrideWith((ref) => Stream.value(null)),
             playbackStateProvider.overrideWith((ref) => const Stream.empty()),
           ],
@@ -1045,6 +1147,55 @@ void main() {
       expect(find.byKey(const Key('fresh_finds_edit_languages_button')), findsOneWidget);
       expect(find.byKey(const Key('fresh_finds_genre_dhh')), findsOneWidget);
 
+      // Neutral monochrome pills: active = crisp light inversion, inactive =
+      // subtle translucent neutral surface with hairline border.
+      Color pillFill(String key) {
+        final container = tester.widget<Container>(
+          find
+              .descendant(
+                of: find.byKey(Key(key)),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        return (container.decoration! as BoxDecoration).color!;
+      }
+
+      Border pillBorder(String key) {
+        final container = tester.widget<Container>(
+          find
+              .descendant(
+                of: find.byKey(Key(key)),
+                matching: find.byType(Container),
+              )
+              .first,
+        );
+        return (container.decoration! as BoxDecoration).border! as Border;
+      }
+
+      expect(
+        pillFill('fresh_finds_lang_Hindi'),
+        equals(const Color(0xFFF2F2F2)),
+      );
+      expect(
+        pillFill('fresh_finds_lang_English'),
+        equals(Colors.white.withValues(alpha: 0.06)),
+      );
+      expect(
+        pillBorder('fresh_finds_lang_English').top.color,
+        equals(Colors.white.withValues(alpha: 0.11)),
+      );
+      expect(
+        pillFill('fresh_finds_genre_mix'),
+        equals(const Color(0xFFF2F2F2)),
+      );
+      expect(
+        pillFill('fresh_finds_genre_indie'),
+        equals(Colors.white.withValues(alpha: 0.06)),
+      );
+      expect(pillFill('fresh_finds_lang_Hindi'), isNot(const Color(0xFFFBBF24)));
+      expect(pillFill('fresh_finds_genre_indie'), isNot(const Color(0xFF34D399)));
+
       // Select DHH then switch to English -> DHH pill hides and resets to Mix
       await tester.tap(find.byKey(const Key('fresh_finds_genre_dhh')));
       await tester.pump();
@@ -1068,6 +1219,8 @@ void main() {
         capturedRef.read(freshFindsSelectedGenreProvider),
         FreshFindsGenre.mix,
       );
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
     });
   });
 }

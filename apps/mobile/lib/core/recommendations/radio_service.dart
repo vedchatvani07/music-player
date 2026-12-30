@@ -8,6 +8,8 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../data/db/daos/library_dao.dart';
 import '../../data/models/track.dart';
+import '../../audio/solstice_dsp.dart';
+import '../../audio/solstice_planner.dart';
 import '../../data/providers/innertube_provider.dart';
 import '../../data/providers/jiosaavn_provider.dart';
 import '../../data/providers/stream_resolver.dart';
@@ -922,6 +924,23 @@ class RadioService {
   /// cohort, retains matching vibe flow, and spaces same-artist repeats >= 3
   /// tracks apart. Runs synchronously (<2ms on 50–100 tracks) so main isolate
   /// never stalls on release isolate spawn/serialization.
+  @visibleForTesting
+  Future<List<Track>> filterAndRankBatchForTest(
+    List<Track> rawTracks, {
+    required Track seedTrack,
+    Set<String> excludeKeys = const <String>{},
+    Set<String> excludeIds = const <String>{},
+    int limit = 26,
+    VibeSteeringDirective? directive,
+  }) => _filterAndRankBatch(
+    rawTracks,
+    seedTrack: seedTrack,
+    excludeKeys: excludeKeys,
+    excludeIds: excludeIds,
+    limit: limit,
+    directive: directive,
+  );
+
   Future<List<Track>> _filterAndRankBatch(
     List<Track> rawTracks, {
     required Track seedTrack,
@@ -1002,6 +1021,41 @@ List<Track> _filterAndRankBatchSync(_RadioRankIsolateInput input) {
       return artistKey.isEmpty || !hiddenArtists.contains(artistKey);
     }).toList(growable: false);
   }
+
+  // Normalized-title + overlapping-artist-set audio-vs-video deduplication
+  // catches variants like "Artist A" vs "Artist A, Artist B" or OMV vs Studio.
+  final cleanByTitleArtist = <Track>[];
+  final titleGroups = <String, List<int>>{};
+  for (final candidate in clean) {
+    final normTitle = normalizeRecommendationTitle(candidate.title);
+    if (normTitle.isEmpty) {
+      cleanByTitleArtist.add(candidate);
+      continue;
+    }
+    final candArtists = _artistTokenSet(candidate.artist);
+    final groupIndices = titleGroups.putIfAbsent(normTitle, () => <int>[]);
+    int? matchedSlotIdx;
+    for (final slotIdx in groupIndices) {
+      final existing = cleanByTitleArtist[slotIdx];
+      final existingArtists = _artistTokenSet(existing.artist);
+      if (candArtists.isEmpty ||
+          existingArtists.isEmpty ||
+          candArtists.any(existingArtists.contains)) {
+        matchedSlotIdx = slotIdx;
+        break;
+      }
+    }
+    if (matchedSlotIdx == null) {
+      groupIndices.add(cleanByTitleArtist.length);
+      cleanByTitleArtist.add(candidate);
+    } else if (CleanTrackFilter.officialAudioScore(candidate) >
+        CleanTrackFilter.officialAudioScore(
+          cleanByTitleArtist[matchedSlotIdx],
+        )) {
+      cleanByTitleArtist[matchedSlotIdx] = candidate;
+    }
+  }
+  clean = cleanByTitleArtist;
 
   if (clean.isEmpty) return const [];
 
@@ -1103,18 +1157,30 @@ List<Track> _filterAndRankBatchSync(_RadioRankIsolateInput input) {
     ordered.addAll(moodRelaxedPool.map((e) => e.track));
   }
 
-  // Artist spacing rule: keep >= 3 tracks between repeats of the same artist.
+  // Artist spacing & diversity caps: keep >= 3 tracks between repeats and
+  // cap repeats at PER_ARTIST_LIMIT = 2 (SEED_ARTIST_LIMIT = 4 for the seed).
   const minArtistGap = 3;
+  const perArtistLimit = 2;
+  const seedArtistLimit = 4;
   final result = <Track>[];
   final deferred = Queue<Track>();
   final lastSeenIndex = <String, int>{};
+  final artistCounts = <String, int>{};
   final artistKeyCache = <String, String>{};
   String artistKeyFor(String artist) =>
       artistKeyCache.putIfAbsent(artist, () => canonicalArtistKey(artist));
+  final seedArtistKey = artistKeyFor(seedTrack.artist);
+  int capForArtist(String ak) =>
+      (seedArtistKey.isNotEmpty && ak == seedArtistKey)
+          ? seedArtistLimit
+          : perArtistLimit;
 
   for (final t in ordered) {
     if (result.length >= limit) break;
     final ak = artistKeyFor(t.artist);
+    if (ak.isNotEmpty && (artistCounts[ak] ?? 0) >= capForArtist(ak)) {
+      continue;
+    }
     final prevIdx = ak.isEmpty ? null : lastSeenIndex[ak];
     if (prevIdx != null && (result.length - prevIdx) <= minArtistGap) {
       deferred.add(t);
@@ -1123,17 +1189,20 @@ List<Track> _filterAndRankBatchSync(_RadioRankIsolateInput input) {
     result.add(t);
     if (ak.isNotEmpty) {
       lastSeenIndex[ak] = result.length - 1;
+      artistCounts[ak] = (artistCounts[ak] ?? 0) + 1;
     }
   }
 
-  // Gently backfill from deferred in two strictly O(N) linear passes:
-  // Pass 1 takes any deferred track with >= 2 track spacing; Pass 2 fills any
-  // remaining slots up to `limit` (guaranteed linear termination even when all
-  // candidates share one artist).
+  // Gently backfill from deferred while strictly enforcing per-artist caps:
+  // Pass 1 takes deferred tracks with >= 2 track spacing; Pass 2 fills any
+  // remaining capacity still under per-artist limits.
   final stillTooClose = <Track>[];
   for (final next in deferred) {
     if (result.length >= limit) break;
     final ak = artistKeyFor(next.artist);
+    if (ak.isNotEmpty && (artistCounts[ak] ?? 0) >= capForArtist(ak)) {
+      continue;
+    }
     final prevIdx = ak.isEmpty ? null : lastSeenIndex[ak];
     if (prevIdx != null && (result.length - prevIdx) < 2) {
       stillTooClose.add(next);
@@ -1142,12 +1211,115 @@ List<Track> _filterAndRankBatchSync(_RadioRankIsolateInput input) {
     result.add(next);
     if (ak.isNotEmpty) {
       lastSeenIndex[ak] = result.length - 1;
+      artistCounts[ak] = (artistCounts[ak] ?? 0) + 1;
     }
   }
   for (final next in stillTooClose) {
     if (result.length >= limit) break;
+    final ak = artistKeyFor(next.artist);
+    if (ak.isNotEmpty && (artistCounts[ak] ?? 0) >= capForArtist(ak)) {
+      continue;
+    }
     result.add(next);
+    if (ak.isNotEmpty) {
+      artistCounts[ak] = (artistCounts[ak] ?? 0) + 1;
+    }
   }
 
   return result.take(limit).toList(growable: false);
+}
+
+Set<String> _artistTokenSet(String rawArtist) {
+  final parts = rawArtist
+      .toLowerCase()
+      .split(RegExp(r'[,&/;•+]|\b(?:feat\.?|ft\.?|featuring|with|x)\b'))
+      .map((s) => canonicalArtistKey(s))
+      .where((s) => s.length >= 2 && s != 'variousartists');
+  return parts.toSet();
+}
+
+/// Pure, zero-network BPM & Camelot harmonic key tie-breaker for dynamic
+/// Autoplay / Radio pools.
+///
+/// Preserves existing artist relevance order, A/V deduplication, and strict
+/// per-artist caps (`seedArtistLimit = 4`, `perArtistLimit = 2`) while applying
+/// a modest boost (`+0.15` compatible BPM within `±8%` or half/double-time,
+/// `+0.10` Camelot-compatible key) to tracks that have cached local Solstice
+/// profiles.
+List<Track> rankAutoplayCandidatesWithSolsticeAffinity({
+  required List<Track> candidates,
+  required Track? currentTrack,
+  required Map<String, SolsticeTrackProfile> cachedProfiles,
+  int limit = 26,
+  int seedArtistLimit = 4,
+  int perArtistLimit = 2,
+}) {
+  if (candidates.isEmpty || currentTrack == null) {
+    return candidates.take(limit).toList(growable: false);
+  }
+  final currentProfile = cachedProfiles[currentTrack.id];
+  if (currentProfile == null || currentProfile.bpm <= 0) {
+    return candidates.take(limit).toList(growable: false);
+  }
+
+  double bpmAffinity(double candBpm) {
+    if (candBpm <= 0) return 0.0;
+    for (final mult in const [1.0, 0.5, 2.0]) {
+      final eff = candBpm * mult;
+      final relDiff = (eff - currentProfile.bpm).abs() / currentProfile.bpm;
+      if (relDiff <= 0.08) {
+        return 0.15;
+      }
+    }
+    return 0.0;
+  }
+
+  final scored = <({Track track, double score, int originalIndex})>[];
+  final seenDedup = <String>{};
+  for (var i = 0; i < candidates.length; i++) {
+    final t = candidates[i];
+    final dedupKey =
+        '${canonicalArtistKey(t.artist)}::${t.title.toLowerCase().replaceAll(RegExp(r'\s*\((?:official|video|audio|lyric|lyrics|mv).*?\)'), '').replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim()}';
+    if (!seenDedup.add(dedupKey)) continue;
+
+    final baseScore = 1.0 - (i / math.max(1, candidates.length)) * 0.6;
+    final profile = cachedProfiles[t.id];
+    var boost = 0.0;
+    if (profile != null) {
+      boost += bpmAffinity(profile.bpm);
+      if (profile.camelotCode != null && currentProfile.camelotCode != null) {
+        final compat = SolsticeSharedDsp.camelotCompatibilityScore(
+          currentProfile.camelotCode,
+          profile.camelotCode,
+        );
+        if (compat >= 0.9) {
+          boost += 0.10;
+        }
+      }
+    }
+    scored.add((track: t, score: baseScore + boost, originalIndex: i));
+  }
+
+  scored.sort((a, b) {
+    final cmp = b.score.compareTo(a.score);
+    return cmp != 0 ? cmp : a.originalIndex.compareTo(b.originalIndex);
+  });
+
+  final seedArtists = _artistTokenSet(currentTrack.artist);
+  final artistCounts = <String, int>{};
+  final result = <Track>[];
+  for (final entry in scored) {
+    if (result.length >= limit) break;
+    final artistKey = canonicalArtistKey(entry.track.artist);
+    final isSeedArtist = seedArtists.contains(artistKey);
+    final cap = isSeedArtist ? seedArtistLimit : perArtistLimit;
+    if (artistKey.isNotEmpty && (artistCounts[artistKey] ?? 0) >= cap) {
+      continue;
+    }
+    result.add(entry.track);
+    if (artistKey.isNotEmpty) {
+      artistCounts[artistKey] = (artistCounts[artistKey] ?? 0) + 1;
+    }
+  }
+  return result;
 }

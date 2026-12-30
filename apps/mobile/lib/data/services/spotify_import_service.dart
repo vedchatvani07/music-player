@@ -144,7 +144,19 @@ class SpotifyImportService {
     void Function(int completed, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    final link = parseSpotifyLink(rawInput);
+    var link = parseSpotifyLink(rawInput);
+    final lowerInput = rawInput.toLowerCase();
+    if (link == null ||
+        lowerInput.contains('spotify.link') ||
+        lowerInput.contains('spoti.fi')) {
+      final resolved = await _resolveRedirectInput(
+        rawInput,
+        cancelToken: cancelToken,
+      );
+      if (resolved != null) {
+        link = parseSpotifyLink(resolved) ?? link;
+      }
+    }
     if (link == null) {
       throw const SpotifyServiceException(
         'Please paste a valid Spotify link',
@@ -157,16 +169,20 @@ class SpotifyImportService {
       cancelToken: cancelToken,
     );
 
-    if (extracted == null || extracted.tracks.isEmpty) {
-      if (!(cancelToken?.isCancelled ?? false)) {
-        final pageExtracted = await _fetchEmbedOrPage(
-          link.webUrl,
-          link.type,
-          cancelToken: cancelToken,
-        );
-        if (pageExtracted != null && pageExtracted.tracks.isNotEmpty) {
-          extracted = pageExtracted;
-        }
+    final needsMore =
+        extracted == null ||
+        extracted.tracks.isEmpty ||
+        (link.type != SpotifyEntityType.track &&
+            extracted.tracks.length <= 1);
+    if (needsMore && !(cancelToken?.isCancelled ?? false)) {
+      final pageExtracted = await _fetchEmbedOrPage(
+        link.webUrl,
+        link.type,
+        cancelToken: cancelToken,
+      );
+      if (pageExtracted != null &&
+          pageExtracted.tracks.length > (extracted?.tracks.length ?? 0)) {
+        extracted = pageExtracted;
       }
     }
 
@@ -180,38 +196,70 @@ class SpotifyImportService {
     }
 
     if (extracted == null || extracted.tracks.isEmpty) {
+      throw SpotifyServiceException(
+        link.type == SpotifyEntityType.track
+            ? 'Couldn\'t load this Spotify link. Make sure it is public'
+            : "Couldn't read tracks — make sure the playlist is set to Public",
+      );
+    }
+    if (link.type != SpotifyEntityType.track &&
+        extracted.tracks.length <= 1) {
       throw const SpotifyServiceException(
-        'Couldn\'t load this Spotify link. Make sure it is public',
+        "Couldn't read tracks — make sure the playlist is set to Public",
       );
     }
 
     final total = extracted.tracks.length;
     onProgress?.call(0, total);
 
-    final matchedTracks = List<Track>.from(extracted.tracks);
+    final seeds = extracted.tracks;
+    final matched = List<Track?>.filled(total, null);
+    final pending = <Track>[];
     var matchedCount = 0;
     var processedCount = 0;
     var nextIdx = 0;
+    var lastDispatchMs = 0;
+
+    Future<void> flushPending() async {
+      if (pending.isEmpty) return;
+      final chunk = List<Track>.from(pending);
+      pending.clear();
+      try {
+        await _tracksDao.upsertTracks(chunk);
+      } catch (_) {}
+    }
 
     Future<void> matchWorker() async {
       while (!(cancelToken?.isCancelled ?? false)) {
         final idx = nextIdx++;
         if (idx >= total) break;
-        final seedTrack = extracted!.tracks[idx];
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (lastDispatchMs != 0) {
+          final wait = 200 - (nowMs - lastDispatchMs);
+          if (wait > 0) {
+            await Future<void>.delayed(Duration(milliseconds: wait));
+          }
+        }
+        lastDispatchMs = DateTime.now().millisecondsSinceEpoch;
+        if (idx >= total) break;
+        final seedTrack = seeds[idx];
+        var storedTrack = seedTrack;
         try {
+          final cleanTitle = _cleanMatchTitle(seedTrack.title);
           final query =
-              '${seedTrack.title} ${extractPrimaryArtist(seedTrack.artist)}'.trim();
+              '${cleanTitle.isEmpty ? seedTrack.title : cleanTitle} ${extractPrimaryArtist(seedTrack.artist)}'
+                  .trim();
           final candidates = await _streamResolver
               .searchAll(query, limitPerProvider: 5, cancelToken: cancelToken)
+              .timeout(const Duration(seconds: 6))
               .catchError((_) => const <Track>[]);
-
           final best = findBestTrackMatch(
             seedTrack,
             candidates,
-            maxDurationDeltaMs: 12000,
+            maxDurationDeltaMs: 15000,
           );
           if (best != null) {
-            matchedTracks[idx] = best.copyWith(
+            storedTrack = best.copyWith(
               artworkUrl:
                   (best.artworkUrl != null && best.artworkUrl!.isNotEmpty)
                       ? best.artworkUrl
@@ -221,18 +269,22 @@ class SpotifyImportService {
             matchedCount++;
           }
         } catch (_) {
-          // Keep sp: fallback track cleanly so import never stalls.
+          // Keep sp: placeholder so import never drops tracks or stalls.
         } finally {
+          matched[idx] = storedTrack;
+          pending.add(storedTrack);
+          if (pending.length >= 10) await flushPending();
           processedCount++;
           onProgress?.call(processedCount, total);
         }
       }
     }
 
-    final workerCount = math.min(3, total);
+    final workerCount = math.min(2, total);
     await Future.wait([
       for (var w = 0; w < workerCount; w++) matchWorker(),
     ]);
+    await flushPending();
 
     if (cancelToken?.isCancelled ?? false) {
       throw const SpotifyServiceException('Import canceled');
@@ -241,8 +293,8 @@ class SpotifyImportService {
     // Deduplicate matched tracks while preserving order.
     final deduped = <Track>[];
     final seenIds = <String>{};
-    for (final t in matchedTracks) {
-      if (seenIds.add(t.id)) {
+    for (final t in matched) {
+      if (t != null && seenIds.add(t.id)) {
         deduped.add(t);
       }
     }
@@ -280,6 +332,50 @@ class SpotifyImportService {
     );
   }
 
+  Future<String?> _resolveRedirectInput(
+    String raw, {
+    CancelToken? cancelToken,
+  }) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    try {
+      final resp = await _dio.get<String>(
+        trimmed,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          maxRedirects: 5,
+          validateStatus: (s) => s != null && s < 400,
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+          headers: const {
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+        ),
+      );
+      final finalUri = resp.realUri.toString();
+      return finalUri.isEmpty ? null : finalUri;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static String _cleanMatchTitle(String raw) {
+    return raw
+        .replaceAll(RegExp(r'\(feat\.?[^)]*\)', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\[feat\.?[^\]]*\]', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\[From\s+"[^\]]*\]', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\(From\s+"[^)]*\)', caseSensitive: false), ' ')
+        .replaceAll(
+          RegExp(r'\s*-\s*remaster(?:ed)?.*$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
   Future<_ExtractedEntity?> _fetchEmbedOrPage(
     String targetUrl,
     SpotifyEntityType type, {
@@ -291,9 +387,11 @@ class SpotifyImportService {
         cancelToken: cancelToken,
         options: Options(
           responseType: ResponseType.plain,
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
           headers: const {
             'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
             'Accept-Language': 'en-US,en;q=0.9',
           },
         ),
@@ -302,22 +400,29 @@ class SpotifyImportService {
       final html = resp.data;
       if (html == null || html.isEmpty) return null;
 
-      final nextMatch = _nextDataRegex.firstMatch(html);
-      if (nextMatch != null) {
+      for (final nextMatch in _nextDataRegex.allMatches(html)) {
         final jsonStr = nextMatch.group(1)?.trim();
-        if (jsonStr != null && jsonStr.isNotEmpty) {
-          final parsed = await _parseNextDataAsync(
-            jsonStr,
-            type,
-            linkId: null,
+        if (jsonStr == null || jsonStr.isEmpty) continue;
+        final parsed = await _parseNextDataAsync(
+          jsonStr,
+          type,
+          linkId: null,
+        );
+        if (parsed != null && parsed.tracks.isNotEmpty) {
+          return await _paginateRemainingSpotifyTracks(
+            parsed,
+            cancelToken: cancelToken,
           );
-          if (parsed != null && parsed.tracks.isNotEmpty) {
-            return await _paginateRemainingSpotifyTracks(
-              parsed,
-              cancelToken: cancelToken,
-            );
-          }
         }
+      }
+
+      // Layer 2: recursively search any embedded JSON script for trackList.
+      final fallbackJson = await _parseEmbeddedJsonTracks(html, type);
+      if (fallbackJson != null && fallbackJson.tracks.isNotEmpty) {
+        return await _paginateRemainingSpotifyTracks(
+          fallbackJson,
+          cancelToken: cancelToken,
+        );
       }
 
       final initMatch = _initialStateRegex.firstMatch(html);
@@ -334,6 +439,29 @@ class SpotifyImportService {
         } catch (_) {}
       }
     } catch (_) {}
+    return null;
+  }
+
+  static final RegExp _jsonScriptRegex = RegExp(
+    r'''<script[^>]*type=["']application/json["'][^>]*>([\s\S]*?)</script>''',
+    caseSensitive: false,
+  );
+
+  Future<_ExtractedEntity?> _parseEmbeddedJsonTracks(
+    String html,
+    SpotifyEntityType type,
+  ) async {
+    for (final match in _jsonScriptRegex.allMatches(html)) {
+      final raw = match.group(1)?.trim();
+      if (raw == null || raw.isEmpty || raw.length > 4000000) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        final entity = _findEntityMap(decoded);
+        if (entity == null) continue;
+        final parsed = _extractEntity(entity, type);
+        if (parsed != null && parsed.tracks.isNotEmpty) return parsed;
+      } catch (_) {}
+    }
     return null;
   }
 

@@ -22,12 +22,31 @@ class _FakeCacheHttpAdapter implements HttpClientAdapter {
   final Future<ResponseBody> Function(RequestOptions options) onFetch;
   final List<RequestOptions> requests = [];
 
+  static bool _isLyricsProviderHost(String host) =>
+      host.contains('lrclib.net') ||
+      host.contains('unison.mrbot.uk') ||
+      host.contains('unison.boidu.dev') ||
+      host.contains('simpmusic.org') ||
+      host.contains('binimum.org') ||
+      host.contains('lrc.red') ||
+      host.contains('lyricsplus') ||
+      host.contains('lyrics-plus-backend') ||
+      host.contains('kugou.com') ||
+      host.contains('genius.com');
+
   @override
   Future<ResponseBody> fetch(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) {
+    // Lyrics waterfall (LRCLIB -> Unison -> SimpMusic) runs after download;
+    // keep download assertions focused on audio/artwork HTTP requests.
+    if (_isLyricsProviderHost(options.uri.host)) {
+      return Future<ResponseBody>.value(
+        ResponseBody.fromString('{}', 404),
+      );
+    }
     requests.add(options);
     return onFetch(options);
   }
@@ -287,7 +306,7 @@ void main() {
 
     final observedRanges = <String?>[];
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      if (!options.uri.host.contains('cdn.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       observedRanges.add(options.headers['Range'] as String?);
@@ -395,7 +414,7 @@ void main() {
     var maxConcurrentChunks = 0;
 
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      if (!options.uri.host.contains('cdn.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       if (options.method == 'HEAD') {
@@ -491,7 +510,7 @@ void main() {
     var fullGetCount = 0;
 
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      if (!options.uri.host.contains('cdn.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       if (options.method == 'HEAD') {
@@ -562,7 +581,7 @@ void main() {
     var pausePhase = true;
 
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      if (!options.uri.host.contains('cdn.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       if (options.method == 'HEAD') {
@@ -692,7 +711,8 @@ void main() {
     final fallbackBytes = Uint8List.fromList([9, 8, 7, 6, 5, 4]);
 
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      final host = options.uri.host;
+      if (!host.contains('monochrome.st') && !host.contains('yt.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       observedUserAgents.add(options.headers['User-Agent'] as String?);
@@ -771,7 +791,7 @@ void main() {
     String? requestedUa;
 
     final adapter = _FakeCacheHttpAdapter((options) async {
-      if (options.path.contains('lrclib') || options.path.contains('art.example')) {
+      if (!options.uri.host.contains('jio.chosen.example')) {
         return ResponseBody.fromString(jsonEncode({}), 404);
       }
       requestedUri = options.uri.toString();

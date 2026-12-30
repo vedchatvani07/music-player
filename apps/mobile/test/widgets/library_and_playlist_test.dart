@@ -16,6 +16,7 @@ import 'package:mobile/audio/audio_session_setup.dart';
 import 'package:mobile/audio/audio_telemetry.dart';
 import 'package:mobile/audio/cache_manager.dart';
 import 'package:mobile/audio/melo_audio_handler.dart';
+import 'package:mobile/core/audio/audio_source_preference.dart';
 import 'package:mobile/core/constants/app_constants.dart';
 import 'package:mobile/data/db/app_database.dart';
 import 'package:mobile/data/integrations/sponsorblock_service.dart';
@@ -24,6 +25,8 @@ import 'package:mobile/data/models/download_item.dart';
 import 'package:mobile/data/models/lyric_models.dart';
 import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/data/vault/melo_vault_crypto.dart';
 import 'package:mobile/screens/playlist_screen.dart';
@@ -159,6 +162,18 @@ class _TrackingCacheManager extends CacheManager {
   }) async {
     enqueuedTrackIds.add(track.id);
     return const DownloadEnqueueResult(accepted: true);
+  }
+
+  @override
+  Future<int> enqueueBatchDownloads(
+    List<Track> tracks, {
+    AudioQualityPreset? quality,
+    AudioSourcePreference? preferredSource,
+  }) async {
+    for (final t in tracks) {
+      enqueuedTrackIds.add(t.id);
+    }
+    return tracks.length;
   }
 }
 
@@ -307,6 +322,20 @@ void main() {
           discoveryFetcher: (_, _) async => const [],
         ),
       ),
+      freshFindsProvider.overrideWith(
+        (ref) async => const FreshFindsStateResult(
+          tracks: [],
+          onboardingLanguages: ['English'],
+          languagePills: ['English'],
+          activeLanguage: 'English',
+          availableGenres: [FreshFindsGenre.mix],
+          activeGenre: FreshFindsGenre.mix,
+        ),
+      ),
+      newReleaseRadarProvider.overrideWith(
+        (ref) async => const <NewReleaseEntry>[],
+      ),
+      usernameProvider.overrideWith((ref) async => ''),
     ];
   }
 
@@ -379,8 +408,8 @@ void main() {
     expect(find.text('Midnight Rain'), findsOneWidget);
     expect(find.text('OPUS'), findsOneWidget);
 
-    // Local Music tab lists scanned FLAC track
-    await tester.tap(find.textContaining('Local Music (').first);
+    // Local tab lists scanned FLAC track
+    await tester.tap(find.textContaining('Local (').first);
     await tester.pumpAndSettle();
     expect(find.text('Studio Master FLAC'), findsOneWidget);
     expect(find.text('FLAC'), findsOneWidget);
@@ -446,8 +475,13 @@ void main() {
     expect(handler.queuedCalls.length, 1);
     expect(handler.queuedCalls.first.length, 3);
 
-    // Tap Download All -> queues t2 and t3 (skips already downloaded t1)
+    // Tap Download All -> opens Batch Source Picker -> tap Auto -> queues t2 and t3
     await tester.tap(find.text(AppConstants.copyDownloadAll));
+    await tester.pumpAndSettle();
+    final autoChoice = find.text('Auto (Recommended)');
+    await tester.ensureVisible(autoChoice);
+    await tester.pumpAndSettle();
+    await tester.tap(autoChoice, warnIfMissed: false);
     await tester.pumpAndSettle();
     expect(cache.enqueuedTrackIds, equals([t2.id, t3.id]));
 

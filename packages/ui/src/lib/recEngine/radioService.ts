@@ -1,4 +1,5 @@
 import { getTrackId, Track } from '../../store/usePlayerStore';
+import { filterRadioBatchForQueue } from '../radioDedup';
 import {
   isCleanRadioTrack,
   radioOfficialStudioScore,
@@ -227,12 +228,22 @@ export function filterAndRankRadioCandidates(
     result.push(next);
   }
 
-  return {
-    tracks: result.slice(0, limit).map((t) => ({
+  // Enforce per-artist caps (2 regular, 4 seed artists) + audio/video variant dedup on the generated batch.
+  const guardedTracks = filterRadioBatchForQueue({
+    candidates: result.slice(0, limit).map((t) => ({
       ...t,
       isAutoplay: true,
       audioUrl: isPreviewAudioUrl(t.audioUrl) ? '' : t.audioUrl,
     })),
+    seedTrack,
+    currentTrack: seedTrack,
+    queuedTracks: [],
+    recentTracks: [],
+    limit,
+  });
+
+  return {
+    tracks: guardedTracks,
     seedCohort,
     seedMood,
   };

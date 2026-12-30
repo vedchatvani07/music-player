@@ -4,6 +4,7 @@ import {
   MainLayout,
   Providers,
   PrivacyPolicyModal,
+  UnheardTunerModal,
   hasAcceptedMeloPolicy,
   checkDesktopForUpdates,
   useNavigationStore,
@@ -14,6 +15,7 @@ import {
   AuroOverlayApp,
 } from "@melo/ui";
 import { HomePage } from "./pages/HomePage";
+import { DigPage } from "./pages/DigPage";
 import { SearchPage } from "./pages/SearchPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { DownloadedPage } from "./pages/DownloadedPage";
@@ -84,6 +86,9 @@ function AppRouter() {
     }
     if (cleanPath === "/" || cleanPath === "" || cleanPath === "/index.html") {
       return <HomePage />;
+    }
+    if (cleanPath.startsWith("/dig")) {
+      return <DigPage />;
     }
     if (cleanPath.startsWith("/search")) {
       return <SearchPage />;
@@ -257,6 +262,7 @@ function App() {
           <MainLayout>
             <AppRouter />
           </MainLayout>
+          <UnheardTunerModal />
         </AppErrorBoundary>
       )}
       <Toaster 

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { usePlayerStore, getTrackId, Track } from '../store/usePlayerStore';
 import { useListenTogetherStore } from '../store/useListenTogetherStore';
+import { useOfflineModeStore } from '../store/useOfflineModeStore';
 import {
   isTauriEnvironment,
   sqliteGetHistory,
@@ -68,6 +69,8 @@ export function isHomonymArtistCollision(cand: Track, seedTrack: Track): boolean
   return candFirstWord === seedPrimary;
 }
 import api from '../lib/api';
+import { filterRadioBatchForQueue } from '../lib/radioDedup';
+import { LOW_WATER, WINDOW_AHEAD } from '../lib/queueWindow';
 
 /**
  * Fetches a deep (20–30+ clean studio tracks), cohort-locked Song Radio batch
@@ -82,6 +85,9 @@ export async function fetchSeedCoherentRadioBatch(
     directive?: VibeSteeringDirective | null;
   }
 ): Promise<Track[]> {
+  if (useOfflineModeStore.getState().effectiveOfflineMode) {
+    return [];
+  }
   const limit = options?.limit ?? 26;
   const directive = options?.directive ?? null;
   const excludeIds = new Set(options?.excludeIds ?? []);
@@ -286,10 +292,12 @@ export async function fetchSeedCoherentRadioBatch(
 
   // Overplayed exclusion from SQLite history
   const overplayedKeys = new Set<string>();
+  const recentTracks: Track[] = [];
   try {
     if (isTauriEnvironment()) {
       const hist = await sqliteGetHistory(100);
       if (hist && hist.length > 0) {
+        recentTracks.push(...hist.slice(0, 40));
         const playCounts: Record<string, number> = {};
         for (const item of hist) {
           const id = getTrackId(item);
@@ -345,7 +353,18 @@ export async function fetchSeedCoherentRadioBatch(
     }));
   }
 
-  if (tracks.length > 0) return tracks;
+  const currentState = usePlayerStore.getState();
+  const applyBatchGuard = (batch: Track[], capLimit: number): Track[] =>
+    filterRadioBatchForQueue({
+      candidates: batch,
+      seedTrack,
+      recentTracks,
+      currentTrack: currentState.currentTrack,
+      queuedTracks: currentState.queue,
+      limit: capLimit,
+    });
+
+  if (tracks.length > 0) return applyBatchGuard(tracks, limit);
 
   // Final cohort-locked clean fallback (never leak Western tracks into Indian/Punjabi radio!)
   const fallback = deduplicateTracks(candidatePool).filter((t) => {
@@ -363,7 +382,8 @@ export async function fetchSeedCoherentRadioBatch(
     }
     return isHardAllowedRadioCohort(effectiveCohort, classifyRadioCohort(t, candidatePool));
   });
-  return fallback.slice(0, limit).map((t) => ({ ...t, isAutoplay: true }));
+  const taggedFallback = fallback.slice(0, limit).map((t) => ({ ...t, isAutoplay: true }));
+  return applyBatchGuard(taggedFallback, limit);
 }
 
 /**
@@ -402,11 +422,13 @@ export function useAutoplayObserver() {
   const {
     queue,
     currentIndex,
+    queueWindowEnd,
     isAutoplayEnabled,
     autoplaySessionId,
     queueSource,
     vibeDirective,
     appendAutoplayTracks,
+    ensureQueueWindow,
   } = usePlayerStore();
   const isInWavelengthRoom = useListenTogetherStore((s) => s.isInRoom);
 
@@ -426,11 +448,18 @@ export function useAutoplayObserver() {
     if (isInWavelengthRoom) return;
     if (!isAutoplayEnabled || queue.length === 0 || currentIndex === -1) return;
 
-    const remainingTracks = queue.length - 1 - currentIndex;
+    // Refill the bounded 25-track materialized window when remaining ahead items drop to <= 12.
+    ensureQueueWindow();
+
+    const effectiveWindowEnd =
+      queueWindowEnd < 0
+        ? Math.min(queue.length - 1, currentIndex + WINDOW_AHEAD)
+        : Math.min(queue.length - 1, queueWindowEnd);
+    const windowRemaining = Math.max(0, effectiveWindowEnd - currentIndex);
     const upcomingAutoplayCount = queue.slice(currentIndex + 1).filter((t) => t.isAutoplay).length;
     const isQueueClearOfAutoplay = upcomingAutoplayCount === 0;
-    // Replenish proactively (+15-20 tracks) whenever fewer than 8 upcoming tracks remain.
-    const shouldFetch = (isQueueClearOfAutoplay || remainingTracks < 8) && !isFetchingRef.current;
+    // Replenish proactively when materialized window ahead <= LOW_WATER (12) or no autoplay remains.
+    const shouldFetch = (isQueueClearOfAutoplay || windowRemaining <= LOW_WATER) && !isFetchingRef.current;
     if (!shouldFetch) return;
 
     const anchorTrack: Track | undefined =
@@ -467,12 +496,14 @@ export function useAutoplayObserver() {
   }, [
     currentIndex,
     queue.length,
+    queueWindowEnd,
     isAutoplayEnabled,
     autoplaySessionId,
     queueSource?.type,
     vibeDirective,
     isInWavelengthRoom,
     appendAutoplayTracks,
+    ensureQueueWindow,
     queue,
   ]);
 }

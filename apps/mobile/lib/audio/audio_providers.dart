@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
-import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../core/audio/audio_effects_controller.dart';
+import '../core/audio/audio_output_capabilities.dart';
 import '../core/audio/audio_source_preference.dart';
 import '../core/audio/osmosis_transition_engine.dart';
 import '../core/color/palette_extractor.dart';
@@ -26,10 +26,14 @@ import '../core/social/collab_blend_service.dart';
 import '../core/sync/cloud_sync_controller.dart';
 import '../core/sync/cloud_sync_models.dart';
 import '../core/sync/cloud_sync_service.dart';
+import '../core/system/device_health_monitor.dart';
+import '../core/system/offline_mode_controller.dart';
 import '../features/lyrics/lyric_style_controller.dart';
 import '../features/settings/app_font_controller.dart';
 import '../features/visualizer/living_cover/living_cover_backdrop_prefs.dart';
+import '../widgets/track_artwork.dart';
 import '../data/db/app_database.dart';
+import '../data/db/daos/discovery_dao.dart';
 import '../data/db/daos/downloads_dao.dart';
 import '../data/db/daos/library_dao.dart';
 import '../data/db/daos/lyrics_dao.dart';
@@ -43,11 +47,19 @@ import '../data/models/download_item.dart';
 import '../data/models/lyric_models.dart';
 import '../data/models/track.dart';
 import '../data/providers/audio_provider.dart';
+import '../data/providers/bandcamp_provider.dart';
 import '../data/providers/innertube_provider.dart';
+import '../data/providers/jiosaavn_provider.dart';
+import '../data/providers/po_token_service.dart';
+import '../data/providers/remote_client_config.dart';
 import '../data/providers/local_audio_scanner.dart';
 import '../data/providers/lossless_addon_provider.dart';
+import '../data/providers/opensubsonic_provider.dart';
+import '../data/providers/soundcloud_provider.dart';
 import '../data/providers/stream_resolver.dart';
 import '../data/services/artist_album_service.dart';
+import '../data/services/discovery_language_guard.dart';
+import '../data/services/discovery_paradise_service.dart';
 import '../data/services/fresh_finds_service.dart';
 import '../data/services/playlist_import_service.dart';
 import '../data/services/recommendation_service.dart';
@@ -59,6 +71,7 @@ import '../features/player/sleep_timer_controller.dart';
 import 'audio_telemetry.dart';
 import 'cache_manager.dart';
 import 'melo_audio_handler.dart';
+import 'solstice_engine.dart';
 
 /// Breaks the circular construction dependency between `StreamResolver` (needs
 /// `StreamCacheLookup`) and `CacheManager` (needs a download stream resolver).
@@ -108,8 +121,18 @@ final settingsDaoProvider = Provider<SettingsDao>(
   (ref) => ref.watch(appDatabaseProvider).settingsDao,
 );
 
+final poTokenServiceProvider = Provider<PoTokenService>((ref) {
+  return PoTokenService();
+});
+
 final innerTubeProvider = Provider<InnerTubeProvider>((ref) {
-  return InnerTubeProvider(dio: ref.watch(sharedDioProvider));
+  final settings = ref.watch(settingsDaoProvider);
+  return InnerTubeProvider(
+    poTokenService: ref.watch(poTokenServiceProvider),
+    clientConfigLoader: () async => RemoteClientConfig.parse(
+      await settings.getSetting(AppConstants.settingRemoteClientConfig),
+    ),
+  );
 });
 
 final lrclibServiceProvider = Provider<LrclibService>((ref) {
@@ -146,7 +169,15 @@ final delegatingCacheLookupProvider = Provider<DelegatingStreamCacheLookup>(
 );
 
 final losslessAddonProvider = Provider<LosslessAddonProvider>((ref) {
-  return LosslessAddonProvider(dio: ref.watch(sharedDioProvider));
+  return LosslessAddonProvider();
+});
+
+final openSubsonicProvider = Provider<OpenSubsonicProvider>((ref) {
+  return OpenSubsonicProvider(dio: ref.watch(sharedDioProvider));
+});
+
+final losslessHardwareGateProvider = Provider<LosslessHardwareGate>((ref) {
+  return LosslessHardwareGate();
 });
 
 final Provider<MeloVaultCrypto> meloVaultCryptoProvider = Provider<MeloVaultCrypto>((ref) {
@@ -178,6 +209,14 @@ final Provider<StreamResolver> streamResolverProvider = Provider<StreamResolver>
     settingsDao: ref.watch(settingsDaoProvider),
     cacheLookup: ref.watch(delegatingCacheLookupProvider),
     losslessAddon: ref.watch(losslessAddonProvider),
+    openSubsonic: ref.watch(openSubsonicProvider),
+    hardwareGate: ref.watch(losslessHardwareGateProvider),
+    providers: [
+      ref.watch(innerTubeProvider),
+      JioSaavnProvider(),
+      SoundCloudProvider(settingsDao: ref.watch(settingsDaoProvider)),
+      BandcampProvider(),
+    ],
     vaultServer: ref.watch(meloVaultServerProvider),
   );
 });
@@ -204,6 +243,25 @@ final Provider<CacheManager> cacheManagerProvider = Provider<CacheManager>((ref)
         qualityOverride: qualityOverride,
         forceRefresh: forceRefresh,
         excludedSources: excludedSources,
+        forDownload: true,
+        cancelToken: cancelToken,
+      );
+    },
+    resolveForDownloadWithSource: (
+      track, {
+      qualityOverride,
+      sourceOverride,
+      forceRefresh = false,
+      excludedSources = const <String>{},
+      cancelToken,
+    }) {
+      return resolver.resolve(
+        track,
+        qualityOverride: qualityOverride,
+        sourceOverride: sourceOverride,
+        forceRefresh: forceRefresh,
+        excludedSources: excludedSources,
+        forDownload: true,
         cancelToken: cancelToken,
       );
     },
@@ -281,6 +339,10 @@ final downloadsListProvider = StreamProvider<List<DownloadItem>>((ref) {
 });
 
 final completedDownloadIdsProvider = Provider<Set<String>>((ref) {
+  final summary = ref.watch(downloadsStorageSummaryProvider).valueOrNull;
+  if (summary != null) {
+    return summary.downloadedTrackIds;
+  }
   final downloads =
       ref.watch(downloadsListProvider).valueOrNull ?? const <DownloadItem>[];
   return downloads
@@ -288,6 +350,40 @@ final completedDownloadIdsProvider = Provider<Set<String>>((ref) {
       .map((d) => d.trackId)
       .toSet();
 });
+
+/// Single authoritative reconciled offline downloads snapshot shared across
+/// `Settings -> Storage & Downloads` and `Library -> Downloads (N)` so counts
+/// and MB totals match 100% everywhere.
+final downloadsStorageSummaryProvider =
+    FutureProvider<DownloadsStorageSummary>((ref) async {
+      ref.watch(downloadsListProvider);
+      final cache = ref.watch(cacheManagerProvider);
+      return cache.getUnifiedDownloadsSummary();
+    });
+
+/// Granular per-track download state listener keyed by `trackId`.
+/// Downloading Track #1 of a 120-song playlist rebuilds ONLY Track #1.
+final trackDownloadStateProvider =
+    StreamProvider.family<DownloadItem?, String>((ref, trackId) {
+      final cache = ref.watch(cacheManagerProvider);
+      final notifier = cache.progressNotifierFor(trackId);
+      final controller = StreamController<DownloadItem?>();
+      if (notifier.value != null) {
+        controller.add(notifier.value);
+      }
+      void listener() {
+        if (!controller.isClosed) {
+          controller.add(notifier.value);
+        }
+      }
+
+      notifier.addListener(listener);
+      ref.onDispose(() {
+        notifier.removeListener(listener);
+        unawaited(controller.close());
+      });
+      return controller.stream;
+    });
 
 class LyricsOffsetController extends StateNotifier<Map<String, int>> {
   LyricsOffsetController(this._lyricsDao) : super(const <String, int>{});
@@ -500,22 +596,77 @@ final localTracksStreamProvider = StreamProvider<List<Track>>((ref) {
 
 final downloadedOnlyManualProvider = StateProvider<bool?>((ref) => null);
 
-final deviceOfflineProvider = StreamProvider<bool>((ref) async* {
-  try {
-    final initial = await Connectivity().checkConnectivity();
-    yield initial.every((r) => r == ConnectivityResult.none);
-    await for (final results in Connectivity().onConnectivityChanged) {
-      yield results.every((r) => r == ConnectivityResult.none);
-    }
-  } catch (_) {
-    yield false;
-  }
+/// Legacy provider retained only for backward compatibility with older tests;
+/// [downloadedOnlyModeProvider] no longer reads raw interface presence.
+final deviceOfflineProvider = StreamProvider<bool>((ref) => Stream.value(false));
+
+final offlineModeProvider =
+    StateNotifierProvider<OfflineModeController, OfflineModeState>((ref) {
+      final settings = ref.watch(settingsDaoProvider);
+      return OfflineModeController(settingsDao: settings);
+    });
+
+/// Single source of truth for Offline Mode across playback, shuffle, queue
+/// building, stream resolution, and UI filtering (depends strictly on
+/// validated reachability via [offlineModeProvider], never raw interface state).
+final downloadedOnlyModeProvider = Provider<bool>((ref) {
+  final manualOverride = ref.watch(downloadedOnlyManualProvider);
+  final offlineState = ref.watch(offlineModeProvider);
+  final effective =
+      (manualOverride ?? offlineState.manualOfflineMode) ||
+      offlineState.autoOfflineMode;
+  OfflineGuard.setActive(effective);
+  return effective;
 });
 
-final downloadedOnlyModeProvider = Provider<bool>((ref) {
-  final manual = ref.watch(downloadedOnlyManualProvider);
-  if (manual != null) return manual;
-  return ref.watch(deviceOfflineProvider).valueOrNull ?? false;
+class SolsticeOnlineDataPolicyController
+    extends StateNotifier<SolsticeOnlineDataPolicy> {
+  SolsticeOnlineDataPolicyController(
+    this._settingsDao, {
+    void Function(SolsticeOnlineDataPolicy)? onChanged,
+  // ignore: prefer_initializing_formals
+  }) : _onChanged = onChanged,
+       super(SolsticeOnlineDataPolicy.always) {
+    unawaited(_load());
+  }
+
+  final SettingsDao _settingsDao;
+  final void Function(SolsticeOnlineDataPolicy)? _onChanged;
+  bool _userChanged = false;
+
+  Future<void> _load() async {
+    try {
+      final raw = await _settingsDao.getSetting(
+        AppConstants.settingSolsticeOnlineDataPolicy,
+      );
+      if (!mounted || _userChanged) return;
+      final loaded = SolsticeOnlineDataPolicy.fromStorage(raw);
+      state = loaded;
+      _onChanged?.call(loaded);
+    } catch (_) {}
+  }
+
+  Future<void> setPolicy(SolsticeOnlineDataPolicy policy) async {
+    _userChanged = true;
+    state = policy;
+    _onChanged?.call(policy);
+    try {
+      await _settingsDao.setSetting(
+        AppConstants.settingSolsticeOnlineDataPolicy,
+        policy.storageKey,
+      );
+    } catch (_) {}
+  }
+}
+
+final solsticeOnlineDataPolicyProvider = StateNotifierProvider<
+    SolsticeOnlineDataPolicyController, SolsticeOnlineDataPolicy>((ref) {
+  final handler = _tryWatchAudioHandler(ref);
+  final settings = ref.watch(settingsDaoProvider);
+  return SolsticeOnlineDataPolicyController(
+    settings,
+    onChanged: (policy) => handler?.setSolsticeOnlineDataPolicy(policy),
+  );
 });
 
 final recentlyAddedTracksProvider = FutureProvider<List<Track>>((ref) async {
@@ -697,9 +848,14 @@ final sleepTimerProvider =
           final hidden = await ref
               .read(libraryDaoProvider)
               .getHiddenFeedbackSnapshot();
-          return mix.tracks
+          final filtered = mix.tracks
               .where((t) => !hidden.isTrackHidden(t))
               .toList(growable: false);
+          return rankAutoplayCandidatesWithSolsticeAffinity(
+            candidates: filtered,
+            currentTrack: seedTrack,
+            cachedProfiles: handler.cachedSolsticeProfilesSnapshot(),
+          );
         },
       );
       return controller;
@@ -722,6 +878,35 @@ final transitionControllerProvider =
         onChanged: (prefs) async => await handler?.setTransitionPreferences(prefs),
       );
     });
+
+final solsticeStatusProvider = StreamProvider<SolsticeTransitionStatus>((
+  ref,
+) async* {
+  final handler = _tryWatchAudioHandler(ref);
+  if (handler == null) {
+    yield const SolsticeTransitionStatus.analyzing();
+    return;
+  }
+  yield handler.currentSolsticeStatus;
+  yield* handler.solsticeStatusStream;
+});
+
+final solsticeDiagnosticProvider = Provider<String Function()>((ref) {
+  final handler = _tryWatchAudioHandler(ref);
+  return () =>
+      handler?.solsticeDiagnosticSummary ?? 'gen=0 | result=UNAVAILABLE';
+});
+
+final activeSolsticeMixTelemetryProvider =
+    StreamProvider<SolsticeMixTelemetry?>((ref) async* {
+  final handler = _tryWatchAudioHandler(ref);
+  if (handler == null) {
+    yield null;
+    return;
+  }
+  yield handler.currentSolsticeMixTelemetry;
+  yield* handler.solsticeMixTelemetryStream;
+});
 
 final audioEffectsControllerProvider =
     StateNotifierProvider<AudioEffectsController, AudioEffectsState>((ref) {
@@ -803,10 +988,24 @@ final currentExtractedPaletteProvider = FutureProvider<ExtractedPalette>((
 ) async {
   final track = ref.watch(currentTrackProvider.select((v) => v.valueOrNull));
   if (track == null) return ExtractedPalette.monochrome;
-  final upgraded = ref.watch(upgradedTrackArtworkProvider(track)).valueOrNull;
+  final localPath = LocalArtworkIndex.lookup(
+    track.id,
+    title: track.title,
+    artist: track.artist,
+  );
+  // Instant synchronous cache hit before waiting on any artwork upgrade HTTP call.
+  final cached = PaletteExtractor.cachedPalette(
+    trackId: track.id,
+    artworkUrl: localPath ?? track.artworkUrl,
+  );
+  if (cached != null) return cached;
+  final upgraded = localPath == null
+      ? ref.watch(upgradedTrackArtworkProvider(track)).valueOrNull
+      : null;
   final artworkUrl = upgraded ?? track.artworkUrl;
   return PaletteExtractor.extractForTrack(
     trackId: track.id,
+    localPath: localPath,
     artworkUrl: artworkUrl,
     dio: ref.read(sharedDioProvider),
   );
@@ -1013,3 +1212,72 @@ void setPrivateSessionEnabled(WidgetRef ref, bool enabled) {
     ref.read(audioHandlerProvider).setPrivateSession(enabled);
   } catch (_) {}
 }
+
+final discoveryDaoProvider = Provider<DiscoveryDao>((ref) {
+  return DiscoveryDao(ref.watch(appDatabaseProvider));
+});
+
+final discoveryParadiseServiceProvider = Provider<DiscoveryParadiseService>((
+  ref,
+) {
+  final resolver = ref.watch(streamResolverProvider);
+  return DiscoveryParadiseService(
+    discoveryDao: ref.watch(discoveryDaoProvider),
+    innerTube: resolver.innerTube,
+    jioSaavn: resolver.jioSaavn,
+    dio: ref.watch(sharedDioProvider),
+    solsticeProfilesProvider: () {
+      try {
+        return ref.read(audioHandlerProvider).cachedSolsticeProfilesSnapshot();
+      } catch (_) {
+        return const {};
+      }
+    },
+  );
+});
+
+/// Currently selected branch index in [MeloShell] (`0: Home`, `1: Dig`, `2: Search`, `3: Library`).
+final activeShellBranchIndexProvider = StateProvider<int>((ref) => 0);
+
+/// Optional preloaded discovery candidates handed off to the `Dig` Reels tab
+/// when tapping `Dig` / `Open in Dig` from Home or Search.
+final digSeedCandidatesProvider =
+    StateProvider<List<DiscoveryTrackCandidate>?>((ref) => null);
+
+/// Shared reactive query powering both [UnheardDiscoverySection] on Home and
+/// [UnheardTunerSheet] so tuning dials updates Home live outside immediately.
+final unheardTunerQueryProvider = StateProvider<UnheardTunerQuery>(
+  (ref) => const UnheardTunerQuery(
+    language: DiscoveryLanguage.any,
+    era: DiscoveryEra.any,
+    limit: 20,
+  ),
+);
+
+/// Incremented when the user taps Refresh on Home's Unheard Discovery section.
+final unheardRefreshNonceProvider = StateProvider<int>((ref) => 0);
+
+/// When `true`, Home's Unheard Discovery section shows the 7-day cached Weekly crate.
+final unheardWeeklyModeProvider = StateProvider<bool>((ref) => false);
+
+/// Live unheard results synced reactively to [unheardTunerQueryProvider] and
+/// [unheardRefreshNonceProvider].
+final unheardHomeResultsProvider =
+    FutureProvider<List<DiscoveryTrackCandidate>>((ref) async {
+      final query = ref.watch(unheardTunerQueryProvider);
+      final nonce = ref.watch(unheardRefreshNonceProvider);
+      final weeklyMode = ref.watch(unheardWeeklyModeProvider);
+      final service = ref.watch(discoveryParadiseServiceProvider);
+      final token = CancelToken();
+      ref.onDispose(() {
+        if (!token.isCancelled) token.cancel('Unheard provider disposed');
+      });
+      if (weeklyMode) {
+        return service.getOrRefreshWeeklyFreshCrate(
+          language: query.language,
+          forceRefresh: nonce > 0,
+          cancelToken: token,
+        );
+      }
+      return service.runUnheardTuner(query, cancelToken: token);
+    });

@@ -33,6 +33,7 @@ import 'package:mobile/features/player/gramophone_turntable.dart';
 import 'package:mobile/features/player/queue_sheet.dart';
 import 'package:mobile/features/player/sleep_timer_controller.dart';
 import 'package:mobile/theme/oled_theme.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _StubAudioPlayer implements MeloAudioPlayer {
   final _events = StreamController<PlaybackEvent>.broadcast();
@@ -205,6 +206,8 @@ void main() {
   late MeloAudioHandler handler;
 
   setUp(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     db = AppDatabase(NativeDatabase.memory());
     final dio = Dio();
     tempRoot = await Directory.systemTemp.createTemp('melo_2e_temp_');

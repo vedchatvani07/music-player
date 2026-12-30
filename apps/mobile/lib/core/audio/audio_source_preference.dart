@@ -37,6 +37,7 @@ enum AudioSourcePreference {
       'soundcloud' => 'SoundCloud',
       'bandcamp' => 'Bandcamp',
       'addon' || 'lossless_addon' => 'Custom',
+      'opensubsonic' => 'OpenSubsonic',
       'local' => 'Offline',
       _ => 'Auto',
     };

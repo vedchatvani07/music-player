@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../core/constants/app_constants.dart';
 import '../models/track.dart';
@@ -11,13 +13,84 @@ import 'audio_provider.dart';
 class AddonManifest {
   const AddonManifest({
     required this.name,
+    this.id,
     this.version,
     this.description,
+    this.requiresBitchordAuth = false,
+    this.errorNotice,
   });
 
   final String name;
+  final String? id;
   final String? version;
   final String? description;
+  final bool requiresBitchordAuth;
+  final String? errorNotice;
+}
+
+/// One locally persisted user-configured lossless audio addon server.
+@immutable
+class LosslessAddonEntry {
+  const LosslessAddonEntry({
+    required this.id,
+    required this.url,
+    this.name = '',
+    this.enabled = true,
+    this.priority = 0,
+    this.requiresBitchordAuth = false,
+    this.lastNotice,
+  });
+
+  final String id;
+  final String url;
+  final String name;
+  final bool enabled;
+  final int priority;
+  final bool requiresBitchordAuth;
+  final String? lastNotice;
+
+  LosslessAddonEntry copyWith({
+    String? id,
+    String? url,
+    String? name,
+    bool? enabled,
+    int? priority,
+    bool? requiresBitchordAuth,
+    String? lastNotice,
+    bool clearNotice = false,
+  }) {
+    return LosslessAddonEntry(
+      id: id ?? this.id,
+      url: url ?? this.url,
+      name: name ?? this.name,
+      enabled: enabled ?? this.enabled,
+      priority: priority ?? this.priority,
+      requiresBitchordAuth: requiresBitchordAuth ?? this.requiresBitchordAuth,
+      lastNotice: clearNotice ? null : (lastNotice ?? this.lastNotice),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'id': id,
+    'url': url,
+    'name': name,
+    'enabled': enabled,
+    'priority': priority,
+    'requiresBitchordAuth': requiresBitchordAuth,
+    if (lastNotice != null) 'lastNotice': lastNotice,
+  };
+
+  factory LosslessAddonEntry.fromJson(Map<String, dynamic> json) {
+    return LosslessAddonEntry(
+      id: (json['id'] as String? ?? '').trim(),
+      url: (json['url'] as String? ?? '').trim(),
+      name: (json['name'] as String? ?? '').trim(),
+      enabled: json['enabled'] != false,
+      priority: (json['priority'] as num?)?.toInt() ?? 0,
+      requiresBitchordAuth: json['requiresBitchordAuth'] == true,
+      lastNotice: (json['lastNotice'] as String?)?.trim(),
+    );
+  }
 }
 
 class _CachedAddonEntry {
@@ -30,47 +103,123 @@ class _CachedAddonEntry {
   final DateTime expiresAt;
 }
 
-/// Optional external Lossless Audio Source with Desktop contract parity:
-/// - `/manifest.json` health check
-/// - `/search?q=<cleanTitle primaryArtist>&quality=<LOSSLESS|HIGH>`
-/// - `/stream/<id>` supporting both JSON stream payloads and direct/redirect audio streams
-/// - 15-minute in-memory stream cache, strict 3000ms hard timeout, silent fallback.
-class LosslessAddonProvider {
-  LosslessAddonProvider({Dio? dio})
-    : _dio =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: AppConstants.losslessAddonTimeout,
-              receiveTimeout: AppConstants.losslessAddonTimeout,
-              sendTimeout: AppConstants.losslessAddonTimeout,
-            ),
-          );
+class _AddonInstanceState {
+  DateTime? quietUntil;
+  int backoffMs = 500;
+  int consecutiveFailures = 0;
+  bool requiresBitchordAuth = false;
+  final Map<String, Future<dynamic>> inFlight = <String, Future<dynamic>>{};
 
+  bool isQuiet({DateTime? now}) {
+    final until = quietUntil;
+    if (until == null) return false;
+    final current = now ?? DateTime.now();
+    if (current.isBefore(until)) return true;
+    quietUntil = null;
+    return false;
+  }
+
+  void recordRateLimit({int? retryAfterSeconds, DateTime? now}) {
+    final current = now ?? DateTime.now();
+    final stepMs = backoffMs.clamp(500, 8000);
+    final delayMs = retryAfterSeconds != null && retryAfterSeconds > 0
+        ? (retryAfterSeconds * 1000).clamp(stepMs, 30000)
+        : stepMs;
+    quietUntil = current.add(Duration(milliseconds: delayMs));
+    backoffMs = (stepMs * 2).clamp(500, 8000);
+  }
+
+  void resetSuccess() {
+    quietUntil = null;
+    backoffMs = 500;
+    consecutiveFailures = 0;
+  }
+}
+
+/// Multi-URL BitChord/BeatBoss-compatible external Lossless Addon Manager:
+/// - Persists multiple custom HTTP addon URLs locally in `SharedPreferences`
+///   (preserving path prefixes/tokens such as `/s1`)
+/// - Auto-populates manifest names + health checks `/manifest.json`
+/// - Detects `bitchordAuth` / `HTTP 401 WWW-Authenticate: BitChord`
+/// - Per-instance shared `HTTP 429` quiet window (`500ms -> 8s` backoff) +
+///   in-flight request coalescing + `45s` call timeout
+/// - Strict ISRC / normalized title + lead artist + duration matching
+///   rejecting live/remix/instrumental mismatches
+class LosslessAddonProvider {
+  LosslessAddonProvider({
+    Dio? dio,
+    Future<SharedPreferences> Function()? prefsFactory,
+    DateTime Function()? clock,
+  }) : _hasExplicitDio = dio != null,
+       _dio =
+           dio ??
+           Dio(
+             BaseOptions(
+               connectTimeout: const Duration(seconds: 8),
+               receiveTimeout: AppConstants.losslessAddonCallTimeout,
+               sendTimeout: const Duration(seconds: 8),
+             ),
+           ),
+       _prefsFactory = prefsFactory ?? SharedPreferences.getInstance,
+       _clock = clock ?? DateTime.now;
+
+  static const String prefsKeyAddons = 'melo_lossless_addons_v1';
+  static const String bitchordAuthNotice =
+      'Requires official BitChord client attestation — not compatible';
   static const Duration _streamCacheTtl = Duration(minutes: 15);
-  static const Duration validationTimeout = Duration(milliseconds: 8000);
-  static const Duration cooldownDuration = Duration(minutes: 5);
+  static const Duration validationTimeout = Duration(seconds: 12);
+  static const Duration callTimeout = Duration(seconds: 45);
+  static const Duration cooldownDuration = Duration(seconds: 45);
   static const int maxConsecutiveFailures = 2;
 
-  final Dio _dio;
+  static final RegExp _versionMismatchRegex = RegExp(
+    r'\b(live|remix|instrumental|karaoke|slowed|reverb|sped\s*up|acoustic|unplugged)\b',
+    caseSensitive: false,
+  );
+
+  final bool _hasExplicitDio;
+  Dio _dio;
+  final Future<SharedPreferences> Function() _prefsFactory;
+  final DateTime Function() _clock;
   final Map<String, _CachedAddonEntry> _streamCache = {};
+  final Map<String, _AddonInstanceState> _instanceStates = {};
+
   DateTime? _cooldownUntil;
   int _consecutiveFailures = 0;
 
+  _AddonInstanceState _stateFor(String normalizedBase) =>
+      _instanceStates.putIfAbsent(normalizedBase, _AddonInstanceState.new);
+
+  /// Drops dead keep-alive sockets and evicts all cached stream URLs.
+  void resetNetworkTransport() {
+    if (!_hasExplicitDio) {
+      try {
+        _dio.close(force: true);
+      } catch (_) {}
+      _dio = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 8),
+          receiveTimeout: AppConstants.losslessAddonCallTimeout,
+          sendTimeout: const Duration(seconds: 8),
+        ),
+      );
+    }
+    clearCache();
+  }
+
   void clearCache() {
     _streamCache.clear();
+    _instanceStates.clear();
     _cooldownUntil = null;
     _consecutiveFailures = 0;
   }
 
-  /// Marks the external addon temporarily unavailable (5-minute cooldown)
+  /// Marks the external addon tier temporarily unavailable (`45s` cooldown)
   /// after upstream failures or timeouts.
   void markTemporarilyUnavailable({DateTime? now}) {
-    _cooldownUntil = (now ?? DateTime.now()).add(cooldownDuration);
+    _cooldownUntil = (now ?? _clock()).add(cooldownDuration);
   }
 
-  /// Records a failed/timed-out request; trips the 5-minute circuit breaker
-  /// once [maxConsecutiveFailures] consecutive failures occur.
   void recordFailure({DateTime? now}) {
     _consecutiveFailures++;
     if (_consecutiveFailures >= maxConsecutiveFailures) {
@@ -81,6 +230,9 @@ class LosslessAddonProvider {
   void clearCooldown() {
     _cooldownUntil = null;
     _consecutiveFailures = 0;
+    for (final state in _instanceStates.values) {
+      state.resetSuccess();
+    }
   }
 
   @visibleForTesting
@@ -89,12 +241,15 @@ class LosslessAddonProvider {
   bool isOnCooldown({DateTime? now}) {
     final until = _cooldownUntil;
     if (until == null) return false;
-    final current = now ?? DateTime.now();
+    final current = now ?? _clock();
     if (current.isBefore(until)) return true;
     _cooldownUntil = null;
     return false;
   }
 
+  /// Normalizes base URL while strictly preserving path prefixes/tokens (e.g.
+  /// `https://host.example/s1/` -> `https://host.example/s1`), stripping only
+  /// an explicit `/manifest.json` suffix and trailing slashes.
   static String? normalizeBaseUrl(String? raw) {
     final trimmed = raw?.trim() ?? '';
     if (trimmed.isEmpty) return null;
@@ -105,7 +260,95 @@ class LosslessAddonProvider {
     if (uri == null || uri.host.isEmpty) {
       return null;
     }
-    return trimmed.replaceAll(RegExp(r'/+$'), '');
+    var cleaned = trimmed.replaceAll(RegExp(r'/+$'), '');
+    if (cleaned.toLowerCase().endsWith('/manifest.json')) {
+      cleaned = cleaned.substring(0, cleaned.length - '/manifest.json'.length);
+      cleaned = cleaned.replaceAll(RegExp(r'/+$'), '');
+    }
+    return cleaned.isEmpty ? null : cleaned;
+  }
+
+  /// Whether the multi-URL addon list key has been initialized in prefs.
+  Future<bool> hasPersistedAddonList() async {
+    try {
+      final prefs = await _prefsFactory();
+      return prefs.containsKey(prefsKeyAddons);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Loads locally persisted multi-URL addons sorted by `priority` ascending.
+  Future<List<LosslessAddonEntry>> loadAddons() async {
+    try {
+      final prefs = await _prefsFactory();
+      final raw = prefs.getString(prefsKeyAddons);
+      if (raw == null || raw.trim().isEmpty) return const [];
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final entries = <LosslessAddonEntry>[];
+      for (final item in decoded) {
+        if (item is! Map) continue;
+        final parsed = LosslessAddonEntry.fromJson(item.cast<String, dynamic>());
+        if (normalizeBaseUrl(parsed.url) == null) continue;
+        entries.add(parsed);
+      }
+      entries.sort((a, b) => a.priority.compareTo(b.priority));
+      return List<LosslessAddonEntry>.unmodifiable([
+        for (var i = 0; i < entries.length; i++) entries[i].copyWith(priority: i),
+      ]);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> saveAddons(List<LosslessAddonEntry> entries) async {
+    final normalized = <LosslessAddonEntry>[
+      for (var i = 0; i < entries.length; i++)
+        if (normalizeBaseUrl(entries[i].url) != null)
+          entries[i].copyWith(
+            url: normalizeBaseUrl(entries[i].url)!,
+            priority: i,
+          ),
+    ];
+    try {
+      final prefs = await _prefsFactory();
+      await prefs.setString(
+        prefsKeyAddons,
+        jsonEncode([for (final e in normalized) e.toJson()]),
+      );
+    } catch (_) {}
+  }
+
+  /// Migrates an explicitly saved legacy single addon URL once when the
+  /// multi-addon list has not been initialized yet.
+  Future<List<LosslessAddonEntry>> loadAddonsWithLegacyMigration({
+    String? legacySavedUrl,
+  }) async {
+    try {
+      final prefs = await _prefsFactory();
+      if (prefs.containsKey(prefsKeyAddons)) {
+        return await loadAddons();
+      }
+      final cleanLegacy = normalizeBaseUrl(legacySavedUrl);
+      if (cleanLegacy != null &&
+          cleanLegacy != AppConstants.defaultExternalAddonUrl) {
+        final migrated = <LosslessAddonEntry>[
+          LosslessAddonEntry(
+            id: 'addon_migrated_1',
+            url: cleanLegacy,
+            name: Uri.tryParse(cleanLegacy)?.host ?? 'Custom Addon',
+            enabled: true,
+            priority: 0,
+          ),
+        ];
+        await saveAddons(migrated);
+        return migrated;
+      }
+      return const [];
+    } catch (_) {
+      return const [];
+    }
   }
 
   /// Builds Desktop-matched search query: strips `[...]` suffixes from title
@@ -118,44 +361,142 @@ class LosslessAddonProvider {
     return '$cleanTitle $primaryArtist'.trim();
   }
 
-  /// Validates `<baseUrl>/manifest.json` using [validationTimeout] (8000ms)
-  /// so cold serverless functions succeed cleanly on manual Save & Check.
+  Future<T> _coalesce<T>(
+    _AddonInstanceState state,
+    String key,
+    Future<T> Function() run,
+  ) {
+    final existing = state.inFlight[key];
+    if (existing != null) {
+      return existing as Future<T>;
+    }
+    final future = run().whenComplete(() {
+      state.inFlight.remove(key);
+    });
+    state.inFlight[key] = future;
+    return future;
+  }
+
+  bool _isBitchordUnauthorized(int status, Headers headers) {
+    if (status != 401) return false;
+    final authHeader =
+        headers.value('www-authenticate')?.toLowerCase() ?? '';
+    return authHeader.contains('bitchord');
+  }
+
+  void _handleHttpStatus(
+    _AddonInstanceState state,
+    int status,
+    Headers headers,
+  ) {
+    if (_isBitchordUnauthorized(status, headers)) {
+      state.requiresBitchordAuth = true;
+      return;
+    }
+    if (status == 429) {
+      final retrySec = int.tryParse(headers.value('retry-after') ?? '');
+      state.recordRateLimit(retryAfterSeconds: retrySec, now: _clock());
+    }
+  }
+
+  /// Validates `<baseUrl>/manifest.json` using [validationTimeout] while
+  /// preserving any URL path prefix and detecting `bitchordAuth`.
   Future<AddonManifest?> validateConnection(
     String rawBaseUrl, {
     CancelToken? cancelToken,
   }) async {
     final baseUrl = normalizeBaseUrl(rawBaseUrl);
     if (baseUrl == null) return null;
+    final state = _stateFor(baseUrl);
+    if (state.isQuiet(now: _clock())) return null;
 
-    try {
-      final response = await _dio
-          .get<dynamic>(
-            '$baseUrl/manifest.json',
-            cancelToken: cancelToken,
-            options: Options(
-              sendTimeout: validationTimeout,
-              receiveTimeout: validationTimeout,
-            ),
-          )
-          .timeout(validationTimeout);
+    return _coalesce<AddonManifest?>(state, 'manifest', () async {
+      try {
+        final response = await _dio
+            .get<dynamic>(
+              '$baseUrl/manifest.json',
+              cancelToken: cancelToken,
+              options: Options(
+                sendTimeout: validationTimeout,
+                receiveTimeout: validationTimeout,
+                validateStatus: (s) => s != null && s < 500,
+              ),
+            )
+            .timeout(validationTimeout);
 
-      final data = _asMap(response.data);
-      if (data == null) return null;
-      final name = (data['name'] as String? ?? '').trim();
-      final version = (data['version'] as String?)?.trim();
-      if (name.isEmpty && (version == null || version.isEmpty)) {
+        final status = response.statusCode ?? 0;
+        _handleHttpStatus(state, status, response.headers);
+
+        if (_isBitchordUnauthorized(status, response.headers)) {
+          return const AddonManifest(
+            name: 'BitChord Attested Addon',
+            requiresBitchordAuth: true,
+            errorNotice: bitchordAuthNotice,
+          );
+        }
+        if (status < 200 || status >= 300) {
+          return null;
+        }
+
+        final data = _asMap(response.data);
+        if (data == null) return null;
+        final name = (data['name'] as String? ?? '').trim();
+        final id = (data['id'] as String?)?.trim();
+        final version = (data['version'] as String?)?.trim();
+        final requiresAuth =
+            data['bitchordAuth'] == true || data['authRequired'] == true;
+        if (requiresAuth) {
+          state.requiresBitchordAuth = true;
+          return AddonManifest(
+            name: name.isEmpty ? 'BitChord Attested Addon' : name,
+            id: id,
+            version: version,
+            description: (data['description'] as String?)?.trim(),
+            requiresBitchordAuth: true,
+            errorNotice: bitchordAuthNotice,
+          );
+        }
+
+        if (name.isEmpty && (version == null || version.isEmpty)) {
+          return null;
+        }
+
+        state.resetSuccess();
+        clearCooldown();
+        return AddonManifest(
+          name: name.isEmpty ? AppConstants.copyExternalAudioSource : name,
+          id: id,
+          version: version,
+          description: (data['description'] as String?)?.trim(),
+        );
+      } catch (_) {
         return null;
       }
+    });
+  }
 
-      clearCooldown();
-      return AddonManifest(
-        name: name.isEmpty ? AppConstants.copyExternalAudioSource : name,
-        version: version,
-        description: (data['description'] as String?)?.trim(),
+  /// Resolves [track] across all enabled user-configured addons ordered by priority.
+  Future<ResolvedStream?> resolveAcrossAddons(
+    Track track, {
+    required AudioQualityPreset quality,
+    bool forceRefresh = false,
+    CancelToken? cancelToken,
+  }) async {
+    final addons = await loadAddons();
+    if (addons.isEmpty) return null;
+    for (final addon in addons) {
+      if (!addon.enabled || addon.requiresBitchordAuth) continue;
+      if (cancelToken?.isCancelled ?? false) return null;
+      final hit = await resolveTrack(
+        track,
+        baseUrl: addon.url,
+        quality: quality,
+        forceRefresh: forceRefresh,
+        cancelToken: cancelToken,
       );
-    } catch (_) {
-      return null;
+      if (hit != null) return hit;
     }
+    return null;
   }
 
   /// Queries `<baseUrl>/search?q=...&quality=<LOSSLESS|HIGH>` then `<baseUrl>/stream/<id>`.
@@ -168,7 +509,11 @@ class LosslessAddonProvider {
   }) async {
     final normalizedBase = normalizeBaseUrl(baseUrl);
     if (normalizedBase == null) return null;
-    if (isOnCooldown()) return null;
+    if (isOnCooldown(now: _clock())) return null;
+    final state = _stateFor(normalizedBase);
+    if (state.requiresBitchordAuth || state.isQuiet(now: _clock())) {
+      return null;
+    }
     if (cancelToken?.isCancelled ?? false) return null;
 
     final query = buildSearchQuery(track);
@@ -180,147 +525,216 @@ class LosslessAddonProvider {
     final cacheKey = '$normalizedBase::$qualityParam::${query.toLowerCase()}';
     if (!forceRefresh) {
       final cached = _streamCache[cacheKey];
-      if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      if (cached != null && _clock().isBefore(cached.expiresAt)) {
         return cached.stream;
       }
     }
 
-    try {
-      final searchResp = await _dio
-          .get<dynamic>(
-            '$normalizedBase/search',
-            cancelToken: cancelToken,
-            queryParameters: {'q': query, 'quality': qualityParam},
-            options: Options(
-              sendTimeout: AppConstants.losslessAddonTimeout,
-              receiveTimeout: AppConstants.losslessAddonTimeout,
-              validateStatus: (status) => status != null && status < 500,
-            ),
-          )
-          .timeout(AppConstants.losslessAddonTimeout);
-
-      final searchStatus = searchResp.statusCode ?? 0;
-      if (searchStatus < 200 || searchStatus >= 300) {
-        recordFailure();
+    return _coalesce<ResolvedStream?>(state, 'resolve::$cacheKey', () async {
+      if (state.requiresBitchordAuth || state.isQuiet(now: _clock())) {
         return null;
       }
+      try {
+        final searchParams = <String, dynamic>{
+          'q': query,
+          'quality': qualityParam,
+          if (track.isrc != null && track.isrc!.trim().isNotEmpty)
+            'isrc': track.isrc!.trim(),
+        };
+        final searchResp = await _dio
+            .get<dynamic>(
+              '$normalizedBase/search',
+              cancelToken: cancelToken,
+              queryParameters: searchParams,
+              options: Options(
+                sendTimeout: const Duration(seconds: 10),
+                receiveTimeout: callTimeout,
+                validateStatus: (status) => status != null && status < 500,
+              ),
+            )
+            .timeout(callTimeout);
 
-      final candidates = _parseSearchResults(searchResp.data);
-      if (candidates.isEmpty) return null;
+        final searchStatus = searchResp.statusCode ?? 0;
+        _handleHttpStatus(state, searchStatus, searchResp.headers);
+        if (state.requiresBitchordAuth || state.isQuiet(now: _clock())) {
+          return null;
+        }
+        if (searchStatus < 200 || searchStatus >= 300) {
+          recordFailure(now: _clock());
+          return null;
+        }
 
-      final matched =
-          findBestTrackMatch(track, candidates, maxDurationDeltaMs: 8000) ??
-          (candidates.every((c) => c.durationMs <= 0)
-              ? candidates.first
-              : null);
-      if (matched == null || matched.sourceId.isEmpty) return null;
-      if (cancelToken?.isCancelled ?? false) return null;
+        final candidates = _parseSearchResults(searchResp.data);
+        if (candidates.isEmpty) return null;
 
-      final encodedId = Uri.encodeComponent(matched.sourceId);
-      final streamEndpoint = '$normalizedBase/stream/$encodedId';
-      final streamResp = await _dio
-          .get<ResponseBody>(
-            streamEndpoint,
-            cancelToken: cancelToken,
-            options: Options(
-              responseType: ResponseType.stream,
-              sendTimeout: AppConstants.losslessAddonTimeout,
-              receiveTimeout: AppConstants.losslessAddonTimeout,
-              validateStatus: (status) => status != null && status < 500,
-            ),
-          )
-          .timeout(AppConstants.losslessAddonTimeout);
+        final matched = _selectBestMatch(track, candidates);
+        if (matched == null || matched.sourceId.isEmpty) return null;
+        if (cancelToken?.isCancelled ?? false) return null;
 
-      final streamStatus = streamResp.statusCode ?? 0;
-      if (streamStatus < 200 || streamStatus >= 300) {
-        await _drainSilently(streamResp.data);
-        recordFailure();
-        return null;
-      }
+        final encodedId = Uri.encodeComponent(matched.sourceId);
+        final streamEndpoint = '$normalizedBase/stream/$encodedId';
+        final streamResp = await _dio
+            .get<ResponseBody>(
+              streamEndpoint,
+              cancelToken: cancelToken,
+              options: Options(
+                responseType: ResponseType.stream,
+                sendTimeout: const Duration(seconds: 10),
+                receiveTimeout: callTimeout,
+                validateStatus: (status) => status != null && status < 500,
+              ),
+            )
+            .timeout(callTimeout);
 
-      final contentType =
-          streamResp.headers.value(Headers.contentTypeHeader)?.toLowerCase() ??
-          '';
+        final streamStatus = streamResp.statusCode ?? 0;
+        _handleHttpStatus(state, streamStatus, streamResp.headers);
+        if (streamStatus < 200 || streamStatus >= 300) {
+          await _drainSilently(streamResp.data);
+          if (streamStatus != 429 && !state.requiresBitchordAuth) {
+            recordFailure(now: _clock());
+          }
+          return null;
+        }
 
-      String? streamUrl;
-      var format = 'flac';
-      var bitrateKbps = qualityParam == 'LOSSLESS' ? 1411 : 320;
-      var headers = const <String, String>{};
+        final contentType =
+            streamResp.headers.value(Headers.contentTypeHeader)?.toLowerCase() ??
+            '';
 
-      if (contentType.contains('application/json') ||
-          contentType.contains('text/plain') ||
-          contentType.isEmpty) {
-        final rawText = await _readStreamAsText(streamResp.data);
-        final streamMap = _asMap(rawText);
-        if (streamMap != null) {
-          streamUrl =
-              (streamMap['url'] as String? ??
-                      streamMap['streamUrl'] as String? ??
-                      streamMap['stream'] as String? ??
-                      '')
-                  .trim();
-          format =
-              (streamMap['format'] as String? ?? 'flac').trim().toLowerCase();
-          bitrateKbps =
-              (streamMap['bitrateKbps'] as num? ?? streamMap['bitrate'] as num?)
-                  ?.toInt() ??
-              bitrateKbps;
-          final rawHeaders = streamMap['headers'];
-          if (rawHeaders is Map) {
-            headers = rawHeaders.map(
-              (k, v) => MapEntry(k.toString(), v.toString()),
-            );
+        String? streamUrl;
+        var format = 'flac';
+        var claimedFormat = 'flac';
+        var bitrateKbps = qualityParam == 'LOSSLESS' ? 1411 : 320;
+        var headers = const <String, String>{};
+        int? sampleRateHz;
+        int? bitDepth;
+        int? channels;
+
+        if (contentType.contains('application/json') ||
+            contentType.contains('text/plain') ||
+            contentType.isEmpty) {
+          final rawText = await _readStreamAsText(streamResp.data);
+          final streamMap = _asMap(rawText);
+          if (streamMap != null) {
+            streamUrl =
+                (streamMap['url'] as String? ??
+                        streamMap['streamUrl'] as String? ??
+                        streamMap['stream'] as String? ??
+                        '')
+                    .trim();
+            final rawFmt = (streamMap['format'] as String? ?? 'flac')
+                .trim()
+                .toLowerCase();
+            format = rawFmt.isEmpty ? 'flac' : rawFmt;
+            claimedFormat =
+                (streamMap['mimeType'] as String?)?.toLowerCase().contains('flac') ==
+                        true
+                    ? 'flac'
+                    : format;
+            bitrateKbps =
+                (streamMap['bitrateKbps'] as num? ?? streamMap['bitrate'] as num?)
+                    ?.toInt() ??
+                bitrateKbps;
+            sampleRateHz = (streamMap['sampleRateHz'] as num? ??
+                    streamMap['sampleRate'] as num?)
+                ?.toInt();
+            bitDepth = (streamMap['bitDepth'] as num?)?.toInt();
+            channels = (streamMap['channels'] as num?)?.toInt();
+            final rawHeaders = streamMap['headers'];
+            if (rawHeaders is Map) {
+              headers = rawHeaders.map(
+                (k, v) => MapEntry(k.toString(), v.toString()),
+              );
+            }
+          } else {
+            final trimmed = rawText.trim();
+            if (trimmed.startsWith('http://') ||
+                trimmed.startsWith('https://')) {
+              streamUrl = trimmed;
+            }
           }
         } else {
-          final trimmed = rawText.trim();
-          if (trimmed.startsWith('http://') ||
-              trimmed.startsWith('https://')) {
-            streamUrl = trimmed;
-          }
+          await _drainSilently(streamResp.data);
+          final realUri = streamResp.realUri.toString();
+          streamUrl = realUri.isNotEmpty ? realUri : streamEndpoint;
+          format = _inferFormatFromContentType(contentType);
+          claimedFormat = format;
         }
-      } else {
-        // Direct binary/redirect audio endpoint: cancel body drain immediately
-        // and play directly from resolved URL without buffering bytes in RAM.
-        await _drainSilently(streamResp.data);
-        final realUri = streamResp.realUri.toString();
-        streamUrl = realUri.isNotEmpty ? realUri : streamEndpoint;
-        format = _inferFormatFromContentType(contentType);
-      }
 
-      if (streamUrl == null || streamUrl.isEmpty) {
-        recordFailure();
+        if (streamUrl == null || streamUrl.isEmpty) {
+          recordFailure(now: _clock());
+          return null;
+        }
+        if (streamUrl.startsWith('/')) {
+          streamUrl = '$normalizedBase$streamUrl';
+        }
+
+        state.resetSuccess();
+        clearCooldown();
+        final resolved = ResolvedStream(
+          uri: streamUrl,
+          isLocal: false,
+          format: format,
+          bitrateKbps: bitrateKbps,
+          source: 'addon',
+          headers: headers,
+          resolvedFromTier: 'addon',
+          claimedFormat: claimedFormat,
+          claimedBitrateKbps: bitrateKbps,
+          sampleRateHz: sampleRateHz,
+          bitDepth: bitDepth,
+          channels: channels,
+        );
+        _streamCache[cacheKey] = _CachedAddonEntry(
+          stream: resolved,
+          expiresAt: _clock().add(_streamCacheTtl),
+        );
+        return resolved;
+      } catch (_) {
+        recordFailure(now: _clock());
         return null;
       }
-      if (streamUrl.startsWith('/')) {
-        streamUrl = '$normalizedBase$streamUrl';
-      }
+    });
+  }
 
-      clearCooldown();
-      final resolved = ResolvedStream(
-        uri: streamUrl,
-        isLocal: false,
-        format: format.isEmpty ? 'flac' : format,
-        bitrateKbps: bitrateKbps,
-        source: 'addon',
-        headers: headers,
-        resolvedFromTier: 'addon',
-      );
-      _streamCache[cacheKey] = _CachedAddonEntry(
-        stream: resolved,
-        expiresAt: DateTime.now().add(_streamCacheTtl),
-      );
-      return resolved;
-    } catch (_) {
-      recordFailure();
-      // Hard silent fallback guarantee: never surface addon timeouts/errors to UI.
-      return null;
+  Track? _selectBestMatch(Track target, List<Track> candidates) {
+    final cleanTargetIsrc = target.isrc?.trim().toUpperCase();
+    final filtered = candidates
+        .where((cand) => !_hasVersionMismatch(target.title, cand.title))
+        .toList(growable: false);
+    final pool = filtered.isNotEmpty ? filtered : candidates;
+
+    if (cleanTargetIsrc != null && cleanTargetIsrc.isNotEmpty) {
+      for (final cand in pool) {
+        if (cand.isrc?.trim().toUpperCase() == cleanTargetIsrc) {
+          return cand;
+        }
+      }
     }
+
+    return findBestTrackMatch(target, pool, maxDurationDeltaMs: 8000) ??
+        (pool.every((c) => c.durationMs <= 0) ? pool.first : null);
+  }
+
+  bool _hasVersionMismatch(String targetTitle, String candidateTitle) {
+    final targetFlags = _versionMismatchRegex
+        .allMatches(targetTitle.toLowerCase())
+        .map((m) => m.group(1)!.replaceAll(RegExp(r'\s+'), ''))
+        .toSet();
+    final candFlags = _versionMismatchRegex
+        .allMatches(candidateTitle.toLowerCase())
+        .map((m) => m.group(1)!.replaceAll(RegExp(r'\s+'), ''))
+        .toSet();
+    for (final flag in candFlags) {
+      if (!targetFlags.contains(flag)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   Future<String> _readStreamAsText(ResponseBody? body) async {
     if (body == null) return '';
     final builder = BytesBuilder(copy: false);
-    // Cap JSON/text reads at 512 KB so unexpected binary responses never OOM.
     const maxBytes = 512 * 1024;
     await for (final chunk in body.stream) {
       if (builder.length + chunk.length > maxBytes) {
@@ -397,6 +811,7 @@ class LosslessAddonProvider {
               (m['artworkUrl'] as String? ?? m['thumbnail'] as String?)?.trim(),
           source: 'addon',
           sourceId: id,
+          isrc: (m['isrc'] as String?)?.trim(),
         ),
       );
     }

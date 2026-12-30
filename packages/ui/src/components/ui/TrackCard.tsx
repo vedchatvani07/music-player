@@ -2,7 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import Link from '../../shims/link';
-import { Play, Pause, Disc3 } from 'lucide-react';
+import { Play, Pause, Disc3, CornerDownRight, ListPlus } from 'lucide-react';
 import { usePlayerStore, Track, QueueSource, getTrackId } from '../../store/usePlayerStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { TrackMenu } from './TrackMenu';
@@ -45,6 +45,8 @@ export const TrackCard = React.memo(function TrackCard({
   const setCurrentTrack = usePlayerStore((s) => s.setCurrentTrack);
   const setQueue = usePlayerStore((s) => s.setQueue);
   const setIsPlaying = usePlayerStore((s) => s.setIsPlaying);
+  const playNext = usePlayerStore((s) => s.playNext);
+  const addToQueue = usePlayerStore((s) => s.addToQueue);
 
   const handlePlay = (e: React.MouseEvent) => {
     e.stopPropagation();
@@ -254,6 +256,39 @@ export const TrackCard = React.memo(function TrackCard({
             onClick={(e) => e.stopPropagation()}
           >
             <TrackMenu track={track} onRemoveFromPlaylist={onRemoveFromPlaylist} />
+          </div>
+
+          {/* ── Hover Quick Actions: Play Next / Add to Queue ── */}
+          <div
+            className="absolute bottom-2.5 left-2.5 z-30 flex items-center gap-1 opacity-0 group-hover/album:opacity-100 transition-opacity"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              data-testid="track-quick-play-next"
+              aria-label="Play Next"
+              title="Play Next"
+              onClick={(e) => {
+                e.stopPropagation();
+                playNext(track);
+              }}
+              className="w-7 h-7 rounded-full bg-zinc-950/85 hover:bg-zinc-950 border border-white/20 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer"
+            >
+              <CornerDownRight className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              data-testid="track-quick-add-queue"
+              aria-label="Add to Queue"
+              title="Add to Queue"
+              onClick={(e) => {
+                e.stopPropagation();
+                addToQueue(track);
+              }}
+              className="w-7 h-7 rounded-full bg-zinc-950/85 hover:bg-zinc-950 border border-white/20 text-white flex items-center justify-center backdrop-blur-md transition-colors cursor-pointer"
+            >
+              <ListPlus className="w-3.5 h-3.5" />
+            </button>
           </div>
 
           {/* ── Live Download Progress Pill (Bottom-Left) ── */}

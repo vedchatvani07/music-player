@@ -7,7 +7,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../audio/audio_output_profiles.dart';
 import '../../audio/audio_providers.dart';
+import '../../audio/audio_telemetry.dart';
 import '../../audio/melo_audio_handler.dart';
 import '../../core/audio/audio_source_preference.dart';
 import '../../core/theme/oled_tokens.dart';
@@ -74,6 +76,7 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
 class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   _NowPlayingSubView _subView = _NowPlayingSubView.player;
   double _dragOffsetY = 0.0;
+  double _dragDxCover = 0.0;
   Orientation? _lastOrientation;
   bool _autoEnteredLandscape = false;
 
@@ -172,21 +175,29 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       body: Stack(
         children: [
           Positioned.fill(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 600),
-              switchInCurve: Curves.easeInOutCubic,
-              switchOutCurve: Curves.easeInOutCubic,
-              child: useLivingCover
-                  ? const LivingCoverView(key: ValueKey('np_living_cover'))
-                  : const ColoredBox(
-                      key: ValueKey('np_oled_minimal'),
-                      color: OledTokens.oledBlack,
-                    ),
+            child: RepaintBoundary(
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 600),
+                switchInCurve: Curves.easeInOutCubic,
+                switchOutCurve: Curves.easeInOutCubic,
+                child: useLivingCover
+                    ? LivingCoverView(
+                        key: const ValueKey('np_living_cover'),
+                        paused: _subView == _NowPlayingSubView.queue,
+                      )
+                    : const ColoredBox(
+                        key: ValueKey('np_oled_minimal'),
+                        color: OledTokens.oledBlack,
+                      ),
+              ),
             ),
           ),
           Transform.translate(
             offset: Offset(0, _dragOffsetY),
-            child: SafeArea(
+            child: Transform.scale(
+              scale: (1.0 - (_dragOffsetY / 1800.0).clamp(0.0, 0.06)),
+              alignment: Alignment.topCenter,
+              child: SafeArea(
               child: Column(
                 children: [
                   // Drag-down dismiss header + Dual Artwork Mode Switcher
@@ -203,7 +214,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                     },
                     onVerticalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
-                      if (_dragOffsetY > 96 || velocity > 520) {
+                      if (_dragOffsetY > 110 || velocity > 700) {
                         Navigator.of(context).pop();
                       } else {
                         setState(() => _dragOffsetY = 0.0);
@@ -338,28 +349,58 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                         : switch (_subView) {
                             _NowPlayingSubView.lyrics => _NowPlayingLyricsHost(
                               track: track,
-                              onSeek: (target) => unawaited(
-                                ref.read(audioHandlerProvider).seek(target),
-                              ),
+                              onSeek: (target) {
+                                HapticFeedback.selectionClick();
+                                unawaited(
+                                  ref.read(audioHandlerProvider).seek(target),
+                                );
+                              },
                             ),
                             _NowPlayingSubView.queue => QueueSheetView(
                               onClose: () => setState(
                                 () => _subView = _NowPlayingSubView.player,
                               ),
                             ),
-                            _NowPlayingSubView.player => _buildMainPlayerBody(
-                              context,
-                              track: track,
-                              effectiveArtworkUrl: upgradedArtworkUrl,
-                              resolvedStream: resolvedStream,
-                              isPlaying: isPlaying,
-                              isBuffering: isBuffering,
-                              isDownloaded: isDownloaded,
-                              artworkMode: artworkMode,
-                              repeatMode: repeatMode,
-                              isShuffle: isShuffle,
-                              accentColor: accentColor,
-                              paletteColors: paletteColors,
+                            _NowPlayingSubView.player => GestureDetector(
+                              key: const Key('now_playing_body_pull_down'),
+                              behavior: HitTestBehavior.translucent,
+                              onVerticalDragUpdate: (details) {
+                                if (details.delta.dy > 0 || _dragOffsetY > 0) {
+                                  setState(() {
+                                    _dragOffsetY = math.max(
+                                      0.0,
+                                      _dragOffsetY + details.delta.dy,
+                                    );
+                                  });
+                                }
+                              },
+                              onVerticalDragEnd: (details) {
+                                final velocity = details.primaryVelocity ?? 0;
+                                if (_dragOffsetY > 110 || velocity > 700) {
+                                  Navigator.of(context).pop();
+                                } else if (_dragOffsetY > 0) {
+                                  setState(() => _dragOffsetY = 0.0);
+                                }
+                              },
+                              onVerticalDragCancel: () {
+                                if (_dragOffsetY > 0) {
+                                  setState(() => _dragOffsetY = 0.0);
+                                }
+                              },
+                              child: _buildMainPlayerBody(
+                                context,
+                                track: track,
+                                effectiveArtworkUrl: upgradedArtworkUrl,
+                                resolvedStream: resolvedStream,
+                                isPlaying: isPlaying,
+                                isBuffering: isBuffering,
+                                isDownloaded: isDownloaded,
+                                artworkMode: artworkMode,
+                                repeatMode: repeatMode,
+                                isShuffle: isShuffle,
+                                accentColor: accentColor,
+                                paletteColors: paletteColors,
+                              ),
                             ),
                           },
                   ),
@@ -410,6 +451,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                 ],
               ),
             ),
+            ),
           ),
         ],
       ),
@@ -447,90 +489,133 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 // Dual Artwork Stage with GPU-cheap ambient slow-breathing bloom in OLED Minimal mode
-                Stack(
+                RepaintBoundary(
+                  child: Stack(
                   alignment: Alignment.center,
                   clipBehavior: Clip.none,
                   children: [
-                    if (ref.watch(nowPlayingBackdropModeProvider) ==
-                        NowPlayingBackdropMode.oledMinimal)
+                    if (_subView != _NowPlayingSubView.queue &&
+                        ref.watch(nowPlayingBackdropModeProvider) ==
+                            NowPlayingBackdropMode.oledMinimal)
                       _AmbientBreathingBloom(
                         colors: paletteColors,
                         isPlaying: isPlaying && !isBuffering,
                         size: artSize * 1.38,
                       ),
-                    GestureDetector(
-                      key: const Key('now_playing_artwork_swipe'),
-                      behavior: HitTestBehavior.opaque,
-                      onHorizontalDragEnd: (details) {
-                        final velocity = details.primaryVelocity ?? 0;
-                        if (velocity < -220) {
-                          HapticFeedback.lightImpact();
-                          unawaited(ref.read(audioHandlerProvider).skipToNext());
-                        } else if (velocity > 220) {
-                          HapticFeedback.lightImpact();
-                          unawaited(
-                            ref.read(audioHandlerProvider).skipToPrevious(),
-                          );
-                        }
-                      },
-                      child: AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 260),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: artworkMode == NowPlayingArtworkMode.gramophone
-                            ? _GramophoneProgressHost(
-                                key: const ValueKey('gramophone_stage'),
-                                artworkUrl: effectiveArtworkUrl,
-                                isPlaying: isPlaying && !isBuffering,
-                                fallbackDurationMs: track.durationMs,
-                                size: artSize,
-                                accentColor: accentColor,
-                              )
-                            : KeyedSubtree(
-                                key: const ValueKey('cover_stage'),
-                                child: AnimatedScale(
-                                  scale: isPlaying ? 1.0 : 0.92,
-                                  duration: const Duration(milliseconds: 280),
-                                  curve: Curves.easeOutCubic,
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(18),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(
-                                            alpha: isPlaying ? 0.65 : 0.42,
+                    AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 260),
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      child: artworkMode == NowPlayingArtworkMode.gramophone
+                          ? _GramophoneProgressHost(
+                              key: const ValueKey('gramophone_stage'),
+                              trackId: track.id,
+                              title: track.title,
+                              artist: track.artist,
+                              localCoverPath: LocalArtworkIndex.lookup(
+                                track.id,
+                                title: track.title,
+                                artist: track.artist,
+                              ),
+                              artworkUrl: effectiveArtworkUrl,
+                              isPlaying: isPlaying && !isBuffering,
+                              fallbackDurationMs: track.durationMs,
+                              size: artSize,
+                              accentColor: accentColor,
+                            )
+                          : GestureDetector(
+                              key: const Key('now_playing_artwork_swipe'),
+                              behavior: HitTestBehavior.opaque,
+                              onHorizontalDragUpdate: (details) {
+                                setState(() {
+                                  _dragDxCover = (_dragDxCover +
+                                          (details.primaryDelta ?? 0.0))
+                                      .clamp(-64.0, 64.0);
+                                });
+                              },
+                              onHorizontalDragEnd: (details) {
+                                final velocity = details.primaryVelocity ?? 0;
+                                final dx = _dragDxCover;
+                                setState(() => _dragDxCover = 0.0);
+                                if (velocity < -220 || dx <= -56) {
+                                  HapticFeedback.lightImpact();
+                                  unawaited(
+                                    ref.read(audioHandlerProvider).skipToNext(),
+                                  );
+                                } else if (velocity > 220 || dx >= 56) {
+                                  HapticFeedback.lightImpact();
+                                  unawaited(
+                                    ref
+                                        .read(audioHandlerProvider)
+                                        .skipToPrevious(),
+                                  );
+                                }
+                              },
+                              onHorizontalDragCancel: () {
+                                if (_dragDxCover != 0.0) {
+                                  setState(() => _dragDxCover = 0.0);
+                                }
+                              },
+                              child: Transform.translate(
+                                offset: Offset(_dragDxCover * 0.45, 0),
+                                child: KeyedSubtree(
+                                  key: const ValueKey('cover_stage'),
+                                  child: AnimatedScale(
+                                    scale: isPlaying ? 1.0 : 0.92,
+                                    duration: const Duration(milliseconds: 280),
+                                    curve: Curves.easeOutCubic,
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(18),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: Colors.black.withValues(
+                                              alpha: isPlaying ? 0.65 : 0.42,
+                                            ),
+                                            blurRadius: isPlaying ? 34 : 20,
+                                            offset: Offset(
+                                              0,
+                                              isPlaying ? 18 : 10,
+                                            ),
+                                            spreadRadius: isPlaying ? 2 : 0,
                                           ),
-                                          blurRadius: isPlaying ? 34 : 20,
-                                          offset: Offset(0, isPlaying ? 18 : 10),
-                                          spreadRadius: isPlaying ? 2 : 0,
-                                        ),
-                                        BoxShadow(
-                                          color: accentColor.withValues(
-                                            alpha: isPlaying ? 0.14 : 0.06,
+                                          BoxShadow(
+                                            color: accentColor.withValues(
+                                              alpha: isPlaying ? 0.14 : 0.06,
+                                            ),
+                                            blurRadius: 42,
+                                            spreadRadius: 2,
                                           ),
-                                          blurRadius: 42,
-                                          spreadRadius: 2,
+                                        ],
+                                      ),
+                                      child: TopLitHairlineBorder(
+                                        borderRadius: BorderRadius.circular(16),
+                                        child: TrackArtwork(
+                                          trackId: track.id,
+                                          title: track.title,
+                                          artist: track.artist,
+                                          localCoverPath: LocalArtworkIndex.lookup(
+                                            track.id,
+                                            title: track.title,
+                                            artist: track.artist,
+                                          ),
+                                          artworkUrl: effectiveArtworkUrl,
+                                          fallbackUrl: fallbackYouTubeArtworkUrl(
+                                            track,
+                                          ),
+                                          size: artSize,
+                                          radius: 16,
+                                          memCacheWidth: 1080,
                                         ),
-                                      ],
-                                    ),
-                                    child: TopLitHairlineBorder(
-                                      borderRadius: BorderRadius.circular(16),
-                                      child: TrackArtwork(
-                                        artworkUrl: effectiveArtworkUrl,
-                                        fallbackUrl: fallbackYouTubeArtworkUrl(
-                                          track,
-                                        ),
-                                        size: artSize,
-                                        radius: 16,
-                                        memCacheWidth: 1080,
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                      ),
+                            ),
                     ),
                   ],
+                ),
                 ),
 
                 const SizedBox(height: 12),
@@ -569,15 +654,22 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 ),
                               ),
                               if (isDownloaded) ...[
-                                const SizedBox(width: 6),
-                                const DownloadedBadge(size: 14),
+                                const SizedBox(width: 2),
+                                DownloadedBadge(
+                                  size: 14,
+                                  track: track,
+                                  interactive: true,
+                                ),
                               ],
                             ],
                           ),
                           if (resolvedStream != null) ...[
                             const SizedBox(height: 6),
-                            Row(
+                            Wrap(
                               key: const Key('now_playing_source_pills_row'),
+                              spacing: 6,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
                               children: [
                                 _AudioSourcePill(
                                   stream: resolvedStream,
@@ -588,8 +680,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                     );
                                   },
                                 ),
-                                const SizedBox(width: 6),
                                 _AudioQualityPill(stream: resolvedStream),
+                                const AudioOutputProfilePill(),
                               ],
                             ),
                           ],
@@ -853,32 +945,50 @@ class _AmbientBreathingBloom extends StatefulWidget {
 }
 
 class _AmbientBreathingBloomState extends State<_AmbientBreathingBloom>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 10),
   );
+  bool _resumed = true;
+
+  bool get _shouldAnimate => widget.isPlaying && _resumed;
 
   @override
   void initState() {
     super.initState();
-    if (widget.isPlaying) {
+    WidgetsBinding.instance.addObserver(this);
+    _resumed =
+        (WidgetsBinding.instance.lifecycleState ?? AppLifecycleState.resumed) ==
+        AppLifecycleState.resumed;
+    if (_shouldAnimate) {
       _controller.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
+    _syncAnimation();
+  }
+
+  void _syncAnimation() {
+    if (_shouldAnimate && !_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    } else if (!_shouldAnimate && _controller.isAnimating) {
+      _controller.stop();
     }
   }
 
   @override
   void didUpdateWidget(covariant _AmbientBreathingBloom oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isPlaying && !_controller.isAnimating) {
-      _controller.repeat(reverse: true);
-    } else if (!widget.isPlaying && _controller.isAnimating) {
-      _controller.stop();
-    }
+    _syncAnimation();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _controller.dispose();
     super.dispose();
   }
@@ -987,26 +1097,7 @@ class _AudioQualityPill extends StatelessWidget {
 
   final ResolvedStream stream;
 
-  String get _label {
-    final fmt = stream.format.trim().toUpperCase();
-    final safeFmt = fmt.isEmpty ? 'AUDIO' : fmt;
-    if (stream.resolvedFromTier == 'tier2_download' &&
-        stream.uri.contains('127.0.0.1')) {
-      return 'OFFLINE • SAVED';
-    }
-    if (stream.isLocal) {
-      return '$safeFmt • LOCAL';
-    }
-    if (stream.source == 'addon' ||
-        stream.source == 'lossless_addon' ||
-        safeFmt == 'FLAC') {
-      return 'LOSSLESS • $safeFmt';
-    }
-    if (stream.bitrateKbps >= 160) {
-      return '$safeFmt • HQ';
-    }
-    return 'STREAM • $safeFmt';
-  }
+  String get _label => StreamFormatVerification.evaluate(stream).badgeLabel;
 
   @override
   Widget build(BuildContext context) {
@@ -1116,6 +1207,10 @@ class _GramophoneProgressHost extends ConsumerWidget {
     required this.fallbackDurationMs,
     required this.size,
     required this.accentColor,
+    this.trackId,
+    this.localCoverPath,
+    this.title,
+    this.artist,
   });
 
   final String? artworkUrl;
@@ -1123,27 +1218,39 @@ class _GramophoneProgressHost extends ConsumerWidget {
   final int fallbackDurationMs;
   final double size;
   final Color accentColor;
+  final String? trackId;
+  final String? localCoverPath;
+  final String? title;
+  final String? artist;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final duration =
+        ref.watch(durationStreamProvider).valueOrNull ??
+        Duration(milliseconds: fallbackDurationMs);
     // Quantize tonearm progress to 1% increments so ticks don't spam rebuilds.
     final pct = ref.watch(
       positionStreamProvider.select((v) {
         final posMs = v.valueOrNull?.inMilliseconds ?? 0;
-        final durMs =
-            ref.read(durationStreamProvider).valueOrNull?.inMilliseconds ??
-            fallbackDurationMs;
+        final durMs = duration.inMilliseconds;
         if (durMs <= 0) return 0;
         return ((posMs / durMs) * 100).round().clamp(0, 100);
       }),
     );
 
     return GramophoneTurntable(
+      trackId: trackId,
+      localCoverPath: localCoverPath,
+      title: title,
+      artist: artist,
       artworkUrl: artworkUrl,
       isPlaying: isPlaying,
       progress: pct / 100.0,
       size: size,
       accentColor: accentColor,
+      duration: duration,
+      onSeek: (target) =>
+          unawaited(ref.read(audioHandlerProvider).seek(target)),
     );
   }
 }
@@ -1161,11 +1268,34 @@ class _NowPlayingProgressHost extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final position =
-        ref.watch(positionStreamProvider).valueOrNull ?? Duration.zero;
+    // Throttle seekbar rebuilds to 500ms without touching lyrics sync (which
+    // keeps its own smooth position watch while visible).
+    final positionMs = ref.watch(
+      positionStreamProvider.select((v) {
+        final ms = v.valueOrNull?.inMilliseconds ?? 0;
+        return (ms ~/ 500) * 500;
+      }),
+    );
+    final position = Duration(milliseconds: positionMs);
     final duration =
         ref.watch(durationStreamProvider).valueOrNull ??
         Duration(milliseconds: fallbackDurationMs);
+    final currentTrackId = ref.watch(
+      currentTrackProvider.select((v) => v.valueOrNull?.id),
+    );
+    final mixTelemetry = ref.watch(
+      activeSolsticeMixTelemetryProvider.select((v) => v.valueOrNull),
+    );
+    double? mixTriggerFraction;
+    if (mixTelemetry != null &&
+        currentTrackId != null &&
+        mixTelemetry.trackAId == currentTrackId &&
+        duration.inMilliseconds > 0) {
+      mixTriggerFraction =
+          (mixTelemetry.triggerPositionMs / duration.inMilliseconds)
+              .clamp(0.05, 0.98)
+              .toDouble();
+    }
 
     return RepaintBoundary(
       child: DesktopProgressBar(
@@ -1176,6 +1306,7 @@ class _NowPlayingProgressHost extends ConsumerWidget {
         compact: false,
         showTimeLabels: true,
         accentColor: accentColor,
+        mixTriggerFraction: mixTriggerFraction,
         onSeek: (target) =>
             unawaited(ref.read(audioHandlerProvider).seek(target)),
       ),

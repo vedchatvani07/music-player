@@ -15,15 +15,18 @@ import '../data/db/app_database.dart';
 import '../data/db/daos/library_dao.dart';
 import '../data/models/download_item.dart';
 import '../data/models/track.dart';
+import '../data/providers/audio_provider.dart';
 import '../features/social/social_sheets.dart';
 import '../features/sync/cloud_sync_sheet.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
+import '../widgets/melo_shell.dart';
 import '../widgets/mini_equalizer.dart';
 import '../widgets/playlist_collage_artwork.dart';
 import '../widgets/playlist_name_dialog.dart';
 import '../widgets/spotify_import_sheet.dart';
 import '../widgets/downloaded_badge.dart';
+import '../widgets/swipeable_track_tile.dart';
 import '../widgets/track_artwork.dart';
 import '../widgets/track_options_sheet.dart';
 
@@ -53,7 +56,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
   final TextEditingController _searchController = TextEditingController();
   String _searchQuery = '';
   bool _searchExpanded = false;
-  bool _queuingAll = false;
+  final bool _queuingAll = false;
 
   @override
   void dispose() {
@@ -70,9 +73,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
 
   void _showSnackBar(String msg) {
     if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(msg)));
+    showMeloNotice(ScaffoldMessenger.maybeOf(context), msg);
   }
 
   Future<void> _playTracks(
@@ -83,7 +84,24 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
     if (tracks.isEmpty) return;
     HapticFeedback.selectionClick();
     _touchPlaylistPlayed();
-    final queue = List<Track>.from(tracks);
+    final isOffline = ref.read(downloadedOnlyModeProvider);
+    final completedIds = ref.read(completedDownloadIdsProvider);
+    final playable = isOffline
+        ? tracks
+              .where(
+                (t) =>
+                    t.source == 'local' ||
+                    (t.localPath != null && t.localPath!.trim().isNotEmpty) ||
+                    completedIds.contains(t.id) ||
+                    LocalAudioIndex.hasLocal(t),
+              )
+              .toList(growable: false)
+        : tracks;
+    if (playable.isEmpty) {
+      _showSnackBar('No downloaded songs in this playlist');
+      return;
+    }
+    final queue = List<Track>.from(playable);
     if (shuffle && queue.length > 1) {
       queue.shuffle(math.Random());
     }
@@ -110,21 +128,13 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
       return;
     }
 
-    setState(() => _queuingAll = true);
-    try {
-      final cache = ref.read(cacheManagerProvider);
-      var queued = 0;
-      for (final track in targets) {
-        final res = await cache.enqueueDownload(track);
-        if (res.accepted) queued++;
-      }
-      if (!mounted) return;
-      _showSnackBar('Downloading $queued songs for offline playback');
-    } finally {
-      if (mounted) {
-        setState(() => _queuingAll = false);
-      }
-    }
+    await showBatchDownloadSourceSheet(
+      context,
+      ref,
+      tracks: targets,
+      remainingCount: targets.length,
+      collectionTitle: widget.titleHint ?? 'Playlist',
+    );
   }
 
   Future<void> _renamePlaylist(PlaylistRow playlist) async {
@@ -545,24 +555,33 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                                   key: const Key('playlist_collab_pill'),
                                   padding: const EdgeInsets.symmetric(
                                     horizontal: 8,
-                                    vertical: 2,
+                                    vertical: 3,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: const Color(0xFF06B6D4)
-                                        .withValues(alpha: 0.18),
+                                    color: Colors.white.withValues(alpha: 0.08),
                                     borderRadius: BorderRadius.circular(99),
                                     border: Border.all(
-                                      color: const Color(0xFF67E8F9)
-                                          .withValues(alpha: 0.45),
+                                      color: Colors.white.withValues(alpha: 0.14),
                                     ),
                                   ),
-                                  child: Text(
-                                    'Collab · $collabMemberCount',
-                                    style: const TextStyle(
-                                      color: Color(0xFFA5F3FC),
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w700,
-                                    ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const Icon(
+                                        Icons.people_outline,
+                                        size: 12,
+                                        color: Colors.white,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Collab · $collabMemberCount',
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ),
                               ],
@@ -574,7 +593,7 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                             tooltip: 'Manage Collaborators',
                             icon: const Icon(
                               Icons.group_outlined,
-                              color: Color(0xFF67E8F9),
+                              color: Colors.white70,
                             ),
                             onPressed: () {
                               final sync = ref.read(cloudSyncServiceProvider);
@@ -1140,31 +1159,39 @@ class _PlaylistScreenState extends ConsumerState<PlaylistScreen> {
                       itemCount: displayedTracks.length,
                       itemBuilder: (context, index) {
                         final track = displayedTracks[index];
-                        return _PlaylistTrackTile(
-                          track: track,
-                          addedByName: addedByByTrackId[track.id],
-                          index: index,
-                          downloadItem: downloadsMap[track.id],
-                          isActivePlaying:
-                              isPlaying && currentTrackId == track.id,
-                          showDragHandle: false,
-                          onPlay: () {
-                            _touchPlaylistPlayed();
-                            unawaited(
-                              ref.read(audioHandlerProvider).playQueueFromSource(
-                                    displayedTracks,
-                                    initialIndex: index,
-                                    playSource: collabInfo != null
-                                        ? 'collab'
-                                        : 'playlist',
-                                  ),
-                            );
-                          },
-                          onDownload: () => unawaited(
-                            showDownloadSourceSheet(context, ref, track),
+                        return SwipeableTrackTile(
+                          onPlayNext: () => unawaited(
+                            ref.read(audioHandlerProvider).playNext(track),
                           ),
-                          onMore: () => unawaited(
-                            showTrackOptionsSheet(context, ref, track),
+                          onEnqueue: () => unawaited(
+                            ref.read(audioHandlerProvider).enqueueTrack(track),
+                          ),
+                          child: _PlaylistTrackTile(
+                            track: track,
+                            addedByName: addedByByTrackId[track.id],
+                            index: index,
+                            downloadItem: downloadsMap[track.id],
+                            isActivePlaying:
+                                isPlaying && currentTrackId == track.id,
+                            showDragHandle: false,
+                            onPlay: () {
+                              _touchPlaylistPlayed();
+                              unawaited(
+                                ref.read(audioHandlerProvider).playQueueFromSource(
+                                      displayedTracks,
+                                      initialIndex: index,
+                                      playSource: collabInfo != null
+                                          ? 'collab'
+                                          : 'playlist',
+                                    ),
+                              );
+                            },
+                            onDownload: () => unawaited(
+                              showDownloadSourceSheet(context, ref, track),
+                            ),
+                            onMore: () => unawaited(
+                              showTrackOptionsSheet(context, ref, track),
+                            ),
                           ),
                         );
                       },
@@ -1215,9 +1242,6 @@ class _PlaylistTrackTile extends StatelessWidget {
     final isCompleted =
         track.source == 'local' ||
         downloadItem?.status == DownloadStatus.completed;
-    final isDownloading =
-        downloadItem?.status == DownloadStatus.downloading ||
-        downloadItem?.status == DownloadStatus.queued;
 
     return RepaintBoundary(
       child: Padding(
@@ -1242,7 +1266,9 @@ class _PlaylistTrackTile extends StatelessWidget {
             alignment: Alignment.center,
             children: [
               TrackArtwork(
-                artworkUrl: downloadItem?.artworkPath ?? track.artworkUrl,
+                trackId: track.id,
+                artworkUrl: track.artworkUrl,
+                localCoverPath: downloadItem?.artworkPath,
                 size: 46,
                 radius: 8,
                 memCacheWidth: 160,
@@ -1283,47 +1309,72 @@ class _PlaylistTrackTile extends StatelessWidget {
                 ),
               ),
               if (isCompleted) ...[
-                const SizedBox(width: 6),
-                const DownloadedBadge(size: 13),
+                const SizedBox(width: 2),
+                DownloadedBadge(
+                  size: 14,
+                  track: track,
+                  interactive: true,
+                ),
               ],
             ],
           ),
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (isDownloading)
-                SizedBox(
-                  width: 30,
-                  height: 36,
-                  child: Center(
-                    child: SizedBox(
-                      width: 18,
-                      height: 18,
-                      child: CircularProgressIndicator(
-                        value: (downloadItem?.progress ?? 0) > 0
-                            ? downloadItem!.progress
-                            : null,
-                        strokeWidth: 2,
+              Consumer(
+                builder: (_, rowRef, _) {
+                  final liveDl = rowRef
+                      .watch(trackDownloadStateProvider(track.id))
+                      .valueOrNull;
+                  final active = liveDl ?? downloadItem;
+                  final activeDownloading =
+                      active?.status == DownloadStatus.downloading ||
+                      active?.status == DownloadStatus.queued;
+                  final activeCompleted =
+                      track.source == 'local' ||
+                      active?.status == DownloadStatus.completed ||
+                      isCompleted;
+                  if (activeDownloading) {
+                    return SizedBox(
+                      width: 30,
+                      height: 36,
+                      child: Center(
+                        child: SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            value: (active?.progress ?? 0) > 0
+                                ? active!.progress
+                                : null,
+                            strokeWidth: 2,
+                          ),
+                        ),
                       ),
+                    );
+                  }
+                  if (activeCompleted) {
+                    return DownloadedBadge(
+                      size: 18,
+                      track: track,
+                      interactive: true,
+                    );
+                  }
+                  return IconButton(
+                    tooltip: 'Download',
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(
+                      minWidth: 30,
+                      minHeight: 36,
                     ),
-                  ),
-                )
-              else
-                IconButton(
-                  tooltip: isCompleted ? 'Saved offline' : 'Download',
-                  padding: EdgeInsets.zero,
-                  constraints: const BoxConstraints(minWidth: 30, minHeight: 36),
-                  icon: Icon(
-                    isCompleted
-                        ? Icons.download_done_rounded
-                        : Icons.download_outlined,
-                    size: 19,
-                    color: isCompleted
-                        ? OledTokens.statusSuccess
-                        : OledTokens.textSecondary,
-                  ),
-                  onPressed: isCompleted ? null : onDownload,
-                ),
+                    icon: const Icon(
+                      Icons.download_outlined,
+                      size: 19,
+                      color: OledTokens.textSecondary,
+                    ),
+                    onPressed: activeCompleted ? null : onDownload,
+                  );
+                },
+              ),
               IconButton(
                 tooltip: 'More options',
                 padding: EdgeInsets.zero,

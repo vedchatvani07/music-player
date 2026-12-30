@@ -1,11 +1,14 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
-import '../../core/constants/app_constants.dart';
 import '../models/track.dart';
 import 'audio_provider.dart';
+import 'ipv4_network_memory.dart';
+import 'po_token_service.dart';
+import 'remote_client_config.dart';
 
 typedef InnerTubeByteProbe = Future<bool> Function(
   String url,
@@ -18,21 +21,22 @@ class InnerTubeProvider implements AudioSourceProvider {
   InnerTubeProvider({
     Dio? dio,
     Dio? probeDio,
+    Dio? ipv4Dio,
     bool verifyStreamBytes = true,
     bool? fetchVisitorData,
     InnerTubeByteProbe? byteProbe,
-  }) : _dio =
-           dio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: AppConstants.defaultNetworkTimeout,
-               receiveTimeout: AppConstants.defaultNetworkTimeout,
-             ),
-           ),
+    this.clientConfig,
+    this.poTokenService,
+    this.clientConfigLoader,
+    Ipv4NetworkMemory? ipv4Memory,
+  }) : _dio = dio ?? _createDio(),
        _customProbeDio = probeDio,
+       _customIpv4Dio = ipv4Dio,
+       _hasExplicitDio = dio != null,
        _byteVerificationEnabled = verifyStreamBytes,
        _fetchVisitorData = fetchVisitorData ?? (dio == null),
-       _customByteProbe = byteProbe;
+       _customByteProbe = byteProbe,
+       _ipv4Memory = ipv4Memory ?? Ipv4NetworkMemory();
 
   static const String _searchUrl =
       'https://music.youtube.com/youtubei/v1/search';
@@ -47,8 +51,28 @@ class InnerTubeProvider implements AudioSourceProvider {
   static const String _songsFilterParams =
       'Eg-KAQwIARAAGAAgACgAMABqChAEEAMQCRAFEAo=';
   static const Duration _visitorDataTtl = Duration(minutes: 30);
-  static const Duration _perClientTimeout = Duration(milliseconds: 3000);
+  static const Duration _perClientTimeout = Duration(milliseconds: 3500);
+  @visibleForTesting
+  static Duration get perClientTimeoutForTests => _perClientTimeout;
+  static const Duration _clientCooldownDuration = Duration(minutes: 10);
+  static const int _consecutiveFailuresForCooldown = 2;
+  static const Set<String> _rotatingPlayabilityStatuses = {
+    'UNPLAYABLE',
+    'LOGIN_REQUIRED',
+    'SABR_ONLY',
+  };
+
+  static Dio _createDio() => Dio(
+    BaseOptions(
+      connectTimeout: const Duration(milliseconds: 3500),
+      receiveTimeout: const Duration(milliseconds: 3500),
+    ),
+  );
   static const Duration _byteProbeTimeout = Duration(milliseconds: 2000);
+  static const int _authBoundaryOffset = 1048576; // 1 MiB
+  static const int _authProbeBytes = 16384; // 16 KiB
+  static const int _authBoundaryEnd = _authBoundaryOffset + _authProbeBytes - 1;
+  static const int _minLengthForBoundaryProbe = 1064960;
   static const int _maxTrackDurationMs = 900 * 1000;
   static const List<String> _versionAllowKeywords = [
     'cover',
@@ -58,15 +82,121 @@ class InnerTubeProvider implements AudioSourceProvider {
     'unplugged',
   ];
 
-  final Dio _dio;
+  Dio _dio;
   final Dio? _customProbeDio;
+  final Dio? _customIpv4Dio;
+  Dio? _forcedIpv4Dio;
+  final bool _hasExplicitDio;
   final bool _byteVerificationEnabled;
   final bool _fetchVisitorData;
   final InnerTubeByteProbe? _customByteProbe;
+  final Ipv4NetworkMemory _ipv4Memory;
+  final RemoteClientConfig? clientConfig;
+  final PoTokenService? poTokenService;
+  final Future<RemoteClientConfig> Function()? clientConfigLoader;
+  RemoteClientConfig? _resolvedClientConfig;
 
   String? _lastWorkingClientName;
+  DateTime? _lastWorkingClientVerifiedAt;
+  static const Duration _stickyProbeSkipWindow = Duration(minutes: 2);
   String? _cachedVisitorData;
   DateTime? _visitorDataFetchedAt;
+  String? _lastRequestFailureKind;
+  int? _lastProbeRefusedCode;
+  bool _lastFailureWasNetwork = false;
+
+  Dio _getForcedIpv4Dio() {
+    if (_customIpv4Dio != null) return _customIpv4Dio;
+    if (_hasExplicitDio) return _dio;
+    return _forcedIpv4Dio ??= Ipv4NetworkMemory.createForcedIpv4Dio(
+      connectTimeout: _perClientTimeout,
+      receiveTimeout: _perClientTimeout,
+    );
+  }
+
+  /// True when the most recent resolution failed because of a pure network or
+  /// timeout error (not an upstream rejection such as HTTP 403/429).
+  bool get lastResolveFailureWasNetwork => _lastFailureWasNetwork;
+  final Map<String, DateTime> _clientCooldownUntil = <String, DateTime>{};
+  final Map<String, int> _clientConsecutiveFailures = <String, int>{};
+
+  /// Per-client health circuit breaker: after 2 consecutive 403/429/SABR/timeout
+  /// failures, puts only that client on a 10-minute cooldown and clears stale
+  /// session/token state so subsequent tracks skip it in 0 ms.
+  void _markClientCooldown(String clientName) {
+    final nextCount = (_clientConsecutiveFailures[clientName] ?? 0) + 1;
+    _clientConsecutiveFailures[clientName] = nextCount;
+    if (nextCount >= _consecutiveFailuresForCooldown) {
+      _clientCooldownUntil[clientName] = DateTime.now().add(
+        _clientCooldownDuration,
+      );
+      _clientConsecutiveFailures[clientName] = 0;
+      if (_lastWorkingClientName == clientName) {
+        _lastWorkingClientName = null;
+    _lastWorkingClientVerifiedAt = null;
+      }
+      if (clientName == 'MWEB') {
+        final po = poTokenService;
+        if (po != null) {
+          unawaited(po.clearCache());
+        }
+      }
+    }
+  }
+
+  void _markClientSuccess(String clientName) {
+    _clientConsecutiveFailures.remove(clientName);
+    _clientCooldownUntil.remove(clientName);
+    _lastWorkingClientName = clientName;
+    _lastWorkingClientVerifiedAt = DateTime.now();
+  }
+
+  bool _isClientOnCooldown(String clientName) {
+    final until = _clientCooldownUntil[clientName];
+    if (until == null) return false;
+    if (DateTime.now().isBefore(until)) return true;
+    _clientCooldownUntil.remove(clientName);
+    return false;
+  }
+
+  @visibleForTesting
+  bool isClientOnCooldownForTest(String clientName) =>
+      _isClientOnCooldown(clientName);
+
+  /// Clears all per-client cooldowns immediately (explicit Retry / tap).
+  void clearCooldowns() {
+    _clientCooldownUntil.clear();
+    _clientConsecutiveFailures.clear();
+  }
+
+  /// Closes all keep-alive sockets, evicts cached visitor/session state, and
+  /// clears temporary client cooldowns so the next request opens fresh.
+  void resetNetworkTransport() {
+    if (!_hasExplicitDio) {
+      try {
+        _dio.close(force: true);
+      } catch (_) {}
+      _dio = _createDio();
+    }
+    try {
+      _forcedIpv4Dio?.close(force: true);
+    } catch (_) {}
+    _forcedIpv4Dio = null;
+    _cachedVisitorData = null;
+    _visitorDataFetchedAt = null;
+    _lastWorkingClientName = null;
+    _lastWorkingClientVerifiedAt = null;
+    _lastRequestFailureKind = null;
+    _lastProbeRefusedCode = null;
+    _lastFailureWasNetwork = false;
+    _resolvedClientConfig = null;
+    _clientCooldownUntil.clear();
+    _clientConsecutiveFailures.clear();
+    final po = poTokenService;
+    if (po != null) {
+      unawaited(po.clearCache());
+    }
+  }
 
   /// Name of the most recently verified InnerTube client (for sticky priority).
   String? get lastWorkingClientName => _lastWorkingClientName;
@@ -181,8 +311,8 @@ class InnerTubeProvider implements AudioSourceProvider {
         _searchUrl,
         cancelToken: cancelToken,
         options: Options(
-          sendTimeout: const Duration(seconds: 6),
-          receiveTimeout: const Duration(seconds: 6),
+          sendTimeout: const Duration(seconds: 8),
+          receiveTimeout: const Duration(seconds: 8),
           headers: const {
             'Content-Type': 'application/json',
             'Origin': 'https://music.youtube.com',
@@ -235,10 +365,216 @@ class InnerTubeProvider implements AudioSourceProvider {
   }) async {
     final videoId = track.sourceId.trim();
     if (videoId.isEmpty) return null;
+    _lastFailureWasNetwork = false;
+    _lastRequestFailureKind = null;
 
-    // Match Desktop providers.json order so verified working clients run first.
-    const baseClients = <_PlayerClientContext>[
-      _PlayerClientContext(
+    final config = await _effectiveClientConfig();
+    final catalog = _clientCatalog();
+    final baseClients = <_PlayerClientContext>[
+      for (final name in config.clientPriority)
+        if (catalog.containsKey(name)) catalog[name]!,
+      for (final entry in catalog.entries)
+        if (!config.clientPriority.contains(entry.key) &&
+            RemoteClientConfig.defaultClientPriority.contains(entry.key))
+          entry.value,
+    ];
+
+    final mwebClient = catalog['MWEB']!;
+    final allowPoToken = config.poTokenMode != PoTokenMode.off;
+    final preferMweb = config.poTokenMode == PoTokenMode.preferMweb;
+
+    final nonMwebBase = baseClients
+        .where((c) => c.clientName != 'MWEB')
+        .toList(growable: false);
+    final healthyNonMweb = nonMwebBase
+        .where((c) => !_isClientOnCooldown(c.clientName))
+        .toList(growable: false);
+    final usableNonMweb = healthyNonMweb.isEmpty
+        ? nonMwebBase
+        : healthyNonMweb;
+    final stickyName = _lastWorkingClientName;
+    final orderedNonMweb = stickyName == null
+        ? usableNonMweb
+        : <_PlayerClientContext>[
+            ...usableNonMweb.where((c) => c.clientName == stickyName),
+            ...usableNonMweb.where((c) => c.clientName != stickyName),
+          ];
+
+    final visitorData = await _getVisitorData(cancelToken: cancelToken);
+    String? poToken;
+    if (allowPoToken && preferMweb && !_isClientOnCooldown('MWEB')) {
+      poToken = await _resolvePoToken(
+        visitorData: visitorData,
+        videoId: videoId,
+      );
+    }
+
+    var sawRefusal403404410 = false;
+    final preferIpv4Initially = await _ipv4Memory.shouldPreferIpv4();
+
+    Future<ResolvedStream?> runPass({
+      required bool forceIpv4,
+      String? visitorOverride,
+    }) async {
+      final activeDio = forceIpv4 ? _getForcedIpv4Dio() : _dio;
+
+      Future<ResolvedStream?> tryClient(
+        _PlayerClientContext client, {
+        String? vData,
+        String? token,
+      }) async {
+        if (cancelToken?.isCancelled ?? false) return null;
+        _lastRequestFailureKind = null;
+        _lastProbeRefusedCode = null;
+        final stream = await _requestPlayerFormats(
+          videoId: videoId,
+          quality: quality,
+          client: client,
+          visitorData: vData,
+          poToken: token,
+          dioOverride: activeDio,
+          cancelToken: cancelToken,
+        );
+        if (stream != null) {
+          _lastWorkingClientName = client.clientName;
+          _markClientSuccess(client.clientName);
+          _lastFailureWasNetwork = false;
+        } else {
+          final kind = _lastRequestFailureKind;
+          final probeCode = _lastProbeRefusedCode;
+          if (kind == 'http_403' ||
+              kind == 'http_404' ||
+              kind == 'http_410' ||
+              probeCode == 403 ||
+              probeCode == 404 ||
+              probeCode == 410) {
+            sawRefusal403404410 = true;
+          }
+        }
+        return stream;
+      }
+
+      if (preferMweb && !_isClientOnCooldown(mwebClient.clientName)) {
+        final stream = await tryClient(
+          mwebClient,
+          vData: visitorOverride,
+          token: poToken,
+        );
+        if (stream != null) return stream;
+        _maybeRotateClientOnFailure(mwebClient);
+      }
+
+      var sawTokenWorthyFailure = false;
+      for (final client in orderedNonMweb) {
+        if (_isClientOnCooldown(client.clientName)) continue;
+        final stream = await tryClient(client, vData: visitorOverride);
+        if (stream != null) return stream;
+        final kind = _lastRequestFailureKind;
+        if (kind == 'http_403' ||
+            kind == 'http_410' ||
+            kind == 'http_429' ||
+            _lastProbeRefusedCode == 403 ||
+            _lastProbeRefusedCode == 410 ||
+            _rotatingPlayabilityStatuses.contains(kind)) {
+          sawTokenWorthyFailure = true;
+        }
+        _maybeRotateClientOnFailure(client);
+      }
+
+      // Lazy WebView PO token path: only when primary non-PO clients hit 403 /
+      // UNPLAYABLE and MWEB is not cooled down, warm/mint with 1.5s cap.
+      if (allowPoToken &&
+          !preferMweb &&
+          sawTokenWorthyFailure &&
+          !_isClientOnCooldown(mwebClient.clientName)) {
+        poToken ??= await _resolvePoToken(
+          visitorData: visitorOverride,
+          videoId: videoId,
+        );
+        if (poToken != null && poToken!.isNotEmpty) {
+          final stream = await tryClient(
+            mwebClient,
+            vData: visitorOverride,
+            token: poToken,
+          );
+          if (stream != null) return stream;
+          _maybeRotateClientOnFailure(mwebClient);
+        }
+      }
+      return null;
+    }
+
+    final pass1 = await runPass(
+      forceIpv4: preferIpv4Initially,
+      visitorOverride: visitorData,
+    );
+    if (pass1 != null) return pass1;
+
+    // On 403/404/410 refusal on dual-stack, remember this network's IPv4
+    // affinity and immediately retry once forcing IPv4 lookup.
+    if (!preferIpv4Initially &&
+        sawRefusal403404410 &&
+        !(cancelToken?.isCancelled ?? false)) {
+      await _ipv4Memory.markCurrentNetworkIpv4();
+      final ipv4Retry = await runPass(
+        forceIpv4: true,
+        visitorOverride: visitorData,
+      );
+      if (ipv4Retry != null) return ipv4Retry;
+    }
+
+    // If stale visitorData caused a 403 across clients, clear it and try once more without visitorData.
+    if (visitorData != null && visitorData.isNotEmpty) {
+      _cachedVisitorData = null;
+      _visitorDataFetchedAt = null;
+      final passNoVisitor = await runPass(
+        forceIpv4: preferIpv4Initially || sawRefusal403404410,
+        visitorOverride: null,
+      );
+      if (passNoVisitor != null) return passNoVisitor;
+    }
+
+    return null;
+  }
+
+  Future<RemoteClientConfig> _effectiveClientConfig() async {
+    if (clientConfig != null) return clientConfig!;
+    final cached = _resolvedClientConfig;
+    if (cached != null) return cached;
+    RemoteClientConfig config = RemoteClientConfig.defaults;
+    final loader = clientConfigLoader;
+    if (loader != null) {
+      try {
+        config = await loader().timeout(const Duration(seconds: 2));
+      } catch (_) {
+        config = RemoteClientConfig.defaults;
+      }
+    }
+    _resolvedClientConfig = config;
+    return config;
+  }
+
+  Future<String?> _resolvePoToken({
+    required String? visitorData,
+    required String videoId,
+  }) async {
+    final service = poTokenService;
+    if (service == null) return null;
+    try {
+      return await service
+          .getOrMintGvsToken(
+            visitorData: visitorData ?? '',
+            videoId: videoId,
+          )
+          .timeout(const Duration(milliseconds: 1500));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Map<String, _PlayerClientContext> _clientCatalog() {
+    return const <String, _PlayerClientContext>{
+      'VISIONOS': _PlayerClientContext(
         clientId: '101',
         clientName: 'VISIONOS',
         clientVersion: '0.1',
@@ -249,7 +585,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         osName: 'visionOS',
         osVersion: '1.0',
       ),
-      _PlayerClientContext(
+      'IOS': _PlayerClientContext(
         clientId: '5',
         clientName: 'IOS',
         clientVersion: '20.10.4',
@@ -260,7 +596,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         deviceMake: 'Apple',
         deviceModel: 'iPhone16,2',
       ),
-      _PlayerClientContext(
+      'TVHTML5_SIMPLY_EMBEDDED_PLAYER': _PlayerClientContext(
         clientId: '85',
         clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
         clientVersion: '2.0',
@@ -270,7 +606,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         osVersion: '5.05',
         embedUrl: 'https://www.youtube.com/',
       ),
-      _PlayerClientContext(
+      'ANDROID_VR': _PlayerClientContext(
         clientId: '28',
         clientName: 'ANDROID_VR',
         clientVersion: '1.61.48',
@@ -282,7 +618,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         osName: 'Android',
         osVersion: '12L',
       ),
-      _PlayerClientContext(
+      'ANDROID_MUSIC': _PlayerClientContext(
         clientId: '21',
         clientName: 'ANDROID_MUSIC',
         clientVersion: '7.29.52',
@@ -292,54 +628,74 @@ class InnerTubeProvider implements AudioSourceProvider {
         osName: 'Android',
         osVersion: '13',
       ),
-    ];
+      'MWEB': _PlayerClientContext(
+        clientId: '2',
+        clientName: 'MWEB',
+        clientVersion: '2.20250101.01.00',
+        userAgent:
+            'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36',
+        osName: 'Android',
+        osVersion: '13',
+      ),
+      'WEB_SAFARI': _PlayerClientContext(
+        clientId: '1',
+        clientName: 'WEB',
+        clientVersion: '2.20250101.01.00',
+        userAgent:
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Safari/605.1.15',
+        osName: 'Macintosh',
+        osVersion: '10_15_7',
+      ),
+      'WEB_EMBEDDED_PLAYER': _PlayerClientContext(
+        clientId: '56',
+        clientName: 'WEB_EMBEDDED_PLAYER',
+        clientVersion: '1.20250101.01.00',
+        userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        osName: 'Windows',
+        osVersion: '10.0',
+        embedUrl: 'https://www.youtube.com/',
+      ),
+      'WEB_REMIX': _PlayerClientContext(
+        clientId: '67',
+        clientName: 'WEB_REMIX',
+        clientVersion: '1.20250101.01.00',
+        userAgent:
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+        osName: 'Windows',
+        osVersion: '10.0',
+      ),
+    };
+  }
 
-    final stickyName = _lastWorkingClientName;
-    final orderedClients = stickyName == null
-        ? baseClients
-        : <_PlayerClientContext>[
-            ...baseClients.where((c) => c.clientName == stickyName),
-            ...baseClients.where((c) => c.clientName != stickyName),
-          ];
-
-    final visitorData = await _getVisitorData(cancelToken: cancelToken);
-
-    for (final client in orderedClients) {
-      if (cancelToken?.isCancelled ?? false) return null;
-      final stream = await _requestPlayerFormats(
-        videoId: videoId,
-        quality: quality,
-        client: client,
-        visitorData: visitorData,
-        cancelToken: cancelToken,
-      );
-      if (stream != null) {
-        _lastWorkingClientName = client.clientName;
-        return stream;
-      }
+  void _maybeRotateClientOnFailure(_PlayerClientContext client) {
+    final kind = _lastRequestFailureKind;
+    if (kind == null) return;
+    if (kind == 'http_403' ||
+        kind == 'http_410' ||
+        kind == 'http_429' ||
+        kind == 'network_timeout' ||
+        kind == 'SABR_ONLY' ||
+        _rotatingPlayabilityStatuses.contains(kind)) {
+      _markClientCooldown(client.clientName);
     }
+  }
 
-    // If stale visitorData caused a 403 across clients, clear it and try once more without visitorData.
-    if (visitorData != null && visitorData.isNotEmpty) {
-      _cachedVisitorData = null;
-      _visitorDataFetchedAt = null;
-      for (final client in orderedClients) {
-        if (cancelToken?.isCancelled ?? false) return null;
-        final stream = await _requestPlayerFormats(
-          videoId: videoId,
-          quality: quality,
-          client: client,
-          visitorData: null,
-          cancelToken: cancelToken,
-        );
-        if (stream != null) {
-          _lastWorkingClientName = client.clientName;
-          return stream;
-        }
-      }
+  static bool _isNetworkDioFailure(DioException e) {
+    switch (e.type) {
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.sendTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.connectionError:
+        return true;
+      case DioExceptionType.unknown:
+        final inner = e.error;
+        return inner is TimeoutException ||
+            inner is SocketException ||
+            (inner?.toString().toLowerCase().contains('timeout') ?? false);
+      default:
+        return false;
     }
-
-    return null;
   }
 
   Future<String?> _getVisitorData({CancelToken? cancelToken}) async {
@@ -398,8 +754,11 @@ class InnerTubeProvider implements AudioSourceProvider {
     required AudioQualityPreset quality,
     required _PlayerClientContext client,
     String? visitorData,
+    String? poToken,
+    Dio? dioOverride,
     CancelToken? cancelToken,
   }) async {
+    final activeDio = dioOverride ?? _dio;
     try {
       final headers = <String, String>{
         'Content-Type': 'application/json',
@@ -412,7 +771,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         headers['X-Goog-Visitor-Id'] = visitorData;
       }
 
-      final response = await _dio
+      final response = await activeDio
           .post<Map<String, dynamic>>(
             _playerUrl,
             cancelToken: cancelToken,
@@ -446,6 +805,10 @@ class InnerTubeProvider implements AudioSourceProvider {
             if (client.embedUrl != null)
               'thirdParty': {'embedUrl': client.embedUrl},
           },
+          if (poToken != null &&
+              poToken.isNotEmpty &&
+              client.clientName == 'MWEB')
+            'serviceIntegrityDimensions': {'poToken': poToken},
         },
       ).timeout(_perClientTimeout);
 
@@ -456,6 +819,7 @@ class InnerTubeProvider implements AudioSourceProvider {
           (data['playabilityStatus'] as Map<String, dynamic>?)?['status']
               as String?;
       if (playabilityStatus != null && playabilityStatus != 'OK') {
+        _lastRequestFailureKind = playabilityStatus;
         return null;
       }
 
@@ -481,29 +845,66 @@ class InnerTubeProvider implements AudioSourceProvider {
 
         final itag = (item['itag'] as num?)?.toInt() ?? 0;
         final bitrate = (item['bitrate'] as num?)?.toInt() ?? 0;
+        final contentLength =
+            int.tryParse('${item['contentLength'] ?? ''}') ?? 0;
         audioFormats.add(
           _AdaptiveAudioFormat(
             itag: itag,
             url: url,
             mimeType: mime,
             bitrate: bitrate,
+            contentLength: contentLength,
           ),
         );
       }
 
-      if (audioFormats.isEmpty) return null;
+      if (audioFormats.isEmpty) {
+        final hasSabr = (streamingData?['serverAbrStreamingUrl'] as String?)
+                ?.trim()
+                .isNotEmpty ??
+            false;
+        if (hasSabr) {
+          _lastRequestFailureKind = 'SABR_ONLY';
+        }
+        return null;
+      }
 
       final orderedFormats = _orderFormats(audioFormats, quality);
       for (final selected in orderedFormats) {
         if (cancelToken?.isCancelled ?? false) return null;
 
+        var streamUrl = selected.url;
+        if (poToken != null &&
+            poToken.isNotEmpty &&
+            client.clientName == 'MWEB' &&
+            _isGoogleVideoUrl(streamUrl)) {
+          final parsedStream = Uri.tryParse(streamUrl);
+          final urlClient =
+              parsedStream?.queryParameters['c']?.trim().toUpperCase() ?? '';
+          // Strictly attach PO token only when URL client matches MWEB to avoid 403 mismatch.
+          if ((urlClient.isEmpty || urlClient == 'MWEB') &&
+              !(parsedStream?.queryParameters.containsKey('pot') ?? true)) {
+            streamUrl = '$streamUrl&pot=${Uri.encodeQueryComponent(poToken)}';
+          }
+        }
+
         final streamHeaders = <String, String>{'User-Agent': client.userAgent};
-        if (_byteVerificationEnabled && _isGoogleVideoUrl(selected.url)) {
+        final stickyVerifiedRecently =
+            client.clientName == _lastWorkingClientName &&
+            selected.contentLength > 0 &&
+            _lastWorkingClientVerifiedAt != null &&
+            DateTime.now().difference(_lastWorkingClientVerifiedAt!) <
+                _stickyProbeSkipWindow;
+        if (_byteVerificationEnabled &&
+            _isGoogleVideoUrl(streamUrl) &&
+            !stickyVerifiedRecently) {
           final verified = await _verifyAudioBytes(
-            url: selected.url,
+            url: streamUrl,
             headers: streamHeaders,
             clientName: client.clientName,
             itag: selected.itag,
+            contentLength: selected.contentLength,
+            dioOverride: activeDio,
             cancelToken: cancelToken,
           );
           if (!verified) {
@@ -513,24 +914,46 @@ class InnerTubeProvider implements AudioSourceProvider {
 
         final formatExt =
             selected.mimeType.contains('webm') ||
-                    selected.mimeType.contains('opus')
+                    selected.mimeType.contains('opus') ||
+                    selected.itag == 251 ||
+                    selected.itag == 250 ||
+                    selected.itag == 249
                 ? 'opus'
                 : 'm4a';
-        final expiresAt = parseExpiryFromStreamUrl(selected.url);
+        final expiresAt = parseExpiryFromStreamUrl(streamUrl);
 
         return ResolvedStream(
-          uri: selected.url,
+          uri: streamUrl,
           isLocal: false,
           format: formatExt,
           bitrateKbps: (selected.bitrate / 1000).round().clamp(32, 512),
           expiresAt: expiresAt,
           headers: streamHeaders,
           source: sourceKey,
+          contentLengthBytes: selected.contentLength,
         );
       }
 
       return null;
-    } on DioException {
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) rethrow;
+      if (_isNetworkDioFailure(e)) {
+        _lastRequestFailureKind = 'network_timeout';
+        _lastFailureWasNetwork = true;
+        return null;
+      }
+      final status = e.response?.statusCode;
+      if (status == 403 || status == 404 || status == 410 || status == 429) {
+        _lastRequestFailureKind = 'http_$status';
+      }
+      return null;
+    } on TimeoutException {
+      _lastRequestFailureKind = 'network_timeout';
+      _lastFailureWasNetwork = true;
+      return null;
+    } on SocketException {
+      _lastRequestFailureKind = 'network_error';
+      _lastFailureWasNetwork = true;
       return null;
     } catch (_) {
       return null;
@@ -547,6 +970,8 @@ class InnerTubeProvider implements AudioSourceProvider {
     required Map<String, String> headers,
     required String clientName,
     required int itag,
+    int contentLength = 0,
+    Dio? dioOverride,
     CancelToken? cancelToken,
   }) async {
     final customProbe = _customByteProbe;
@@ -554,10 +979,16 @@ class InnerTubeProvider implements AudioSourceProvider {
       return customProbe(url, headers, cancelToken);
     }
 
-    final dio = _customProbeDio ?? _dio;
-    try {
+    final dio = _customProbeDio ?? dioOverride ?? _dio;
+    final useHeadFallback =
+        contentLength > 0 && contentLength < _minLengthForBoundaryProbe;
+    final primaryRange = useHeadFallback
+        ? 'bytes=0-${_authProbeBytes - 1}'
+        : 'bytes=$_authBoundaryOffset-$_authBoundaryEnd';
+
+    Future<(int status, String contentType)> runRangeProbe(String range) async {
       final probeHeaders = Map<String, String>.from(headers)
-        ..['Range'] = 'bytes=0-1023';
+        ..['Range'] = range;
       final response = await dio
           .get<ResponseBody>(
             url,
@@ -579,18 +1010,41 @@ class InnerTubeProvider implements AudioSourceProvider {
       } catch (_) {}
 
       final code = response.statusCode ?? 0;
-      final ok = code == 200 || code == 206;
+      final ct =
+          response.headers.value(Headers.contentTypeHeader)?.toLowerCase() ??
+          '';
+      return (code, ct);
+    }
+
+    try {
+      var (code, ct) = await runRangeProbe(primaryRange);
+      if (code == 416 && !useHeadFallback) {
+        (code, ct) = await runRangeProbe('bytes=0-${_authProbeBytes - 1}');
+      }
+      if (code == 403 || code == 404 || code == 410) {
+        _lastProbeRefusedCode = code;
+      }
+      final validMediaType =
+          ct.isEmpty ||
+          ct.startsWith('audio/') ||
+          ct.contains('video/webm') ||
+          ct.contains('application/octet-stream');
+      final ok = (code == 200 || code == 206) && validMediaType;
       if (!ok && kDebugMode) {
         debugPrint(
-          '[InnerTube] Byte probe rejected client=$clientName itag=$itag status=$code',
+          '[InnerTube] Byte probe rejected client=$clientName itag=$itag range=$primaryRange status=$code contentType=$ct',
         );
       }
       return ok;
     } on DioException catch (e) {
       if (CancelToken.isCancel(e)) rethrow;
+      final status = e.response?.statusCode;
+      if (status == 403 || status == 404 || status == 410) {
+        _lastProbeRefusedCode = status;
+      }
       if (kDebugMode) {
         debugPrint(
-          '[InnerTube] Byte probe failed client=$clientName itag=$itag status=${e.response?.statusCode} error=$e',
+          '[InnerTube] Byte probe failed client=$clientName itag=$itag status=$status error=$e',
         );
       }
       return false;
@@ -608,16 +1062,14 @@ class InnerTubeProvider implements AudioSourceProvider {
     List<_AdaptiveAudioFormat> formats,
     AudioQualityPreset quality,
   ) {
+    // WebM/Opus (itag 251) is explicitly ranked above m4a/AAC (itag 140)
+    // whenever the active client returns it. Clients without WebM fall back to
+    // 140 / remaining formats cleanly.
     final preferredItags = switch (quality) {
-      AudioQualityPreset.lossless || AudioQualityPreset.high => const [
-        140,
-        251,
-        250,
-        249,
-        139,
-      ],
-      AudioQualityPreset.balanced => const [140, 251, 250, 249, 139],
-      AudioQualityPreset.dataSaver => const [139, 140, 250, 249, 251],
+      AudioQualityPreset.lossless ||
+      AudioQualityPreset.high ||
+      AudioQualityPreset.balanced => const [251, 140, 250, 249, 139],
+      AudioQualityPreset.dataSaver => const [139, 251, 140, 250, 249],
     };
 
     final ordered = <_AdaptiveAudioFormat>[];
@@ -726,6 +1178,8 @@ class InnerTubeProvider implements AudioSourceProvider {
     final metaRuns = _extractColumnRuns(flexColumns.elementAtOrNull(1));
     var artist = '';
     String? album;
+    String? albumId;
+    int? releaseYear;
     var durationMs = 0;
 
     for (final run in metaRuns) {
@@ -739,14 +1193,24 @@ class InnerTubeProvider implements AudioSourceProvider {
         durationMs = parsedDuration;
         continue;
       }
+      final yearMatch = RegExp(r'\b(19\d{2}|20\d{2})\b').firstMatch(text);
+      if (yearMatch != null) {
+        releaseYear ??= int.tryParse(yearMatch.group(1)!);
+        if (text.replaceAll(yearMatch.group(0)!, '').trim().isEmpty) {
+          continue;
+        }
+      }
+      final browseEndpoint =
+          (run['navigationEndpoint'] as Map<String, dynamic>?)?['browseEndpoint']
+              as Map<String, dynamic>?;
       final pageType =
-          (((run['navigationEndpoint'] as Map<String, dynamic>?)?[
-                      'browseEndpoint']
-                  as Map<String, dynamic>?)?['browseEndpointContextSupportedConfigs']
-              as Map<String, dynamic>?)?['browseEndpointContextMusicConfig']?[
-              'pageType'] as String?;
+          (((browseEndpoint?['browseEndpointContextSupportedConfigs']
+                  as Map<String, dynamic>?))?['browseEndpointContextMusicConfig']
+              as Map<String, dynamic>?)?['pageType'] as String?;
       if (pageType == 'MUSIC_PAGE_TYPE_ALBUM') {
         album ??= text;
+        final rawAlbumId = browseEndpoint?['browseId']?.toString() ?? '';
+        if (rawAlbumId.isNotEmpty) albumId ??= rawAlbumId;
       } else if (artist.isEmpty) {
         artist = text;
       } else if (album == null && !text.contains('views') && !text.contains('plays')) {
@@ -805,6 +1269,8 @@ class InnerTubeProvider implements AudioSourceProvider {
       artworkUrl: artworkUrl,
       source: sourceKey,
       sourceId: videoId,
+      releaseYear: releaseYear,
+      albumId: albumId,
     );
   }
 
@@ -1049,7 +1515,7 @@ class InnerTubeProvider implements AudioSourceProvider {
         }
         if (node is! Map<String, dynamic>) return;
         final rawId = node['browseId']?.toString();
-        if (rawId != null && rawId.startsWith('MPLYt_')) {
+        if (rawId != null && rawId.startsWith('MPLYt')) {
           browseId = rawId;
           return;
         }
@@ -1183,6 +1649,128 @@ class InnerTubeProvider implements AudioSourceProvider {
     }
   }
 
+  /// Tier 4 Lyrics Waterfall: fetches creator-uploaded manual YouTube captions
+  /// (`timedtext` JSON3) strictly skipping auto-generated `kind == "asr"` tracks.
+  Future<({String? syncedLrc, String? plainLyrics})?>
+  fetchManualTimedTextLyrics(
+    String videoId, {
+    CancelToken? cancelToken,
+  }) async {
+    final cleanVideoId = stripSourcePrefix(videoId);
+    if (cleanVideoId == null || cleanVideoId.isEmpty) return null;
+
+    String formatLrcMs(int ms) {
+      final safe = ms < 0 ? 0 : ms;
+      final centis = (safe / 10).round();
+      final mm = (centis ~/ 6000).toString().padLeft(2, '0');
+      final ss = ((centis % 6000) ~/ 100).toString().padLeft(2, '0');
+      final cc = (centis % 100).toString().padLeft(2, '0');
+      return '[$mm:$ss.$cc]';
+    }
+
+    try {
+      final res = await _dio
+          .post<Map<String, dynamic>>(
+            _playerUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              sendTimeout: const Duration(milliseconds: 3500),
+              receiveTimeout: const Duration(milliseconds: 3500),
+              headers: const {
+                'Content-Type': 'application/json',
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+              },
+            ),
+            data: <String, dynamic>{
+              'videoId': cleanVideoId,
+              'contentCheckOk': true,
+              'racyCheckOk': true,
+              'context': const {
+                'client': {
+                  'clientName': 'WEB',
+                  'clientVersion': '2.20250101.01.00',
+                  'hl': 'en',
+                  'gl': 'US',
+                },
+              },
+            },
+          )
+          .timeout(const Duration(milliseconds: 3500));
+
+      final tracks =
+          ((res.data?['captions'] as Map<String, dynamic>?)?[
+                  'playerCaptionsTracklistRenderer']
+              as Map<String, dynamic>?)?['captionTracks'] as List<dynamic>?;
+      if (tracks == null || tracks.isEmpty) return null;
+
+      Map<String, dynamic>? chosen;
+      for (final raw in tracks) {
+        if (raw is! Map<String, dynamic>) continue;
+        final kind = (raw['kind'] as String? ?? '').trim().toLowerCase();
+        // Strictly skip auto-generated ASR captions.
+        if (kind == 'asr') continue;
+        final baseUrl = (raw['baseUrl'] as String? ?? '').trim();
+        if (baseUrl.isEmpty) continue;
+        final lang = (raw['languageCode'] as String? ?? '').toLowerCase();
+        if (lang.startsWith('en')) {
+          chosen = raw;
+          break;
+        }
+        chosen ??= raw;
+      }
+      if (chosen == null) return null;
+
+      var captionUrl = (chosen['baseUrl'] as String).trim();
+      if (!captionUrl.contains('fmt=')) {
+        captionUrl = '$captionUrl${captionUrl.contains('?') ? '&' : '?'}fmt=json3';
+      }
+
+      final capRes = await _dio
+          .get<Map<String, dynamic>>(
+            captionUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              sendTimeout: const Duration(milliseconds: 3500),
+              receiveTimeout: const Duration(milliseconds: 3500),
+            ),
+          )
+          .timeout(const Duration(milliseconds: 3500));
+      final events = capRes.data?['events'] as List<dynamic>?;
+      if (events == null || events.isEmpty) return null;
+
+      final lrcLines = <String>[];
+      final plainLines = <String>[];
+      for (final ev in events) {
+        if (ev is! Map<String, dynamic>) continue;
+        final segs = ev['segs'] as List<dynamic>?;
+        if (segs == null || segs.isEmpty) continue;
+        final text = segs
+            .whereType<Map<String, dynamic>>()
+            .map((s) => (s['utf8'] ?? '').toString())
+            .join()
+            .replaceAll('\n', ' ')
+            .replaceAll(RegExp(r'\s+'), ' ')
+            .trim();
+        if (text.isEmpty || text == '♪') continue;
+        final startMs = (ev['tStartMs'] as num?)?.toInt() ?? -1;
+        plainLines.add(text);
+        if (startMs >= 0) {
+          lrcLines.add('${formatLrcMs(startMs)}$text');
+        }
+      }
+      if (lrcLines.length >= 4) {
+        return (syncedLrc: lrcLines.join('\n'), plainLyrics: plainLines.join('\n'));
+      }
+      if (plainLines.length >= 4) {
+        return (syncedLrc: null, plainLyrics: plainLines.join('\n'));
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Track? _parsePlaylistPanelVideo(Map<String, dynamic> renderer) {
     final videoId = renderer['videoId'] as String?;
     if (videoId == null || videoId.isEmpty) return null;
@@ -1260,6 +1848,398 @@ class InnerTubeProvider implements AudioSourceProvider {
     );
   }
 
+  /// Browses a YouTube Music album id (`MPREb_...`) and extracts its release
+  /// year from header / description metadata. Returns null cleanly on failure.
+  Future<int?> fetchAlbumReleaseYear(
+    String albumId, {
+    CancelToken? cancelToken,
+  }) async {
+    final cleanId = albumId.trim();
+    if (cleanId.isEmpty) return null;
+    try {
+      final response = await _dio
+          .post<Map<String, dynamic>>(
+            _browseUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              headers: const {
+                'Content-Type': 'application/json',
+                'Origin': 'https://music.youtube.com',
+                'Referer': 'https://music.youtube.com/',
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'X-YouTube-Client-Name': '67',
+                'X-YouTube-Client-Version': '1.20250101.01.00',
+              },
+              sendTimeout: _perClientTimeout,
+              receiveTimeout: _perClientTimeout,
+            ),
+            data: <String, dynamic>{
+              'context': {
+                'client': {
+                  'clientName': 'WEB_REMIX',
+                  'clientVersion': '1.20250101.01.00',
+                  'hl': 'en',
+                  'gl': 'US',
+                },
+              },
+              'browseId': cleanId,
+            },
+          )
+          .timeout(_perClientTimeout);
+      return _extractYearFromJson(response.data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Searches YouTube Music songs for [title] / [artist] and returns the
+  /// inline release year reported by InnerTube metadata, if present.
+  Future<int?> lookupTrackReleaseYear({
+    required String title,
+    required String artist,
+    String gl = 'US',
+    String hl = 'en',
+    CancelToken? cancelToken,
+  }) async {
+    try {
+      final results = await searchStudioAudioRegional(
+        '$title $artist',
+        limit: 8,
+        gl: gl,
+        hl: hl,
+        cancelToken: cancelToken,
+      );
+      final normTitle = title.trim().toLowerCase();
+      for (final track in results) {
+        final year = track.releaseYear;
+        if (year == null) continue;
+        final t = track.title.trim().toLowerCase();
+        if (t == normTitle || t.contains(normTitle) || normTitle.contains(t)) {
+          return year;
+        }
+      }
+      for (final track in results) {
+        if (track.releaseYear != null) return track.releaseYear;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static int? _extractYearFromJson(dynamic node) {
+    if (node == null) return null;
+    if (node is List) {
+      for (final item in node) {
+        final found = _extractYearFromJson(item);
+        if (found != null) return found;
+      }
+      return null;
+    }
+    if (node is! Map<String, dynamic>) return null;
+    // Prefer explicit metadata fields first.
+    for (final key in const [
+      'releaseDate',
+      'release_year',
+      'year',
+      'publishDate',
+    ]) {
+      final raw = node[key];
+      if (raw is Map<String, dynamic>) {
+        final y = int.tryParse((raw['year'] ?? '').toString());
+        if (y != null && y >= 1900 && y <= 2029) return y;
+      } else if (raw is String && raw.length >= 4) {
+        final y = int.tryParse(raw.substring(0, 4));
+        if (y != null && y >= 1900 && y <= 2029) return y;
+      }
+    }
+    final runs = node['runs'];
+    if (runs is List) {
+      final joined = runs
+          .whereType<Map<String, dynamic>>()
+          .map((r) => r['text']?.toString() ?? '')
+          .join(' ');
+      final match = RegExp(r'\b(19\d{2}|20\d{2})\b').firstMatch(joined);
+      if (match != null) return int.tryParse(match.group(1)!);
+    }
+    for (final value in node.values) {
+      final found = _extractYearFromJson(value);
+      if (found != null) return found;
+    }
+    return null;
+  }
+
+  /// Discovery Paradise helper: fetches YouTube Music Moods & Genres buckets
+  /// via `browseId: 'FEmusic_moods_and_genres'`.
+  Future<List<({String title, String? browseId, String? params})>>
+  fetchMoodsAndGenres({CancelToken? cancelToken}) async {
+    try {
+      final resp = await _dio
+          .post<Map<String, dynamic>>(
+            _browseUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              sendTimeout: const Duration(milliseconds: 3500),
+              receiveTimeout: const Duration(milliseconds: 3500),
+              headers: const {
+                'Content-Type': 'application/json',
+                'Origin': 'https://music.youtube.com',
+                'Referer': 'https://music.youtube.com/',
+                'User-Agent':
+                    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+                'X-YouTube-Client-Name': '67',
+                'X-YouTube-Client-Version': '1.20250101.01.00',
+              },
+            ),
+            data: const {
+              'context': {
+                'client': {
+                  'clientName': 'WEB_REMIX',
+                  'clientVersion': '1.20250101.01.00',
+                  'hl': 'en',
+                  'gl': 'US',
+                },
+              },
+              'browseId': 'FEmusic_moods_and_genres',
+            },
+          )
+          .timeout(const Duration(milliseconds: 3500));
+
+      final out = <({String title, String? browseId, String? params})>[];
+      final seen = <String>{};
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walk(item);
+          }
+          return;
+        }
+        if (node is! Map<String, dynamic>) return;
+        final btn = node['musicNavigationButtonRenderer'];
+        if (btn is Map<String, dynamic>) {
+          final runs =
+              (btn['buttonText'] as Map<String, dynamic>?)?['runs'] as List?;
+          final title = runs
+              ?.whereType<Map<String, dynamic>>()
+              .map((r) => r['text']?.toString() ?? '')
+              .join()
+              .trim();
+          final ep =
+              (btn['clickCommand'] as Map<String, dynamic>?)?['browseEndpoint']
+                  as Map<String, dynamic>?;
+          final browseId = ep?['browseId']?.toString();
+          final params = ep?['params']?.toString();
+          if (title != null && title.isNotEmpty && seen.add(title.toLowerCase())) {
+            out.add((title: title, browseId: browseId, params: params));
+          }
+        }
+        for (final val in node.values) {
+          if (val is Map<String, dynamic> || val is List) walk(val);
+        }
+      }
+
+      walk(resp.data);
+      return out;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  /// Discovery Paradise helper: fetches an artist's albums, EPs, singles, and
+  /// related artist names via YouTube Music `browse`.
+  Future<({
+    String? browseId,
+    List<String> albumBrowseIds,
+    List<String> relatedArtists,
+    List<Track> tracks,
+  })>
+  fetchArtistDiscography(
+    String artistBrowseIdOrName, {
+    CancelToken? cancelToken,
+  }) async {
+    final cleanInput = artistBrowseIdOrName.trim();
+    if (cleanInput.isEmpty) {
+      return (
+        browseId: null,
+        albumBrowseIds: const <String>[],
+        relatedArtists: const <String>[],
+        tracks: const <Track>[],
+      );
+    }
+
+    const headers = <String, String>{
+      'Content-Type': 'application/json',
+      'Origin': 'https://music.youtube.com',
+      'Referer': 'https://music.youtube.com/',
+      'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+      'X-YouTube-Client-Name': '67',
+      'X-YouTube-Client-Version': '1.20250101.01.00',
+    };
+    const clientCtx = <String, dynamic>{
+      'clientName': 'WEB_REMIX',
+      'clientVersion': '1.20250101.01.00',
+      'hl': 'en',
+      'gl': 'US',
+    };
+
+    try {
+      String? artistBrowseId =
+          cleanInput.startsWith('UC') ? cleanInput : null;
+      if (artistBrowseId == null) {
+        final searchRes = await _dio
+            .post<Map<String, dynamic>>(
+              _searchUrl,
+              cancelToken: cancelToken,
+              options: Options(
+                headers: headers,
+                sendTimeout: const Duration(milliseconds: 3500),
+                receiveTimeout: const Duration(milliseconds: 3500),
+              ),
+              data: <String, dynamic>{
+                'context': {'client': clientCtx},
+                'query': cleanInput,
+                'params': 'EgWKAQIgAWoKEAkQBRAKEAMQBA==',
+              },
+            )
+            .timeout(const Duration(milliseconds: 3500));
+        void findArtistId(dynamic node) {
+          if (artistBrowseId != null) return;
+          if (node is List) {
+            for (final item in node) {
+              findArtistId(item);
+              if (artistBrowseId != null) return;
+            }
+            return;
+          }
+          if (node is! Map<String, dynamic>) return;
+          final ep = node['browseEndpoint'];
+          if (ep is Map<String, dynamic>) {
+            final id = ep['browseId']?.toString() ?? '';
+            if (id.startsWith('UC')) {
+              artistBrowseId = id;
+              return;
+            }
+          }
+          for (final v in node.values) {
+            if (v is Map<String, dynamic> || v is List) {
+              findArtistId(v);
+              if (artistBrowseId != null) return;
+            }
+          }
+        }
+
+        findArtistId(searchRes.data);
+      }
+
+      if (artistBrowseId == null) {
+        return (
+          browseId: null,
+          albumBrowseIds: const <String>[],
+          relatedArtists: const <String>[],
+          tracks: const <Track>[],
+        );
+      }
+
+      final browseRes = await _dio
+          .post<Map<String, dynamic>>(
+            _browseUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              headers: headers,
+              sendTimeout: const Duration(milliseconds: 3500),
+              receiveTimeout: const Duration(milliseconds: 3500),
+            ),
+            data: <String, dynamic>{
+              'context': {'client': clientCtx},
+              'browseId': artistBrowseId,
+            },
+          )
+          .timeout(const Duration(milliseconds: 3500));
+
+      final albumIds = <String>[];
+      final seenAlbums = <String>{};
+      final related = <String>[];
+      final seenRelated = <String>{};
+      final tracks = <Track>[];
+      final seenTracks = <String>{};
+
+      void walkArtist(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walkArtist(item);
+          }
+          return;
+        }
+        if (node is! Map<String, dynamic>) return;
+
+        final twoRow = node['musicTwoRowItemRenderer'];
+        if (twoRow is Map<String, dynamic>) {
+          final navEp =
+              (twoRow['navigationEndpoint'] as Map<String, dynamic>?)?[
+                  'browseEndpoint']
+                  as Map<String, dynamic>?;
+          final bId = navEp?['browseId']?.toString() ?? '';
+          final runs =
+              (twoRow['title'] as Map<String, dynamic>?)?['runs'] as List?;
+          final title = runs
+              ?.whereType<Map<String, dynamic>>()
+              .map((r) => r['text']?.toString() ?? '')
+              .join()
+              .trim();
+          if (bId.startsWith('MPREb_') && seenAlbums.add(bId)) {
+            albumIds.add(bId);
+          } else if (bId.startsWith('UC') &&
+              title != null &&
+              title.isNotEmpty &&
+              seenRelated.add(title.toLowerCase())) {
+            related.add(title);
+          }
+        }
+
+        final item = node['musicResponsiveListItemRenderer'];
+        if (item is Map<String, dynamic>) {
+          final parsed = _parseListItemRenderer(item, allowsUgc: false);
+          if (parsed != null && seenTracks.add(parsed.sourceId)) {
+            tracks.add(parsed);
+          }
+        }
+
+        for (final v in node.values) {
+          if (v is Map<String, dynamic> || v is List) walkArtist(v);
+        }
+      }
+
+      walkArtist(browseRes.data);
+      return (
+        browseId: artistBrowseId,
+        albumBrowseIds: albumIds,
+        relatedArtists: related,
+        tracks: tracks,
+      );
+    } catch (_) {
+      return (
+        browseId: null,
+        albumBrowseIds: const <String>[],
+        relatedArtists: const <String>[],
+        tracks: const <Track>[],
+      );
+    }
+  }
+
+  /// Discovery Paradise helper: fetches sonic rabbit-hole related tracks for [videoId].
+  Future<List<Track>> fetchRelatedTracks(
+    String videoId, {
+    int limit = 20,
+    CancelToken? cancelToken,
+  }) async {
+    final mix = await fetchRadioMix(
+      videoId: videoId,
+      cancelToken: cancelToken,
+    );
+    if (mix.tracks.length <= limit) return mix.tracks;
+    return mix.tracks.take(limit).toList(growable: false);
+  }
+
   static String _upgradeArtworkUrl(String url) {
     var normalized = url.trim();
     if (normalized.startsWith('//')) {
@@ -1307,10 +2287,12 @@ class _AdaptiveAudioFormat {
     required this.url,
     required this.mimeType,
     required this.bitrate,
+    this.contentLength = 0,
   });
 
   final int itag;
   final String url;
   final String mimeType;
   final int bitrate;
+  final int contentLength;
 }

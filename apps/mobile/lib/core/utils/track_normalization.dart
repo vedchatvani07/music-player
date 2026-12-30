@@ -200,7 +200,10 @@ List<T> deduplicateArtistEntries<T>(
 }
 
 final RegExp _bracketedSegmentRegex = RegExp(r'[\(\[]([^\)\]]+)[\)\]]');
-final RegExp _nonAlnumSpaceRegex = RegExp(r'[^a-z0-9\s]+');
+final RegExp _nonAlnumSpaceRegex = RegExp(
+  r'[^\p{L}\p{M}\p{N}\s]+',
+  unicode: true,
+);
 final RegExp _collapseWhitespaceRegex = RegExp(r'\s+');
 const List<String> _stripBracketKeywords = <String>[
   'feat',
@@ -212,7 +215,43 @@ const List<String> _stripBracketKeywords = <String>[
   'hd',
   '4k',
   'remaster',
+  'from',
 ];
+
+final RegExp _canonicalStripFeatRegex = RegExp(
+  r'\b(?:feat\.?|ft\.?|featuring)\b.*$',
+  caseSensitive: false,
+);
+final RegExp _canonicalFromRegex = RegExp(
+  r'\(\s*from\s+[^)]*\)',
+  caseSensitive: false,
+);
+
+/// Single canonical track lookup key shared across LocalAudioIndex,
+/// LocalArtworkIndex, StreamResolver search deduplication, playlist duplicate
+/// detection, and Discovery Paradise unheard/dismissed filtering.
+String canonicalTrackLookupKey(String? title, String? artist) {
+  var rawTitle = (title ?? '').toLowerCase().trim();
+  if (rawTitle.isEmpty) return '';
+  rawTitle = rawTitle
+      .replaceAll(_canonicalFromRegex, ' ')
+      .replaceAll(RegExp(r'\s*\[[^\]]*\]'), ' ')
+      .replaceAllMapped(_bracketedSegmentRegex, (m) {
+        final inner = m.group(1) ?? '';
+        for (final kw in _stripBracketKeywords) {
+          if (inner.contains(kw)) return ' ';
+        }
+        return inner;
+      })
+      .replaceAll(_canonicalStripFeatRegex, ' ');
+  final normTitle = _foldLatinAccents(rawTitle)
+      .replaceAll(_nonAlnumSpaceRegex, ' ')
+      .replaceAll(_collapseWhitespaceRegex, ' ')
+      .trim();
+  if (normTitle.isEmpty) return '';
+  final normArtist = normalizePrimaryArtist(artist ?? '');
+  return '$normTitle|$normArtist';
+}
 
 /// Normalizes a track title by stripping parenthetical descriptors and
 /// non-alphanumeric punctuation for cross-source deduplication in O(N) time.
@@ -280,4 +319,45 @@ Track ensureTrackArtworkFallback(Track track) {
   final fallback = fallbackYouTubeArtworkUrl(track);
   if (fallback == null) return track;
   return track.copyWith(artworkUrl: fallback);
+}
+
+final RegExp _junkDiscoveryVariantRegex = RegExp(
+  r'[\(\[]\s*(?:live|acoustic|slowed|sped\s*up|karaoke|tribute|cover|remix)\b|\s*-\s*(?:live|slowed|sped\s*up|karaoke|acoustic|remix)\b|\blive\s+at\b|\blive\s+from\b|\blive\s+version\b|\breverb\b|\bnightcore\b|\b8d\s+audio\b|\bmashup\b',
+  caseSensitive: false,
+);
+final RegExp _junkInstrumentalRegex = RegExp(
+  r'\(\s*instrumental\b|\[\s*instrumental\b',
+  caseSensitive: false,
+);
+final RegExp _discoveryVariantSuffixRegex = RegExp(
+  r'\s*[\(\[]\s*(?:live|acoustic|slowed|sped\s*up|remix|version|edit|reverb|karaoke|instrumental|unplugged|demo|radio\s+edit)[^\)\]]*[\)\]]|\s*-\s*(?:live|remix|slowed|acoustic|sped\s*up|instrumental|version|edit)\b.*$',
+  caseSensitive: false,
+);
+
+/// Rejects live, acoustic, slowed, sped-up, karaoke, tribute, cover, mashup,
+/// 8D, and (unless [allowInstrumental]) instrumental variants from Discovery.
+bool isJunkDiscoveryVariant(
+  String title, {
+  bool allowInstrumental = false,
+}) {
+  final clean = title.trim();
+  if (clean.isEmpty) return true;
+  if (_junkDiscoveryVariantRegex.hasMatch(clean)) return true;
+  if (!allowInstrumental && _junkInstrumentalRegex.hasMatch(clean)) {
+    return true;
+  }
+  return false;
+}
+
+/// Strips variant suffixes (`(live ...)`, `(acoustic ...)`, `(slowed ...)`,
+/// `(remix ...)`, `- live`, etc.) before computing [canonicalTrackLookupKey]
+/// so playing `"Starboy"` blocks `"Starboy (Live)"`, `"Starboy (Slowed)"`, etc.
+String discoveryBaseTrackKey(String? title, String? artist) {
+  final raw = (title ?? '').trim();
+  if (raw.isEmpty) return '';
+  final stripped = raw
+      .replaceAll(_discoveryVariantSuffixRegex, ' ')
+      .replaceAll(_collapseWhitespaceRegex, ' ')
+      .trim();
+  return canonicalTrackLookupKey(stripped.isEmpty ? raw : stripped, artist);
 }

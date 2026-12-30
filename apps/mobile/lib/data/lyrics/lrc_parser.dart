@@ -1,7 +1,10 @@
 import '../models/lyric_models.dart';
+import '../providers/audio_provider.dart';
+import 'ttml_lyrics_parser.dart';
 
-/// Parses standard `[mm:ss.xx]` and enhanced word-synced `<mm:ss.xx>` LRC lyrics,
-/// synthesizing smooth proportional word timings when only line timestamps exist.
+/// Parses standard `[mm:ss.xx]`, enhanced `<mm:ss.xx>` LRC (with `[bg:...]` rows
+/// and trailing parenthetical backing vocals), and raw Apple TTML XML into
+/// rich word/syllable-timed [LyricsDocument]s.
 abstract final class LrcParser {
   static final RegExp _lineTimestampRegex = RegExp(
     r'\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]',
@@ -13,10 +16,27 @@ abstract final class LrcParser {
     r'\[offset:\s*([+-]?\d+)\s*\]',
     caseSensitive: false,
   );
+  static final RegExp _backgroundTagRegex = RegExp(
+    r'^\s*(?:\[\d{1,3}:\d{2}(?:[.:]\d{1,3})?\]\s*)*\[bg:(.*)\]\s*$',
+    caseSensitive: false,
+  );
   static final RegExp _instrumentalRegex = RegExp(
     r'^\[?\s*(?:instrumental|musical interlude)\s*\]?$|^♪+$',
     caseSensitive: false,
   );
+  static final RegExp _kugouInstrumentalRegex = RegExp(r'纯音乐.*欣赏');
+
+  /// Returns true when [raw] consists solely of KuGou/QQ instrumental stub
+  /// notices (`"纯音乐，请欣赏"`).
+  static bool isKuGouInstrumentalNotice(String raw) {
+    final cleanedLines = raw
+        .split(RegExp(r'\r?\n'))
+        .map((l) => l.replaceAll(_lineTimestampRegex, '').trim())
+        .where((l) => l.isNotEmpty)
+        .toList(growable: false);
+    return cleanedLines.isNotEmpty &&
+        cleanedLines.every((l) => _kugouInstrumentalRegex.hasMatch(l));
+  }
 
   static LyricsDocument parse({
     required String trackId,
@@ -35,13 +55,45 @@ abstract final class LrcParser {
     }
 
     if (syncedLrc == null || syncedLrc.trim().isEmpty) {
-      final plainText = plainLyrics?.trim();
+      final plainText = plainLyrics != null
+          ? decodeHtmlEntities(plainLyrics).trim()
+          : null;
       final isInstrPlain =
-          plainText != null && _instrumentalRegex.hasMatch(plainText);
+          plainText != null &&
+          (_instrumentalRegex.hasMatch(plainText) ||
+              isKuGouInstrumentalNotice(plainText));
       return LyricsDocument(
         trackId: trackId,
-        plainLyrics: plainText,
+        plainLyrics: isInstrPlain ? null : plainText,
         isInstrumental: isInstrPlain,
+        hasSyncedLyrics: false,
+      );
+    }
+
+    // Full TTML XML pass (preserves true syllable spans, x-bg, and ttm:agent duets).
+    final trimmedSynced = syncedLrc.trim();
+    if (trimmedSynced.startsWith('<') &&
+        (trimmedSynced.contains('<p ') || trimmedSynced.contains('<tt'))) {
+      final ttmlParsed = TtmlLyricsParser.parse(
+        trimmedSynced,
+        trackDurationMs: trackDurationMs,
+      );
+      if (ttmlParsed.lines.isNotEmpty) {
+        return LyricsDocument(
+          trackId: trackId,
+          lines: ttmlParsed.lines,
+          plainLyrics:
+              plainLyrics?.trim() ?? ttmlParsed.plainText,
+          hasSyncedLyrics: true,
+        );
+      }
+    }
+
+    if (isKuGouInstrumentalNotice(trimmedSynced)) {
+      return LyricsDocument(
+        trackId: trackId,
+        plainLyrics: plainLyrics,
+        isInstrumental: true,
         hasSyncedLyrics: false,
       );
     }
@@ -63,14 +115,24 @@ abstract final class LrcParser {
       final trimmed = rawLine.trim();
       if (trimmed.isEmpty) continue;
 
+      final bgMatch = _backgroundTagRegex.firstMatch(trimmed);
+      if (bgMatch != null) {
+        final bgBody = bgMatch.group(1)?.trim() ?? '';
+        if (bgBody.isNotEmpty && parsedEntries.isNotEmpty) {
+          parsedEntries.last.bgRows.add(bgBody);
+        }
+        continue;
+      }
+
       final tagMatches = _lineTimestampRegex.allMatches(trimmed).toList();
       if (tagMatches.isEmpty) {
-        // Ignore ID metadata tags like [ar:...], [ti:...], [offset:...]
         continue;
       }
 
       final afterTags = trimmed.substring(tagMatches.last.end).trim();
-      final cleanText = afterTags.replaceAll(_wordTimestampRegex, '').trim();
+      final cleanText = decodeHtmlEntities(
+        afterTags.replaceAll(_wordTimestampRegex, ''),
+      ).trim();
 
       if (_instrumentalRegex.hasMatch(cleanText)) {
         explicitInstrumentalMarker = true;
@@ -94,7 +156,9 @@ abstract final class LrcParser {
     }
 
     if (parsedEntries.isEmpty) {
-      final fallbackPlain = plainLyrics?.trim();
+      final fallbackPlain = plainLyrics != null
+          ? decodeHtmlEntities(plainLyrics).trim()
+          : null;
       return LyricsDocument(
         trackId: trackId,
         plainLyrics: fallbackPlain,
@@ -112,13 +176,29 @@ abstract final class LrcParser {
       final nextStart = i + 1 < parsedEntries.length
           ? parsedEntries[i + 1].startMs
           : (trackDurationMs > current.startMs
-              ? trackDurationMs
-              : current.startMs + 4000);
+                ? trackDurationMs
+                : current.startMs + 4000);
 
       final endMs = nextStart > current.startMs
           ? nextStart
           : current.startMs + 2000;
 
+      // Blank timestamp rows `[mm:ss.xx]` represent explicit instrumental gaps.
+      if (current.cleanText.isEmpty) {
+        if (nextStart - current.startMs >= TtmlLyricsParser.minGapMs) {
+          finalizedLines.add(
+            LyricLine(
+              startMs: current.startMs,
+              endMs: nextStart,
+              text: '',
+              isGap: true,
+            ),
+          );
+        }
+        continue;
+      }
+
+      final hasExplicitWordStamps = _wordTimestampRegex.hasMatch(current.rawBody);
       final words = _extractOrSynthesizeWords(
         rawBody: current.rawBody,
         cleanText: current.cleanText,
@@ -127,31 +207,144 @@ abstract final class LrcParser {
         offsetMs: offsetMs,
       );
 
-      finalizedLines.add(
-        LyricLine(
-          startMs: current.startMs,
-          endMs: endMs,
-          text: current.cleanText,
-          words: words,
-        ),
+      final bgFromTags = _parseBackgroundRows(
+        current.bgRows,
+        fallbackStartMs: current.startMs,
+        fallbackEndMs: endMs,
+        offsetMs: offsetMs,
       );
+
+      var line = LyricLine(
+        startMs: current.startMs,
+        endMs: hasExplicitWordStamps && words.isNotEmpty
+            ? words.last.endMs
+            : endMs,
+        text: current.cleanText,
+        words: words,
+        backgroundLine: bgFromTags,
+      );
+
+      if (line.backgroundLine == null) {
+        line = _splitTrailingParentheticalBacking(line);
+      }
+
+      finalizedLines.add(line);
     }
 
-    final nonEmptyTextLines =
-        finalizedLines.where((l) => l.text.isNotEmpty).toList(growable: false);
+    final withGaps = TtmlLyricsParser.insertInstrumentalGaps(finalizedLines);
+
+    final nonEmptyTextLines = withGaps
+        .where((l) => !l.isGap && l.text.isNotEmpty)
+        .toList(growable: false);
     final allMarksInstrumental =
         nonEmptyTextLines.isNotEmpty &&
         nonEmptyTextLines.every((l) => _instrumentalRegex.hasMatch(l.text));
 
     return LyricsDocument(
       trackId: trackId,
-      lines: finalizedLines,
+      lines: withGaps,
       plainLyrics:
           plainLyrics?.trim() ??
           nonEmptyTextLines.map((l) => l.text).join('\n'),
-      isInstrumental: explicitInstrumentalMarker && nonEmptyTextLines.length <= 1 ||
+      isInstrumental:
+          (explicitInstrumentalMarker && nonEmptyTextLines.length <= 1) ||
           allMarksInstrumental,
-      hasSyncedLyrics: true,
+      hasSyncedLyrics: nonEmptyTextLines.isNotEmpty,
+    );
+  }
+
+  static LyricLine? _parseBackgroundRows(
+    List<String> rows, {
+    required int fallbackStartMs,
+    required int fallbackEndMs,
+    required int offsetMs,
+  }) {
+    if (rows.isEmpty) return null;
+    final parts = <String>[];
+    final words = <LyricWord>[];
+    for (final raw in rows) {
+      final clean = decodeHtmlEntities(
+        raw.replaceAll(_wordTimestampRegex, ''),
+      ).trim();
+      if (clean.isEmpty) continue;
+      parts.add(clean);
+      final rowWords = _extractOrSynthesizeWords(
+        rawBody: raw,
+        cleanText: clean,
+        lineStartMs: fallbackStartMs,
+        lineEndMs: fallbackEndMs,
+        offsetMs: offsetMs,
+      );
+      words.addAll(rowWords);
+    }
+    if (parts.isEmpty) return null;
+    return LyricLine(
+      startMs: words.isNotEmpty ? words.first.startMs : fallbackStartMs,
+      endMs: words.isNotEmpty ? words.last.endMs : fallbackEndMs,
+      text: parts.join(' '),
+      words: words,
+    );
+  }
+
+  static LyricLine _splitTrailingParentheticalBacking(LyricLine line) {
+    final text = line.text;
+    if (!text.endsWith(')')) return line;
+    var depth = 0;
+    int? openIdx;
+    for (var i = text.length - 1; i >= 0; i--) {
+      final ch = text[i];
+      if (ch == ')') {
+        depth++;
+      } else if (ch == '(') {
+        depth--;
+        if (depth == 0) {
+          openIdx = i;
+          break;
+        }
+      }
+    }
+    if (openIdx == null || openIdx <= 0) return line;
+    final lead = text.substring(0, openIdx).trimRight();
+    final backing = text.substring(openIdx).trim();
+    if (lead.isEmpty ||
+        !RegExp(r'[\p{L}\p{N}]', unicode: true).hasMatch(backing)) {
+      return line;
+    }
+
+    if (line.words.isEmpty) {
+      return line.copyWith(
+        text: lead,
+        backgroundLine: LyricLine(
+          startMs: line.startMs,
+          endMs: line.endMs,
+          text: backing,
+        ),
+      );
+    }
+
+    var cursor = 0;
+    int? splitWordIdx;
+    for (var i = 0; i < line.words.length; i++) {
+      if (cursor == openIdx) {
+        splitWordIdx = i;
+        break;
+      }
+      if (cursor > openIdx) break;
+      cursor += line.words[i].text.length + 1;
+    }
+    if (splitWordIdx == null || splitWordIdx <= 0) return line;
+
+    final leadWords = line.words.take(splitWordIdx).toList(growable: false);
+    final bgWords = line.words.skip(splitWordIdx).toList(growable: false);
+    return line.copyWith(
+      text: lead,
+      words: leadWords,
+      backgroundLine: LyricLine(
+        startMs: bgWords.first.startMs,
+        endMs: bgWords.last.endMs,
+        text: backing,
+        words: bgWords,
+      ),
     );
   }
 
@@ -168,8 +361,9 @@ abstract final class LrcParser {
     if (wordTagMatches.isNotEmpty) {
       final parsed = <_RawWordToken>[];
 
-      // Handle any untagged prefix before the first `<mm:ss.xx>` tag
-      final prefix = rawBody.substring(0, wordTagMatches.first.start).trim();
+      final prefix = decodeHtmlEntities(
+        rawBody.substring(0, wordTagMatches.first.start),
+      ).trim();
       if (prefix.isNotEmpty) {
         parsed.add(_RawWordToken(text: prefix, startMs: lineStartMs));
       }
@@ -185,15 +379,14 @@ abstract final class LrcParser {
         final nextStart = i + 1 < wordTagMatches.length
             ? wordTagMatches[i + 1].start
             : rawBody.length;
-        final chunk = rawBody.substring(match.end, nextStart).trim();
+        final chunk = decodeHtmlEntities(
+          rawBody.substring(match.end, nextStart),
+        ).trim();
         if (chunk.isEmpty) continue;
 
         final splitTokens = chunk.split(RegExp(r'\s+'));
-        if (splitTokens.length == 1) {
-          parsed.add(_RawWordToken(text: splitTokens.first, startMs: startMs));
-        } else {
-          // Spread sub-tokens if a single word tag spans multiple words
-          for (final token in splitTokens) {
+        for (final token in splitTokens) {
+          if (token.isNotEmpty) {
             parsed.add(_RawWordToken(text: token, startMs: startMs));
           }
         }
@@ -263,7 +456,7 @@ abstract final class LrcParser {
 }
 
 class _RawSyncedLine {
-  const _RawSyncedLine({
+  _RawSyncedLine({
     required this.startMs,
     required this.rawBody,
     required this.cleanText,
@@ -272,6 +465,7 @@ class _RawSyncedLine {
   final int startMs;
   final String rawBody;
   final String cleanText;
+  final List<String> bgRows = <String>[];
 }
 
 class _RawWordToken {

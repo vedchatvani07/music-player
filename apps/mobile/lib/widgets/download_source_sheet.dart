@@ -5,11 +5,153 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../audio/audio_providers.dart';
+import '../core/audio/audio_source_preference.dart';
 import '../core/theme/oled_tokens.dart';
 import '../core/utils/formatters.dart';
 import '../data/models/download_source_option.dart';
 import '../data/models/track.dart';
 import 'track_artwork.dart';
+
+/// Opens the reusable OLED Source & Quality Picker bottom sheet in **batch mode**
+/// for a Playlist or Album download, queueing all remaining tracks in one atomic
+/// SQLite transaction with graceful per-track fallback.
+Future<void> showBatchDownloadSourceSheet(
+  BuildContext context,
+  WidgetRef ref, {
+  required List<Track> tracks,
+  required int remainingCount,
+  required String collectionTitle,
+}) async {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  final choices = <({
+    String title,
+    String subtitle,
+    AudioSourcePreference? source,
+    AudioQualityPreset? quality,
+  })>[
+    (
+      title: 'YouTube Music (Opus)',
+      subtitle: 'Fast downloads with reliable studio audio',
+      source: AudioSourcePreference.youtubeMusic,
+      quality: AudioQualityPreset.high,
+    ),
+    (
+      title: 'Lossless Addons / FLAC',
+      subtitle: 'Tries configured lossless servers first, falls back per track',
+      source: AudioSourcePreference.custom,
+      quality: AudioQualityPreset.lossless,
+    ),
+    (
+      title: 'JioSaavn (AAC 320)',
+      subtitle: 'High-bitrate AAC with smooth fallback per track',
+      source: AudioSourcePreference.jiosaavn,
+      quality: AudioQualityPreset.high,
+    ),
+    (
+      title: 'Auto (Recommended)',
+      subtitle: 'Uses your best available source automatically',
+      source: null,
+      quality: null,
+    ),
+  ];
+
+  final header = remainingCount > 0 && remainingCount < tracks.length
+      ? 'Download $remainingCount songs from…'
+      : 'Download all ${remainingCount > 0 ? remainingCount : tracks.length} songs from…';
+
+  return showModalBottomSheet<void>(
+    context: context,
+    useRootNavigator: true,
+    backgroundColor: Colors.transparent,
+    builder: (sheetCtx) {
+      return Container(
+        decoration: const BoxDecoration(
+          color: OledTokens.obsidianSurface,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border(
+            top: BorderSide(color: OledTokens.hairlineBorder, width: 1),
+          ),
+        ),
+        child: SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: OledTokens.hairlineBorder,
+                      borderRadius: BorderRadius.circular(OledTokens.radiusPill),
+                    ),
+                  ),
+                ),
+                Text(header, style: OledTokens.sectionHeader),
+                const SizedBox(height: 4),
+                Text(
+                  collectionTitle,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: OledTokens.trackSubtitle,
+                ),
+                const SizedBox(height: 12),
+                for (final choice in choices) ...[
+                  Material(
+                    color: OledTokens.obsidianElevated,
+                    clipBehavior: Clip.antiAlias,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(OledTokens.radiusCard),
+                      side: const BorderSide(color: OledTokens.hairlineBorder),
+                    ),
+                    child: ListTile(
+                      title: Text(choice.title, style: OledTokens.trackTitle),
+                      subtitle: Text(
+                        choice.subtitle,
+                        style: OledTokens.microLabel,
+                      ),
+                      trailing: const Icon(
+                        Icons.download_outlined,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                      onTap: () async {
+                        final cache = ref.read(cacheManagerProvider);
+                        Navigator.of(sheetCtx).pop();
+                        final count = await cache.enqueueBatchDownloads(
+                          tracks,
+                          preferredSource: choice.source,
+                          quality: choice.quality,
+                        );
+                        if (messenger == null) return;
+                        messenger
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                count > 0
+                                    ? 'Downloading $count songs from ${choice.title}...'
+                                    : 'All songs are already saved offline',
+                              ),
+                            ),
+                          );
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
 
 /// Opens the reusable OLED Download Source Picker bottom sheet for [track],
 /// concurrently probing reachable sources and downloading directly from the

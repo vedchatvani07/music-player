@@ -128,6 +128,8 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
           }
         })();
     final completedIds = ref.watch(completedDownloadIdsProvider);
+    final mixTelemetry =
+        ref.watch(activeSolsticeMixTelemetryProvider).valueOrNull;
 
     final upcomingStart =
         currentIndex >= 0 && currentIndex < queue.length ? currentIndex + 1 : 0;
@@ -144,6 +146,15 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
     }
     final isRadioPlaying =
         radioSession != null && (autoplayItems.isNotEmpty || handler.isPlayingRadio);
+    final Track? nextUpcomingTrack = explicitItems.isNotEmpty
+        ? explicitItems.first.track
+        : (autoplayItems.isNotEmpty ? autoplayItems.first.track : null);
+    final showSolsticeBridge =
+        activeTrack != null &&
+        nextUpcomingTrack != null &&
+        mixTelemetry != null &&
+        mixTelemetry.trackAId == activeTrack.id &&
+        mixTelemetry.trackBId == nextUpcomingTrack.id;
 
     return Material(
       color: OledTokens.oledBlack,
@@ -160,6 +171,7 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                   Row(
                     children: [
                       TrackArtwork(
+                        trackId: activeTrack?.id,
                         artworkUrl: activeTrack?.artworkUrl,
                         size: 44,
                         radius: 10,
@@ -170,10 +182,8 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(
-                              activeTrack?.title ?? 'Up Next',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                            _QueueMarqueeText(
+                              text: activeTrack?.title ?? 'Up Next',
                               style: OledTokens.trackTitle,
                             ),
                             const SizedBox(height: 2),
@@ -189,8 +199,12 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                       if (activeTrack != null &&
                           (activeTrack.source == 'local' ||
                               completedIds.contains(activeTrack.id))) ...[
-                        const DownloadedBadge(size: 15),
-                        const SizedBox(width: 6),
+                        DownloadedBadge(
+                          size: 15,
+                          track: activeTrack,
+                          interactive: completedIds.contains(activeTrack.id),
+                        ),
+                        const SizedBox(width: 2),
                       ],
                       if (widget.onClose != null)
                         IconButton(
@@ -315,6 +329,67 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
               ),
             ),
           ),
+          AnimatedSize(
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOutCubic,
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 200),
+              child: showSolsticeBridge
+                  ? Padding(
+                      key: ValueKey(
+                        'queue_solstice_mix_bridge_${mixTelemetry.generation}',
+                      ),
+                      padding: const EdgeInsets.fromLTRB(22, 0, 22, 8),
+                      child: Container(
+                        key: const Key('queue_solstice_mix_bridge'),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.white.withValues(alpha: 0.06),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                            width: 0.6,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 5,
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.85),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 7),
+                            Flexible(
+                              child: Text(
+                                mixTelemetry.compactBadgeLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: OledTokens.microLabel.copyWith(
+                                  color: Colors.white.withValues(alpha: 0.82),
+                                  fontWeight: FontWeight.w600,
+                                  letterSpacing: 0.25,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : const SizedBox.shrink(
+                      key: ValueKey('queue_solstice_mix_bridge_empty'),
+                    ),
+            ),
+          ),
           Padding(
             padding: const EdgeInsets.fromLTRB(18, 2, 16, 6),
             child: Row(
@@ -425,12 +500,10 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                               vertical: 4,
                             ),
                             decoration: BoxDecoration(
-                              color: const Color(0xFF06B6D4)
-                                  .withValues(alpha: 0.16),
+                              color: Colors.white.withValues(alpha: 0.08),
                               borderRadius: BorderRadius.circular(999),
                               border: Border.all(
-                                color: const Color(0xFF22D3EE)
-                                    .withValues(alpha: 0.35),
+                                color: Colors.white.withValues(alpha: 0.14),
                                 width: 0.7,
                               ),
                             ),
@@ -443,7 +516,7 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                                     maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: const TextStyle(
-                                      color: Color(0xFFA5F3FC),
+                                      color: Color(0xE0FFFFFF),
                                       fontSize: 11,
                                       fontWeight: FontWeight.w600,
                                     ),
@@ -461,7 +534,7 @@ class _QueueSheetViewState extends ConsumerState<QueueSheetView> {
                                   child: const Icon(
                                     Icons.close_rounded,
                                     size: 14,
-                                    color: Color(0xFFA5F3FC),
+                                    color: Color(0xE0FFFFFF),
                                   ),
                                 ),
                               ],
@@ -909,6 +982,7 @@ class _QueueRowTile extends StatelessWidget {
           onTap: onTap,
           onLongPress: onLongPress,
           leading: TrackArtwork(
+            trackId: track.id,
             artworkUrl: track.artworkUrl,
             size: 46,
             radius: 10,
@@ -931,8 +1005,12 @@ class _QueueRowTile extends StatelessWidget {
                 ),
               ),
               if (isDownloaded) ...[
-                const SizedBox(width: 6),
-                const DownloadedBadge(size: 13),
+                const SizedBox(width: 2),
+                DownloadedBadge(
+                  size: 14,
+                  track: track,
+                  interactive: true,
+                ),
               ],
             ],
           ),
@@ -951,6 +1029,115 @@ class _QueueRowTile extends StatelessWidget {
               : null,
         ),
       ),
+    );
+  }
+}
+
+/// Lightweight single-controller horizontal marquee used strictly for the
+/// currently active playing row in the Queue header when title width overflows.
+class _QueueMarqueeText extends StatefulWidget {
+  const _QueueMarqueeText({
+    required this.text,
+    required this.style,
+  });
+
+  final String text;
+  final TextStyle style;
+
+  @override
+  State<_QueueMarqueeText> createState() => _QueueMarqueeTextState();
+}
+
+class _QueueMarqueeTextState extends State<_QueueMarqueeText>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(seconds: 7),
+  );
+  double _overflowDx = 0;
+
+  @override
+  void didUpdateWidget(covariant _QueueMarqueeText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      _controller.stop();
+      _controller.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  void _syncOverflow(double overflowDx) {
+    if ((overflowDx - _overflowDx).abs() < 1.0 &&
+        (_overflowDx > 0) == _controller.isAnimating) {
+      return;
+    }
+    _overflowDx = overflowDx;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (_overflowDx > 2.0) {
+        if (!_controller.isAnimating) {
+          _controller.repeat(reverse: true);
+        }
+      } else {
+        if (_controller.isAnimating) {
+          _controller.stop();
+        }
+        _controller.value = 0;
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final reducedMotion = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final painter = TextPainter(
+          text: TextSpan(text: widget.text, style: widget.style),
+          maxLines: 1,
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+        )..layout();
+        final overflow = reducedMotion
+            ? 0.0
+            : (painter.width - constraints.maxWidth).clamp(0.0, 600.0);
+        _syncOverflow(overflow);
+
+        if (overflow <= 2.0) {
+          return Text(
+            widget.text,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: widget.style,
+          );
+        }
+
+        return ClipRect(
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, child) {
+              // Hold briefly at start/end before smoothly panning.
+              final t = ((_controller.value - 0.14) / 0.72).clamp(0.0, 1.0);
+              return Transform.translate(
+                offset: Offset(-overflow * t, 0),
+                child: child,
+              );
+            },
+            child: Text(
+              widget.text,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.visible,
+              style: widget.style,
+            ),
+          ),
+        );
+      },
     );
   }
 }

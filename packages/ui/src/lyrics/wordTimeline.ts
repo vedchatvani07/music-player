@@ -5,6 +5,12 @@ import {
   PlaybackSnapshot,
 } from './types';
 import { matchWordIcon } from './wordIcons';
+import {
+  computeDuetAlignments,
+  extractBackingFromText,
+  parseLrcWordTags,
+  stripLrcWordTags,
+} from '../lib/ttmlKaraoke';
 
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'in', 'on', 'of', 'to', 'and', 'or', 'is', 'are', 'am',
@@ -153,6 +159,9 @@ interface NormalizedLine {
   startMs: number;
   endMs: number;
   words?: Array<{ word: string; startMs: number; endMs: number }>;
+  bg?: string[];
+  align?: 'left' | 'center' | 'right';
+  agent?: string;
 }
 
 function parseTimestampToMs(str: string): number {
@@ -173,7 +182,7 @@ function parseLrcString(lrc: string): { lines: NormalizedLine[]; mode: 'word_syn
   const lineRegex = /\[(\d{1,2}):(\d{2})(?:\.(\d{2,3}))?\](.*)/;
 
   for (const raw of rawLines) {
-    if (/^\[(ti|ar|al|by|offset|length):/i.test(raw)) continue;
+    if (/^\[(ti|ar|al|by|offset|length|re|ve):/i.test(raw)) continue;
 
     const match = raw.match(lineRegex);
     if (match) {
@@ -184,46 +193,59 @@ function parseLrcString(lrc: string): { lines: NormalizedLine[]; mode: 'word_syn
       const content = match[4].trim();
 
       if (content) {
-        plain.push(content);
+        let agent: string | undefined;
+        let body = content;
+        const voicePrefix = /^(v\d+)\s*[:：]\s*/i.exec(body);
+        if (voicePrefix) {
+          agent = voicePrefix[1].toLowerCase();
+          body = body.slice(voicePrefix[0].length).trim();
+        }
 
-        // Check for inline word sync like <00:14.28> word <00:15.10>
-        if (content.includes('<') && content.includes('>')) {
+        const hasInlineWords = /<\d{1,2}:\d{2}(?:[.:]\d{2,3})?>/.test(body);
+        const extracted = extractBackingFromText(hasInlineWords ? stripLrcWordTags(body) : body);
+        const leadText = extracted.lead;
+        if (!leadText) {
+          // Pure backing-vocal line: attach to previous lead line when possible.
+          if (extracted.bg.length > 0 && parsed.length > 0) {
+            const prev = parsed[parsed.length - 1];
+            prev.bg = [...(prev.bg || []), ...extracted.bg];
+          }
+          continue;
+        }
+        plain.push(leadText);
+
+        if (hasInlineWords) {
           hasWordTags = true;
-          const wordMatches = Array.from(content.matchAll(/<(\d{1,2}):(\d{2})(?:\.(\d{2,3}))?>\s*([^<]+)/g));
-          if (wordMatches.length > 0) {
-            const words = wordMatches.map((wm, wIdx) => {
-              const wMins = parseInt(wm[1], 10);
-              const wSecs = parseInt(wm[2], 10);
-              const wFrac = wm[3] ? (wm[3].length === 2 ? parseInt(wm[3], 10) * 10 : parseInt(wm[3], 10)) : 0;
-              const wStart = wMins * 60000 + wSecs * 1000 + wFrac;
-              const nextWm = wordMatches[wIdx + 1];
-              let wEnd = wStart + 400;
-              if (nextWm) {
-                const nwMins = parseInt(nextWm[1], 10);
-                const nwSecs = parseInt(nextWm[2], 10);
-                const nwFrac = nextWm[3] ? (nextWm[3].length === 2 ? parseInt(nextWm[3], 10) * 10 : parseInt(nextWm[3], 10)) : 0;
-                wEnd = nwMins * 60000 + nwSecs * 1000 + nwFrac;
-              }
-              return { word: wm[4].trim(), startMs: wStart, endMs: wEnd };
-            });
+          const nextRaw = rawLines[rawLines.indexOf(raw) + 1];
+          void nextRaw;
+          const words = parseLrcWordTags(body, startMs / 1000, startMs / 1000 + 4).map((w) => ({
+            word: w.word,
+            startMs: Math.round(w.start * 1000),
+            endMs: Math.round(w.end * 1000),
+          }));
+          if (words.length > 0) {
             parsed.push({
-              text: content.replace(/<\d{1,2}:\d{2}(?:\.\d{2,3})?>/g, '').trim(),
+              text: leadText,
               startMs,
               endMs: startMs + 4000,
               words,
+              ...(extracted.bg.length > 0 ? { bg: extracted.bg } : {}),
+              ...(agent ? { agent } : {}),
             });
             continue;
           }
         }
 
         parsed.push({
-          text: content,
+          text: leadText,
           startMs,
           endMs: startMs + 4000,
+          ...(extracted.bg.length > 0 ? { bg: extracted.bg } : {}),
+          ...(agent ? { agent } : {}),
         });
       }
     } else {
-      plain.push(raw);
+      plain.push(extractBackingFromText(raw).lead || raw);
     }
   }
 
@@ -244,6 +266,17 @@ function parseLrcString(lrc: string): { lines: NormalizedLine[]; mode: 'word_syn
     } else {
       cur.endMs = cur.startMs + 4500;
     }
+  }
+
+  // Duet alignment when voice agent tags (v1/v2) are present.
+  if (parsed.some((l) => l.agent)) {
+    const sides = computeDuetAlignments(
+      parsed.map((l) => l.agent),
+      { v1: 'person', v2: 'person', v1000: 'group' }
+    );
+    parsed.forEach((line, idx) => {
+      line.align = sides[idx];
+    });
   }
 
   return {
@@ -304,8 +337,19 @@ function normalizeRawLyrics(input: any): { lines: NormalizedLine[]; mode: 'word_
     for (let i = 0; i < input.length; i++) {
       const item = input[i];
       if (!item) continue;
-      const text = String(item.text || item.line || item.content || '').trim();
-      if (!text) continue;
+      const rawText = String(item.text || item.line || item.content || '').trim();
+      if (!rawText) continue;
+      const extracted = extractBackingFromText(rawText);
+      const text = extracted.lead || rawText;
+      const explicitBg: string[] = Array.isArray(item.bg) ? item.bg.filter(Boolean) : (typeof item.bg === 'string' && item.bg.trim() ? [item.bg.trim()] : []);
+      const bg = [...explicitBg, ...extracted.bg];
+      if (!text) {
+        if (bg.length > 0 && normalized.length > 0) {
+          const prev = normalized[normalized.length - 1];
+          prev.bg = [...(prev.bg || []), ...bg];
+        }
+        continue;
+      }
       plainLines.push(text);
 
       // Auto-detect seconds vs milliseconds
@@ -337,11 +381,16 @@ function normalizeRawLyrics(input: any): { lines: NormalizedLine[]; mode: 'word_
         });
       }
 
+      const align = item.align === 'left' || item.align === 'right' || item.align === 'center' ? item.align : undefined;
+      const agent = typeof item.agent === 'string' && item.agent.trim() ? item.agent.trim() : undefined;
       normalized.push({
         text,
         startMs,
         endMs,
         words,
+        ...(bg.length > 0 ? { bg } : {}),
+        ...(align ? { align } : {}),
+        ...(agent ? { agent } : {}),
       });
     }
 
@@ -379,6 +428,17 @@ export function parseTimelineFromLrc(rawInput: any): LyricTimeline {
   }
 
   const parsedLines: LyricLine[] = [];
+
+  const hasAgentWithoutAlign = normalized.some((l) => l.agent && !l.align);
+  if (hasAgentWithoutAlign) {
+    const sides = computeDuetAlignments(
+      normalized.map((l) => l.agent),
+      { v1: 'person', v2: 'person', v1000: 'group' }
+    );
+    normalized.forEach((line, idx) => {
+      if (!line.align) line.align = sides[idx];
+    });
+  }
 
   for (let lIdx = 0; lIdx < normalized.length; lIdx++) {
     const rawLine = normalized[lIdx];
@@ -470,6 +530,9 @@ export function parseTimelineFromLrc(rawInput: any): LyricTimeline {
       endMs: lineStartMs + windowDurationMs,
       words,
       clusters,
+      ...(rawLine.bg && rawLine.bg.length > 0 ? { bg: rawLine.bg } : {}),
+      ...(rawLine.align ? { align: rawLine.align } : {}),
+      ...(rawLine.agent ? { agent: rawLine.agent } : {}),
     });
   }
 
@@ -512,8 +575,8 @@ export function getPlaybackSnapshot(
 
   const firstLine = lines[0];
 
-  // Instrumental intro check (>4000ms before song starts)
-  if (firstLine.startMs > 4000 && currentMs < firstLine.startMs - 500) {
+  // Instrumental intro check (>= 4000ms before song starts)
+  if (firstLine.startMs >= 4000 && currentMs < firstLine.startMs - 500) {
     const progress = Math.max(0, Math.min(1, currentMs / firstLine.startMs));
     return {
       ...empty,
@@ -548,7 +611,7 @@ export function getPlaybackSnapshot(
       const nextLine = lines[i + 1];
       if (currentMs > prevLine.endMs && currentMs < nextLine.startMs) {
         const gap = nextLine.startMs - prevLine.endMs;
-        if (gap > 4500) {
+        if (gap >= 4000) {
           const progress = Math.max(0, Math.min(1, (currentMs - prevLine.endMs) / gap));
           return {
             ...empty,

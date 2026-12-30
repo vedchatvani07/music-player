@@ -6,6 +6,20 @@ import { recordFeedback, normalizeArtistKey } from '../lib/recEngine';
 import { useListenTogetherStore } from './useListenTogetherStore';
 import { listenTogetherRelay } from '../lib/listenTogetherRelay';
 import type { TransitionMode } from '../lib/osmosisEngine';
+import type { VerifiedAudioTelemetry } from '../lib/audioOutputPolicy';
+import { useOfflineModeStore, isTrackLocallyPlayable } from './useOfflineModeStore';
+import { useDownloadProgressStore } from './useDownloadProgressStore';
+import { useLocalMusicStore } from './useLocalMusicStore';
+import { getDownloadedTracksSnapshot } from '../hooks/useOfflineSync';
+import { getNormalizedTitleKey, getPrimaryArtistKey } from '../lib/trackDeduplication';
+import {
+  computeWindowEnd,
+  countMaterializedAhead,
+  LOW_WATER,
+  restoreOriginalQueueOrder,
+  shuffleQueuePreservingUserQueue,
+  shouldRefillWindow,
+} from '../lib/queueWindow';
 
 export interface Track {
   provider: string;
@@ -29,6 +43,8 @@ export interface Track {
   previewUrl?: string;
   isStreamable?: boolean;
   isAutoplay?: boolean; // Track origin: true for background autoplay recommendations, false/undefined for user queue
+  isUserQueued?: boolean; // Manually queued via "Play Next" / "Add to Queue" (pinned during shuffle)
+  queueOrigin?: 'context' | 'user' | 'autoplay';
   isLiveRadio?: boolean;
 }
 
@@ -77,7 +93,7 @@ export type RepeatMode = 'off' | 'all' | 'one';
 export type AudioProfile = 'studio_hd' | 'direct_320k';
 
 export interface TrackAvailableSource {
-  id: 'studio_hd' | 'direct_320k' | 'lossless_addon' | 'soundcloud' | 'bandcamp' | 'archive' | 'radio' | 'offline' | 'local' | 'local_flac';
+  id: 'studio_hd' | 'direct_320k' | 'lossless_addon' | 'opensubsonic' | 'soundcloud' | 'bandcamp' | 'archive' | 'radio' | 'offline' | 'local' | 'local_flac';
   label: string;
   qualityTag: string;
   name?: string;
@@ -108,9 +124,12 @@ export interface PlayerState {
   isLoudnessNormalizationEnabled: boolean;
   isQueueOpen: boolean;
   isInstantLaunch: boolean;
+  /** Inclusive last index of the bounded materialized queue window (WINDOW_AHEAD = 25). */
+  queueWindowEnd: number;
   warmedTrackIds: string[];
   activeStreamSource: string | null;
   activeStreamIdentity: ActiveStreamIdentity | null;
+  verifiedAudioTelemetry: VerifiedAudioTelemetry | null;
   availableSourcesForCurrentTrack: TrackAvailableSource[];
   preferredAudioProfile: AudioProfile;
   strictSourceMode: boolean;
@@ -123,6 +142,7 @@ export interface PlayerState {
   // Core Actions
   setActiveStreamSource: (source: string | null) => void;
   setActiveStreamIdentity: (identity: ActiveStreamIdentity | null) => void;
+  setVerifiedAudioTelemetry: (telemetry: VerifiedAudioTelemetry | null) => void;
   lockActiveStreamSource: (trackId: string, sourceId: string, sourceLabel: string, qualityLabel?: string) => void;
   setAvailableSourcesForCurrentTrack: (sources: TrackAvailableSource[]) => void;
   setPreferredAudioProfile: (profile: AudioProfile) => void;
@@ -160,6 +180,10 @@ export interface PlayerState {
   toggleQueue: () => void;
   setIsInstantLaunch: (isInstant: boolean) => void;
   addWarmedTrackId: (id: string) => void;
+  /** Refills the bounded 25-track window when materialized ahead items drop to <= LOW_WATER (12). */
+  ensureQueueWindow: () => void;
+  /** Re-shuffles context/autoplay tracks in place while user-queued tracks stay pinned. */
+  reshuffleQueue: () => void;
 }
 
 export interface LastSessionSnapshot {
@@ -216,9 +240,11 @@ export const usePlayerStore = create<PlayerState>()(
       isLoudnessNormalizationEnabled: true,
       isQueueOpen: false,
       isInstantLaunch: false,
+      queueWindowEnd: -1,
       warmedTrackIds: [],
       activeStreamSource: null,
       activeStreamIdentity: null,
+      verifiedAudioTelemetry: null,
       availableSourcesForCurrentTrack: [],
       preferredAudioProfile: 'studio_hd',
       strictSourceMode: true,
@@ -237,6 +263,7 @@ export const usePlayerStore = create<PlayerState>()(
     activeStreamIdentity: identity,
     activeStreamSource: identity?.sourceLabel || null,
   }),
+  setVerifiedAudioTelemetry: (verifiedAudioTelemetry) => set({ verifiedAudioTelemetry }),
   lockActiveStreamSource: (trackId, sourceId, sourceLabel, qualityLabel) => {
     const cur = get().activeStreamIdentity;
     const nextGen = (cur?.trackId === trackId ? cur.switchGen : 0) + 1;
@@ -276,7 +303,7 @@ export const usePlayerStore = create<PlayerState>()(
     const trackId = getTrackId(track);
     const existingIndex = queue.findIndex((t) => getTrackId(t) === trackId);
 
-    const cleanTrack = { ...track, isAutoplay: false };
+    const cleanTrack = { ...track, isAutoplay: false, isUserQueued: false, queueOrigin: 'context' as const };
     if (cleanTrack.audioUrl && cleanTrack.audioUrl.includes('googlevideo.com')) {
       delete cleanTrack.audioUrl;
     }
@@ -333,17 +360,20 @@ export const usePlayerStore = create<PlayerState>()(
         ...baseReset,
         currentTrack: cleanTrack,
         currentIndex: existingIndex,
+        queueWindowEnd: computeWindowEnd(existingIndex, queue.length),
         isPlaying: true,
         queueSource: resolvedSource,
       });
     } else {
       // If queue is empty or song is not in queue, set it as current track at index 0
+      const nextQueue = [cleanTrack, ...queue];
       set({
         ...baseReset,
         currentTrack: cleanTrack,
-        queue: [cleanTrack, ...queue],
+        queue: nextQueue,
         originalQueue: [cleanTrack, ...originalQueue],
         currentIndex: 0,
+        queueWindowEnd: computeWindowEnd(0, nextQueue.length),
         isPlaying: true,
         queueSource: resolvedSource,
       });
@@ -362,6 +392,8 @@ export const usePlayerStore = create<PlayerState>()(
       const sanitized = {
         ...t,
         isAutoplay: false,
+        isUserQueued: false,
+        queueOrigin: 'context' as const,
         ...(art && !t.albumArt ? { albumArt: art } : {}),
       };
       if (sanitized.audioUrl && sanitized.audioUrl.includes('googlevideo.com')) {
@@ -398,6 +430,7 @@ export const usePlayerStore = create<PlayerState>()(
       queue: cleanTracks,
       originalQueue: cleanTracks,
       currentIndex: validIndex,
+      queueWindowEnd: computeWindowEnd(validIndex, cleanTracks.length),
       currentTrack: targetTrack,
       isPlaying: true,
       isShuffle: false,
@@ -428,7 +461,7 @@ export const usePlayerStore = create<PlayerState>()(
 
     // 3. If called with a track: Insert immediately after currentTrack as "Play Next"
     const { queue, originalQueue, currentIndex, currentTrack } = get();
-    const cleanTrack = { ...track, isAutoplay: false };
+    const cleanTrack = { ...track, isAutoplay: false, isUserQueued: true, queueOrigin: 'user' as const };
     const queuedTrackId = getTrackId(cleanTrack);
     if (queuedTrackId) {
       recordFeedback({
@@ -445,6 +478,7 @@ export const usePlayerStore = create<PlayerState>()(
         queue: [cleanTrack],
         originalQueue: [cleanTrack],
         currentIndex: 0,
+        queueWindowEnd: 0,
         currentTrack: cleanTrack,
         isPlaying: true,
       });
@@ -454,7 +488,7 @@ export const usePlayerStore = create<PlayerState>()(
     const newQueue = [...queue];
     const newOriginal = [...originalQueue];
 
-    // Splice immediately after currentIndex
+    // Splice immediately after currentIndex (pinned right after current track)
     const insertIndex = currentIndex + 1;
     newQueue.splice(insertIndex, 0, cleanTrack);
     newOriginal.splice(insertIndex, 0, cleanTrack);
@@ -462,7 +496,12 @@ export const usePlayerStore = create<PlayerState>()(
     set({
       queue: newQueue,
       originalQueue: newOriginal,
+      queueWindowEnd: Math.max(get().queueWindowEnd, computeWindowEnd(currentIndex, newQueue.length)),
     });
+    // Play Next replaces the standby deck immediately so Osmosis crossfades into this track.
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('melo_standby_invalidate', { detail: { reason: 'play_next', trackId: queuedTrackId } }));
+    }
   },
 
   addToQueue: (track: Track) => {
@@ -473,7 +512,7 @@ export const usePlayerStore = create<PlayerState>()(
     }
 
     const { queue, originalQueue, currentIndex, currentTrack } = get();
-    const cleanTrack = { ...track, isAutoplay: false };
+    const cleanTrack = { ...track, isAutoplay: false, isUserQueued: true, queueOrigin: 'user' as const };
     const queuedTrackId = getTrackId(cleanTrack);
     if (queuedTrackId) {
       recordFeedback({
@@ -490,6 +529,7 @@ export const usePlayerStore = create<PlayerState>()(
         queue: [cleanTrack],
         originalQueue: [cleanTrack],
         currentIndex: 0,
+        queueWindowEnd: 0,
         currentTrack: cleanTrack,
         isPlaying: true,
       });
@@ -499,22 +539,18 @@ export const usePlayerStore = create<PlayerState>()(
     const newQueue = [...queue];
     const newOriginal = [...originalQueue];
 
-    // Find the first autoplay track after currentIndex to insert right before autoplay begins
-    const firstAutoplayIndex = newQueue.findIndex(
-      (t, idx) => idx > currentIndex && t.isAutoplay === true
-    );
-
-    if (firstAutoplayIndex !== -1) {
-      newQueue.splice(firstAutoplayIndex, 0, cleanTrack);
-      newOriginal.splice(firstAutoplayIndex, 0, cleanTrack);
-    } else {
-      newQueue.push(cleanTrack);
-      newOriginal.push(cleanTrack);
-    }
+    // Insert after current and after any pinned user-queued tracks, before autoplay/context tail
+    let insertAt = currentIndex + 1;
+    while (insertAt < newQueue.length && newQueue[insertAt]?.isUserQueued) insertAt++;
+    newQueue.splice(insertAt, 0, cleanTrack);
+    let originalAt = Math.min(insertAt, newOriginal.length);
+    while (originalAt < newOriginal.length && newOriginal[originalAt]?.isUserQueued) originalAt++;
+    newOriginal.splice(originalAt, 0, cleanTrack);
 
     set({
       queue: newQueue,
       originalQueue: newOriginal,
+      queueWindowEnd: Math.max(get().queueWindowEnd, computeWindowEnd(currentIndex, newQueue.length)),
     });
   },
 
@@ -544,6 +580,7 @@ export const usePlayerStore = create<PlayerState>()(
     set({
       currentIndex: nextIndex,
       currentTrack: cleanTrack,
+      queueWindowEnd: Math.max(get().queueWindowEnd, computeWindowEnd(nextIndex, queue.length)),
       isPlaying: true,
     });
   },
@@ -569,6 +606,50 @@ export const usePlayerStore = create<PlayerState>()(
     }
 
     const { queue, currentIndex, isAutoplayEnabled, currentTrack, appendAutoplayTracks, repeatMode } = get();
+    const isOffline = useOfflineModeStore.getState().effectiveOfflineMode;
+
+    if (isOffline && queue.length > 0) {
+      const localOpts = {
+        downloadedIds: getDownloadedTracksSnapshot(),
+        downloadedFlacs: useDownloadProgressStore.getState().downloadedFlacs,
+        localTrackIds: new Set(
+          useLocalMusicStore.getState().tracks.map((t) => getTrackId(t)).filter(Boolean)
+        ),
+      };
+
+      let chosenIdx = -1;
+      for (let i = currentIndex + 1; i < queue.length; i++) {
+        if (isTrackLocallyPlayable(queue[i], localOpts)) {
+          chosenIdx = i;
+          break;
+        }
+      }
+      const canLoop = repeatMode === 'all' || get().queueSource?.type === 'favorites' || get().queueSource?.type === 'playlist';
+      if (chosenIdx === -1 && canLoop) {
+        for (let i = 0; i <= Math.min(currentIndex, queue.length - 1); i++) {
+          if (isTrackLocallyPlayable(queue[i], localOpts)) {
+            chosenIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (chosenIdx >= 0) {
+        const chosenTrack = { ...queue[chosenIdx] };
+        set({
+          currentIndex: chosenIdx,
+          currentTrack: chosenTrack,
+          queueWindowEnd: computeWindowEnd(chosenIdx, queue.length),
+          isPlaying: true,
+          verifiedAudioTelemetry: null,
+        });
+      } else {
+        // Offline anti-break: pause cleanly instead of hanging on remote retries
+        set({ isPlaying: false });
+      }
+      return;
+    }
+
     if (currentIndex < queue.length - 1) {
       const nextIndex = currentIndex + 1;
       const nextTrack = { ...queue[nextIndex] };
@@ -584,6 +665,7 @@ export const usePlayerStore = create<PlayerState>()(
       set({
         currentIndex: nextIndex,
         currentTrack: nextTrack,
+        queueWindowEnd: Math.max(get().queueWindowEnd, computeWindowEnd(nextIndex, queue.length)),
         isPlaying: true,
       });
     } else if ((repeatMode === 'all' || get().queueSource?.type === 'favorites' || get().queueSource?.type === 'playlist') && queue.length > 0) {
@@ -600,6 +682,7 @@ export const usePlayerStore = create<PlayerState>()(
       set({
         currentIndex: 0,
         currentTrack: firstTrack,
+        queueWindowEnd: computeWindowEnd(0, queue.length),
         isPlaying: true,
       });
     } else if (isAutoplayEnabled && currentTrack) {
@@ -621,6 +704,7 @@ export const usePlayerStore = create<PlayerState>()(
           set({
             currentIndex: nextIdx,
             currentTrack: updatedQueue[nextIdx],
+            queueWindowEnd: Math.max(get().queueWindowEnd, computeWindowEnd(nextIdx, updatedQueue.length)),
             isPlaying: true,
           });
         }
@@ -661,13 +745,36 @@ export const usePlayerStore = create<PlayerState>()(
 
   prevTrack: () => {
     const { queue, currentIndex } = get();
+    const isOffline = useOfflineModeStore.getState().effectiveOfflineMode;
     if (currentIndex > 0) {
-      const prevIndex = currentIndex - 1;
+      let prevIndex = currentIndex - 1;
+      if (isOffline) {
+        const localOpts = {
+          downloadedIds: getDownloadedTracksSnapshot(),
+          downloadedFlacs: useDownloadProgressStore.getState().downloadedFlacs,
+          localTrackIds: new Set(
+            useLocalMusicStore.getState().tracks.map((t) => getTrackId(t)).filter(Boolean)
+          ),
+        };
+        prevIndex = -1;
+        for (let i = currentIndex - 1; i >= 0; i--) {
+          if (isTrackLocallyPlayable(queue[i], localOpts)) {
+            prevIndex = i;
+            break;
+          }
+        }
+        if (prevIndex < 0) {
+          set({ isPlaying: false });
+          return;
+        }
+      }
       const prevTrack = queue[prevIndex];
       set({
         currentIndex: prevIndex,
         currentTrack: prevTrack,
+        queueWindowEnd: computeWindowEnd(prevIndex, queue.length),
         isPlaying: true,
+        verifiedAudioTelemetry: null,
       });
     }
   },
@@ -682,6 +789,7 @@ export const usePlayerStore = create<PlayerState>()(
       set({
         currentIndex: index,
         currentTrack: queue[index],
+        queueWindowEnd: computeWindowEnd(index, queue.length),
         isPlaying: true,
       });
     }
@@ -707,11 +815,13 @@ export const usePlayerStore = create<PlayerState>()(
       newCurrentIndex = newQueue[index] ? index : Math.max(0, index - 1);
     }
 
+    const resolvedIndex = newQueue.length === 0 ? -1 : newCurrentIndex;
     set({
       queue: newQueue,
       originalQueue: newOriginal,
-      currentIndex: newQueue.length === 0 ? -1 : newCurrentIndex,
+      currentIndex: resolvedIndex,
       currentTrack: newCurrentTrack,
+      queueWindowEnd: computeWindowEnd(Math.max(0, resolvedIndex), newQueue.length),
     });
   },
 
@@ -795,6 +905,7 @@ export const usePlayerStore = create<PlayerState>()(
       queue: currentTrack ? [currentTrack] : [],
       originalQueue: currentTrack ? [currentTrack] : [],
       currentIndex: currentTrack ? 0 : -1,
+      queueWindowEnd: currentTrack ? 0 : -1,
     });
   },
 
@@ -802,36 +913,45 @@ export const usePlayerStore = create<PlayerState>()(
     const { isShuffle, queue, originalQueue, currentTrack, currentIndex } = get();
     if (!currentTrack || queue.length === 0) return;
 
-    const currentTrackId = getTrackId(currentTrack);
-
     if (isShuffle) {
-      // Turn OFF shuffle: restore original un-shuffled queue and match currentTrack
-      const newIndex = originalQueue.findIndex((t) => {
-        if (currentTrackId && getTrackId(t) === currentTrackId) return true;
-        return t.title === currentTrack.title && t.artist === currentTrack.artist;
-      });
+      // Turn OFF shuffle: restore original context order without dropping remaining user-queued tracks
+      const restored = restoreOriginalQueueOrder(originalQueue, currentTrack);
       set({
         isShuffle: false,
-        queue: [...originalQueue],
-        currentIndex: newIndex !== -1 ? newIndex : 0,
+        queue: restored.queue,
+        currentIndex: restored.currentIndex,
+        currentTrack: restored.queue[restored.currentIndex] || currentTrack,
+        queueWindowEnd: computeWindowEnd(restored.currentIndex, restored.queue.length),
       });
     } else {
-      // Turn ON shuffle: keep current track at index 0, randomize upcoming tracks (Fisher-Yates)
-      const curIdx = currentIndex >= 0 && currentIndex < queue.length ? currentIndex : queue.findIndex((t) => getTrackId(t) === currentTrackId);
-      const active = curIdx >= 0 ? queue[curIdx] : currentTrack;
-      const remaining = queue.filter((_, idx) => idx !== curIdx);
-      for (let i = remaining.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        [remaining[i], remaining[j]] = [remaining[j], remaining[i]];
-      }
-
+      // Turn ON shuffle: context/autoplay tracks shuffle in place; user-queued tracks stay pinned after current
+      const active = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : currentTrack;
+      const nextQueue = shuffleQueuePreservingUserQueue(queue, currentIndex, currentTrack);
       set({
         isShuffle: true,
-        queue: [active, ...remaining],
+        queue: nextQueue,
         currentIndex: 0,
         currentTrack: active,
+        queueWindowEnd: computeWindowEnd(0, nextQueue.length),
       });
     }
+  },
+
+  reshuffleQueue: () => {
+    const { isShuffle, queue, currentTrack, currentIndex } = get();
+    if (!currentTrack || queue.length === 0) return;
+    if (!isShuffle) {
+      get().toggleShuffle();
+      return;
+    }
+    const active = currentIndex >= 0 && currentIndex < queue.length ? queue[currentIndex] : currentTrack;
+    const nextQueue = shuffleQueuePreservingUserQueue(queue, currentIndex, currentTrack);
+    set({
+      queue: nextQueue,
+      currentIndex: 0,
+      currentTrack: active,
+      queueWindowEnd: computeWindowEnd(0, nextQueue.length),
+    });
   },
 
   toggleRepeatMode: () => {
@@ -851,19 +971,37 @@ export const usePlayerStore = create<PlayerState>()(
     if (!newTracks || newTracks.length === 0) return;
 
     set((state) => {
-      const existingIds = new Set(state.queue.map(getTrackId));
+      const existingIds = new Set(state.queue.map(getTrackId).filter(Boolean));
+      const existingKeys = new Set(
+        state.queue
+          .map((t) => `${getNormalizedTitleKey(t.title || '')}::${getPrimaryArtistKey(t.artist || '')}`)
+          .filter((k) => !k.startsWith('::'))
+      );
       const taggedAutoplay = newTracks
         .filter((t) => {
           const id = getTrackId(t);
-          return id && !existingIds.has(id);
+          if (!id || existingIds.has(id)) return false;
+          const key = `${getNormalizedTitleKey(t.title || '')}::${getPrimaryArtistKey(t.artist || '')}`;
+          if (key !== '::' && existingKeys.has(key)) return false;
+          existingIds.add(id);
+          if (key !== '::') existingKeys.add(key);
+          return true;
         })
-        .map((t) => ({ ...t, isAutoplay: true }));
+        .map((t) => ({ ...t, isAutoplay: true, isUserQueued: false, queueOrigin: 'autoplay' as const }));
 
       if (taggedAutoplay.length === 0) return state;
 
+      const nextQueue = [...state.queue, ...taggedAutoplay];
+      const nextOriginal = [...state.originalQueue, ...taggedAutoplay];
+      const shouldExtend =
+        state.currentIndex >= 0 &&
+        countMaterializedAhead(state.currentIndex, state.queue.length, state.queueWindowEnd) <= LOW_WATER;
       return {
-        queue: [...state.queue, ...taggedAutoplay],
-        originalQueue: [...state.originalQueue, ...taggedAutoplay],
+        queue: nextQueue,
+        originalQueue: nextOriginal,
+        queueWindowEnd: shouldExtend
+          ? computeWindowEnd(state.currentIndex, nextQueue.length)
+          : state.queueWindowEnd,
       };
     });
   },
@@ -887,6 +1025,7 @@ export const usePlayerStore = create<PlayerState>()(
         queue: nextQueue,
         originalQueue: nextQueue,
         autoplaySessionId: (state.autoplaySessionId || 0) + 1,
+        queueWindowEnd: computeWindowEnd(Math.max(0, state.currentIndex), nextQueue.length),
       };
     });
   },
@@ -904,9 +1043,21 @@ export const usePlayerStore = create<PlayerState>()(
         (t) => getTrackId(t) === currentTrackId
       );
 
+      let nextOriginal = state.originalQueue;
+      if (!state.isShuffle) {
+        const copy = [...state.originalQueue];
+        const [removedOriginal] = copy.splice(startIndex, 1);
+        if (removedOriginal) {
+          copy.splice(endIndex, 0, removedOriginal);
+          nextOriginal = copy;
+        }
+      }
+
       return {
         queue: result,
+        originalQueue: nextOriginal,
         currentIndex: newIndex !== -1 ? newIndex : state.currentIndex,
+        queueWindowEnd: Math.max(state.queueWindowEnd, computeWindowEnd(Math.max(0, newIndex !== -1 ? newIndex : state.currentIndex), result.length)),
       };
     });
   },
@@ -932,7 +1083,7 @@ export const usePlayerStore = create<PlayerState>()(
     });
   },
   cycleTransitionMode: () => {
-    const order: TransitionMode[] = ['osmosis', 'timed', 'off'];
+    const order: TransitionMode[] = ['solstice', 'osmosis', 'timed', 'off'];
     const cur = get().transitionMode;
     const next = order[(order.indexOf(cur) + 1) % order.length];
     get().setTransitionMode(next);
@@ -987,6 +1138,18 @@ export const usePlayerStore = create<PlayerState>()(
         }
       } catch {}
       return { isLoudnessNormalizationEnabled: enabled };
+    }),
+  ensureQueueWindow: () =>
+    set((state) => {
+      const { queue, currentIndex, queueWindowEnd } = state;
+      if (queue.length === 0 || currentIndex < 0) return state;
+      if (shouldRefillWindow(currentIndex, queue.length, queueWindowEnd)) {
+        return { queueWindowEnd: computeWindowEnd(currentIndex, queue.length) };
+      }
+      if (queueWindowEnd < currentIndex) {
+        return { queueWindowEnd: computeWindowEnd(currentIndex, queue.length) };
+      }
+      return state;
     }),
   setIsQueueOpen: (open: boolean) => set({ isQueueOpen: open }),
   toggleQueue: () => set((state) => ({ isQueueOpen: !state.isQueueOpen })),

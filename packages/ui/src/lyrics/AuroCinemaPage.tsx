@@ -29,6 +29,7 @@ import { useLyricsStyleStore } from './useLyricsStyleStore';
 import { LyricStylePicker } from './LyricStylePicker';
 import { getLyricStyle } from './styles';
 import { parseTimelineFromLrc, getPlaybackSnapshot } from './wordTimeline';
+import { BackingVocals, InstrumentalGapDots } from './KaraokeLineContent';
 import { getHighResArtworkUrl, getArtworkFallbackUrl, fetchHighResCoverArt } from '../lib/artworkUtils';
 import { AuroEdgeCanvas } from '../components/auro/AuroEdgeCanvas';
 import { AuroControlPopover } from '../components/auro/AuroControlPopover';
@@ -86,6 +87,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
   const {
     isIdleScreensaverActive,
     setIsIdleScreensaverActive,
+    isQueuePanelOpen,
   } = useUIStore();
 
   const {
@@ -501,7 +503,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
       </div>
 
       {/* 4. Main 2-Zone Widescreen Stage */}
-      <div className="relative z-[105] flex-1 flex w-full h-full min-h-0 flex-row items-center p-8 md:p-14 overflow-hidden">
+      <div className={`relative z-[105] flex-1 flex w-full h-full min-h-0 flex-row items-center p-8 md:p-14 overflow-hidden ${isQueuePanelOpen ? 'melo-queue-host' : ''}`}>
         {/* ── LEFT SIDE PANEL: Album Art + Essential Controls (~28%, collapses smoothly for Pure Stage) ── */}
         <div
           aria-hidden={hideLeftPanel}
@@ -639,7 +641,7 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
 
         {/* ── RIGHT MAIN STAGE: Big Animated Lyric Visualizer (~72%, expands to 100% when player hidden) ── */}
         <div
-          className="flex-1 h-full flex items-center justify-center overflow-hidden p-4 relative"
+          className="flex-1 h-full flex flex-col items-center justify-center overflow-hidden p-4 relative"
           style={
             !blackoutMode
               ? {
@@ -648,17 +650,49 @@ export const AuroCinemaPage: React.FC<AuroCinemaPageProps> = ({
               : undefined
           }
         >
-          <StyleComponent
-            timeline={timeline}
-            currentTimeRef={currentTimeRef}
-            activeSnapshot={snapshot}
-            onSeek={seek}
-            showIcons={styleDef.showIcons}
-            trackTitle={currentTrack?.title}
-            trackArtist={currentTrack?.artist}
-            trackAlbum={currentTrack?.album}
-            spiderManEra={getSpiderManEra(currentTrack?.title, currentTrack?.artist, currentTrack?.album)}
-          />
+          <div
+            className={`w-full flex-1 min-h-0 flex items-center justify-center transition-transform duration-500 ease-out ${
+              snapshot.activeLine?.align === 'right'
+                ? 'translate-x-[3%]'
+                : snapshot.activeLine?.align === 'left'
+                ? '-translate-x-[3%]'
+                : 'translate-x-0'
+            }`}
+            data-duet-align={snapshot.activeLine?.align || 'center'}
+          >
+            <StyleComponent
+              timeline={timeline}
+              currentTimeRef={currentTimeRef}
+              activeSnapshot={snapshot}
+              onSeek={seek}
+              showIcons={styleDef.showIcons}
+              trackTitle={currentTrack?.title}
+              trackArtist={currentTrack?.artist}
+              trackAlbum={currentTrack?.album}
+              spiderManEra={getSpiderManEra(currentTrack?.title, currentTrack?.artist, currentTrack?.album)}
+            />
+          </div>
+
+          {/* Monochrome Cinema Mode overlays: instrumental gap dots + stacked backing vocal sub-lines */}
+          {(snapshot.isInstrumental || (snapshot.activeLine?.bg && snapshot.activeLine.bg.length > 0)) && (
+            <div className="w-full max-w-3xl shrink-0 flex flex-col items-center gap-1.5 pb-2 pointer-events-none select-none z-20">
+              {snapshot.isInstrumental && (
+                <InstrumentalGapDots
+                  active
+                  compact
+                  progress={snapshot.gapProgress}
+                  className="text-white/80"
+                />
+              )}
+              {snapshot.activeLine?.bg && snapshot.activeLine.bg.length > 0 && (
+                <BackingVocals
+                  lines={snapshot.activeLine.bg}
+                  align={snapshot.activeLine.align || 'center'}
+                  className="text-xl md:text-2xl text-white/90"
+                />
+              )}
+            </div>
+          )}
         </div>
       </div>
 

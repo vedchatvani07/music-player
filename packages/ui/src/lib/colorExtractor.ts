@@ -273,20 +273,25 @@ export function extractAlbumColors(imageUrl?: string | null): Promise<[string, s
   const cached = colorCache.get(imageUrl);
   if (cached) return cached;
 
+  let cacheable = true;
   const task = new Promise<[string, string]>((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
     let settled = false;
 
-    const finish = (colors: [string, string]) => {
+    const finish = (colors: [string, string], fromSuccess: boolean) => {
       if (settled) return;
       settled = true;
+      if (!fromSuccess) {
+        cacheable = false;
+        colorCache.delete(imageUrl);
+      }
       resolve(colors);
     };
 
     const timer = setTimeout(() => {
       fetchImageViaTauri(imageUrl).then((tauriColors) => {
-        finish(tauriColors || NEUTRAL_FALLBACK_COLORS);
+        finish(tauriColors || NEUTRAL_FALLBACK_COLORS, Boolean(tauriColors));
       });
     }, 2500);
 
@@ -294,11 +299,11 @@ export function extractAlbumColors(imageUrl?: string | null): Promise<[string, s
       clearTimeout(timer);
       const sampled = sampleLoadedImage(img);
       if (sampled) {
-        finish(sampled);
+        finish(sampled, true);
       } else {
         // Canvas tainted by CORS: retry through Tauri HTTP blob
         fetchImageViaTauri(imageUrl).then((tauriColors) => {
-          finish(tauriColors || NEUTRAL_FALLBACK_COLORS);
+          finish(tauriColors || NEUTRAL_FALLBACK_COLORS, Boolean(tauriColors));
         });
       }
     };
@@ -306,17 +311,19 @@ export function extractAlbumColors(imageUrl?: string | null): Promise<[string, s
     img.onerror = () => {
       clearTimeout(timer);
       fetchImageViaTauri(imageUrl).then((tauriColors) => {
-        finish(tauriColors || NEUTRAL_FALLBACK_COLORS);
+        finish(tauriColors || NEUTRAL_FALLBACK_COLORS, Boolean(tauriColors));
       });
     };
 
     img.src = imageUrl;
   });
 
-  if (colorCache.size > 150) {
-    const firstKey = colorCache.keys().next().value;
-    if (firstKey) colorCache.delete(firstKey);
+  if (cacheable) {
+    if (colorCache.size > 150) {
+      const firstKey = colorCache.keys().next().value;
+      if (firstKey) colorCache.delete(firstKey);
+    }
+    colorCache.set(imageUrl, task);
   }
-  colorCache.set(imageUrl, task);
   return task;
 }

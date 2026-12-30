@@ -12,6 +12,7 @@ import '../core/utils/track_normalization.dart';
 import '../data/db/app_database.dart';
 import '../data/models/download_item.dart';
 import '../data/models/track.dart';
+import 'melo_shell.dart';
 import '../features/jam/wavelength_sheet.dart';
 import '../features/player/audio_effects_sheet.dart';
 import '../features/player/audio_source_sheet.dart';
@@ -78,6 +79,8 @@ Future<void> showTrackOptionsSheet(
   Track track, {
   VoidCallback? onHidden,
   VoidCallback? onRemoveFromPlaylist,
+  VoidCallback? onWrongLanguage,
+  VoidCallback? onDiscoveryNotInterested,
   bool showBackdropOption = false,
   bool showAudioSourceOption = false,
   bool showShareCardOption = false,
@@ -87,6 +90,9 @@ Future<void> showTrackOptionsSheet(
   return showModalBottomSheet<void>(
     context: context,
     useRootNavigator: true,
+    useSafeArea: true,
+    isDismissible: true,
+    enableDrag: true,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
     builder: (sheetContext) {
@@ -96,6 +102,8 @@ Future<void> showTrackOptionsSheet(
         hostContext: context,
         onHidden: onHidden,
         onRemoveFromPlaylist: onRemoveFromPlaylist,
+        onWrongLanguage: onWrongLanguage,
+        onDiscoveryNotInterested: onDiscoveryNotInterested,
         showBackdropOption: showBackdropOption,
         showAudioSourceOption: showAudioSourceOption,
         showShareCardOption: showShareCardOption,
@@ -113,6 +121,8 @@ class TrackOptionsSheet extends ConsumerStatefulWidget {
     this.parentMessenger,
     this.onHidden,
     this.onRemoveFromPlaylist,
+    this.onWrongLanguage,
+    this.onDiscoveryNotInterested,
     this.showBackdropOption = false,
     this.showAudioSourceOption = false,
     this.showShareCardOption = false,
@@ -124,6 +134,8 @@ class TrackOptionsSheet extends ConsumerStatefulWidget {
   final ScaffoldMessengerState? parentMessenger;
   final VoidCallback? onHidden;
   final VoidCallback? onRemoveFromPlaylist;
+  final VoidCallback? onWrongLanguage;
+  final VoidCallback? onDiscoveryNotInterested;
   final bool showBackdropOption;
   final bool showAudioSourceOption;
   final bool showShareCardOption;
@@ -136,11 +148,7 @@ class TrackOptionsSheet extends ConsumerStatefulWidget {
 class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
 
   void _showNotice(String text) {
-    final messenger = widget.parentMessenger;
-    if (messenger == null) return;
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+    showMeloNotice(widget.parentMessenger, text);
   }
 
   void _showNotInterestedSnackBar() {
@@ -151,53 +159,59 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
     final libraryDao = ref.read(libraryDaoProvider);
     final normKey = normalizedTrackKey(widget.track);
 
-    messenger
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          duration: const Duration(seconds: 6),
-          content: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  'Hidden from recommendations',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                ),
+    messenger.hideCurrentSnackBar();
+    final controller = messenger.showSnackBar(
+      SnackBar(
+        duration: const Duration(milliseconds: 3500),
+        dismissDirection: DismissDirection.down,
+        content: Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Hidden from recommendations',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
               ),
-              TextButton(
-                onPressed: () {
-                  messenger.hideCurrentSnackBar();
-                  unawaited(libraryDao.hideArtist(widget.track.artist));
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 32),
-                ),
-                child: Text(
-                  'Also hide $shortArtist',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
+            ),
+            TextButton(
+              onPressed: () {
+                messenger.hideCurrentSnackBar();
+                unawaited(libraryDao.hideArtist(widget.track.artist));
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
               ),
-              TextButton(
-                onPressed: () {
-                  messenger.hideCurrentSnackBar();
-                  unawaited(libraryDao.unhideTrack(widget.track.id, normKey));
-                  unawaited(libraryDao.unhideArtist(widget.track.artist));
-                },
-                style: TextButton.styleFrom(
-                  foregroundColor: OledTokens.statusSuccess,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  minimumSize: const Size(0, 32),
-                ),
-                child: const Text('Undo'),
+              child: Text(
+                'Also hide $shortArtist',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
               ),
-            ],
-          ),
+            ),
+            TextButton(
+              onPressed: () {
+                messenger.hideCurrentSnackBar();
+                unawaited(libraryDao.unhideTrack(widget.track.id, normKey));
+                unawaited(libraryDao.unhideArtist(widget.track.artist));
+              },
+              style: TextButton.styleFrom(
+                foregroundColor: OledTokens.statusSuccess,
+                padding: const EdgeInsets.symmetric(horizontal: 8),
+                minimumSize: const Size(0, 32),
+              ),
+              child: const Text('Undo'),
+            ),
+          ],
         ),
-      );
+      ),
+    );
+    final autoTimer = Timer(const Duration(milliseconds: 3500), () {
+      try {
+        controller.close();
+      } catch (_) {}
+    });
+    unawaited(controller.closed.whenComplete(autoTimer.cancel));
   }
 
   @override
@@ -221,33 +235,46 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
       ),
     );
 
-    return Container(
-      decoration: BoxDecoration(
-        color: OledTokens.obsidianSurface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border(
-          top: BorderSide(
-            color: Colors.white.withValues(alpha: 0.10),
-            width: 1,
+    return DraggableScrollableSheet(
+      expand: false,
+      initialChildSize: 0.72,
+      minChildSize: 0.25,
+      maxChildSize: 0.90,
+      snap: true,
+      snapSizes: const [0.72],
+      shouldCloseOnMinExtent: true,
+      builder: (sheetCtx, scrollController) {
+        return Container(
+          decoration: BoxDecoration(
+            color: OledTokens.obsidianSurface,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            border: Border(
+              top: BorderSide(
+                color: Colors.white.withValues(alpha: 0.10),
+                width: 1,
+              ),
+            ),
           ),
-        ),
-      ),
-      child: SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Container(
-                  width: 36,
-                  height: 4,
-                  margin: const EdgeInsets.only(bottom: 14),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(OledTokens.radiusPill),
+          child: SafeArea(
+            top: false,
+            child: Material(
+              type: MaterialType.transparency,
+              child: SingleChildScrollView(
+                controller: scrollController,
+                physics: const ClampingScrollPhysics(),
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                Center(
+                  child: Container(
+                    width: 36,
+                    height: 4,
+                    margin: const EdgeInsets.only(bottom: 14),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(OledTokens.radiusPill),
+                    ),
                   ),
                 ),
                 Row(
@@ -398,11 +425,11 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
                     Navigator.of(context).pop();
                     if (widget.hostContext.mounted) {
                       unawaited(
-                        _showAddToPlaylistSheet(
+                        showAddToPlaylistSheet(
                           widget.hostContext,
                           ref,
                           track,
-                          widget.parentMessenger,
+                          messenger: widget.parentMessenger,
                         ),
                       );
                     }
@@ -695,50 +722,82 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
                       Navigator.of(context).pop();
                     }
                     if (messenger != null) {
-                      messenger
-                        ..hideCurrentSnackBar()
-                        ..showSnackBar(
-                          SnackBar(
-                            duration: const Duration(seconds: 6),
-                            content: Row(
-                              children: [
-                                const Expanded(
-                                  child: Text(
-                                    'Got it — showing less like this',
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
+                      messenger.hideCurrentSnackBar();
+                      final controller = messenger.showSnackBar(
+                        SnackBar(
+                          duration: const Duration(milliseconds: 3500),
+                          dismissDirection: DismissDirection.down,
+                          content: Row(
+                            children: [
+                              const Expanded(
+                                child: Text(
+                                  'Got it — showing less like this',
+                                  maxLines: 2,
+                                  overflow: TextOverflow.ellipsis,
                                 ),
-                                TextButton(
-                                  onPressed: () {
-                                    messenger.hideCurrentSnackBar();
-                                    unawaited(
-                                      engine.undoLessLikeThis(track),
-                                    );
-                                    unawaited(
-                                      libraryDao.unhideTrack(
-                                        track.id,
-                                        normalizedTrackKey(track),
-                                      ),
-                                    );
-                                    ref.invalidate(homeFeedProvider);
-                                  },
-                                  style: TextButton.styleFrom(
-                                    foregroundColor: OledTokens.statusSuccess,
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 8,
+                              ),
+                              TextButton(
+                                onPressed: () {
+                                  messenger.hideCurrentSnackBar();
+                                  unawaited(
+                                    engine.undoLessLikeThis(track),
+                                  );
+                                  unawaited(
+                                    libraryDao.unhideTrack(
+                                      track.id,
+                                      normalizedTrackKey(track),
                                     ),
-                                    minimumSize: const Size(0, 32),
+                                  );
+                                  ref.invalidate(homeFeedProvider);
+                                },
+                                style: TextButton.styleFrom(
+                                  foregroundColor: OledTokens.statusSuccess,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
                                   ),
-                                  child: const Text('Undo'),
+                                  minimumSize: const Size(0, 32),
                                 ),
-                              ],
-                            ),
+                                child: const Text('Undo'),
+                              ),
+                            ],
                           ),
-                        );
+                        ),
+                      );
+                      final autoTimer = Timer(
+                        const Duration(milliseconds: 3500),
+                        () {
+                          try {
+                            controller.close();
+                          } catch (_) {}
+                        },
+                      );
+                      unawaited(
+                        controller.closed.whenComplete(autoTimer.cancel),
+                      );
                     }
                   },
                 ),
+                if (widget.onWrongLanguage != null)
+                  ListTile(
+                    key: const Key('track_option_wrong_language'),
+                    leading: const Icon(
+                      Icons.translate_rounded,
+                      color: OledTokens.textSecondary,
+                    ),
+                    title: const Text(
+                      'Wrong Language / Hide',
+                      style: OledTokens.trackTitle,
+                    ),
+                    subtitle: const Text(
+                      'Hide from Discovery and tune language filter',
+                      style: OledTokens.trackSubtitle,
+                    ),
+                    onTap: () {
+                      HapticFeedback.selectionClick();
+                      Navigator.of(context).pop();
+                      widget.onWrongLanguage?.call();
+                    },
+                  ),
                 ListTile(
                   key: const Key('track_option_not_interested'),
                   leading: const Icon(
@@ -755,6 +814,12 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
                   ),
                   onTap: () async {
                     HapticFeedback.selectionClick();
+                    final discoveryCb = widget.onDiscoveryNotInterested;
+                    if (discoveryCb != null) {
+                      Navigator.of(context).pop();
+                      discoveryCb();
+                      return;
+                    }
                     await ref.read(libraryDaoProvider).hideTrack(track);
                     widget.onHidden?.call();
                     await ref
@@ -766,21 +831,26 @@ class _TrackOptionsSheetState extends ConsumerState<TrackOptionsSheet> {
                     _showNotInterestedSnackBar();
                   },
                 ),
-              ],
+                  ],
+                ),
+              ),
             ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-Future<void> _showAddToPlaylistSheet(
+/// Opens the single shared Add-to-Playlist bottom sheet cleanly above any shell
+/// navigation chrome via the root navigator.
+Future<void> showAddToPlaylistSheet(
   BuildContext context,
   WidgetRef ref,
-  Track track,
+  Track track, {
   ScaffoldMessengerState? messenger,
-) {
+}) {
+  final effectiveMessenger = messenger ?? ScaffoldMessenger.maybeOf(context);
   return showModalBottomSheet<void>(
     context: context,
     useRootNavigator: true,
@@ -789,7 +859,7 @@ Future<void> _showAddToPlaylistSheet(
     builder: (sheetContext) {
       return _AddToPlaylistSheet(
         track: track,
-        messenger: messenger,
+        messenger: effectiveMessenger,
       );
     },
   );
@@ -834,9 +904,7 @@ class _AddToPlaylistSheetState extends ConsumerState<_AddToPlaylistSheet> {
       track: widget.track,
     );
     if (mounted) Navigator.of(context).pop();
-    widget.messenger
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text('Added to "$name"')));
+    showMeloNotice(widget.messenger, 'Added to "$name"');
   }
 
   @override
@@ -929,6 +997,62 @@ class _AddToPlaylistSheetState extends ConsumerState<_AddToPlaylistSheet> {
                           ),
                           title: Text(pl.name, style: OledTokens.trackTitle),
                           onTap: () async {
+                            final existingTracks = await dao.getPlaylistTracks(
+                              pl.id,
+                            );
+                            final targetNormKey = canonicalTrackLookupKey(
+                              widget.track.title,
+                              widget.track.artist,
+                            );
+                            final isDuplicate = existingTracks.any(
+                              (t) =>
+                                  t.id == widget.track.id ||
+                                  (targetNormKey.isNotEmpty &&
+                                      canonicalTrackLookupKey(
+                                            t.title,
+                                            t.artist,
+                                          ) ==
+                                          targetNormKey),
+                            );
+                            if (isDuplicate) {
+                              if (!context.mounted) return;
+                              final addAnyway = await showDialog<bool>(
+                                context: context,
+                                builder: (dialogCtx) => AlertDialog(
+                                  backgroundColor: OledTokens.obsidianSurface,
+                                  title: const Text(
+                                    'Already in playlist',
+                                    style: OledTokens.sectionHeader,
+                                  ),
+                                  content: Text(
+                                    '"${widget.track.title}" is already in "${pl.name}". Do you want to add it again?',
+                                    style: OledTokens.trackSubtitle,
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () =>
+                                          Navigator.of(dialogCtx).pop(false),
+                                      child: const Text(
+                                        'Cancel',
+                                        style: TextStyle(
+                                          color: OledTokens.textSecondary,
+                                        ),
+                                      ),
+                                    ),
+                                    FilledButton(
+                                      onPressed: () =>
+                                          Navigator.of(dialogCtx).pop(true),
+                                      style: FilledButton.styleFrom(
+                                        backgroundColor: Colors.white,
+                                        foregroundColor: OledTokens.oledBlack,
+                                      ),
+                                      child: const Text('Add Anyway'),
+                                    ),
+                                  ],
+                                ),
+                              );
+                              if (addAnyway != true) return;
+                            }
                             await dao.ensureTrackAndAddToPlaylist(
                               playlistId: pl.id,
                               track: widget.track,
@@ -989,11 +1113,10 @@ class _AddToPlaylistSheetState extends ConsumerState<_AddToPlaylistSheet> {
                             if (context.mounted) {
                               Navigator.of(context).pop();
                             }
-                            widget.messenger
-                              ?..hideCurrentSnackBar()
-                              ..showSnackBar(
-                                SnackBar(content: Text('Added to "${pl.name}"')),
-                              );
+                            showMeloNotice(
+                              widget.messenger,
+                              'Added to "${pl.name}"',
+                            );
                           },
                         );
                       },

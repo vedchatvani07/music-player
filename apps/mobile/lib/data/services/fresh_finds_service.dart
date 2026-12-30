@@ -15,6 +15,8 @@ import '../lyrics/lyrics_normalizer.dart';
 import '../models/track.dart';
 import '../providers/innertube_provider.dart';
 import '../providers/jiosaavn_provider.dart';
+import 'discovery_language_guard.dart';
+import 'release_year_cache.dart';
 
 enum FreshFindsGenre {
   mix('Mix'),
@@ -101,6 +103,7 @@ class FreshFindsStateResult {
     required this.activeLanguage,
     required this.availableGenres,
     required this.activeGenre,
+    this.usedStaleFallback = false,
   });
 
   final List<Track> tracks;
@@ -109,6 +112,9 @@ class FreshFindsStateResult {
   final String activeLanguage;
   final List<FreshFindsGenre> availableGenres;
   final FreshFindsGenre activeGenre;
+
+  /// True when a refresh failed and the previous shelf was kept.
+  final bool usedStaleFallback;
 }
 
 /// Complete local Fresh Finds discovery engine driven strictly by onboarding
@@ -163,6 +169,36 @@ class FreshFindsService {
     r'\b(?:slowed|reverb|8d|16d|remix|mashup|lofi|lo-fi|cover|nightcore|sped\s*up|karaoke|ringtone|jukebox|1\s*hour|live\s+at|unplugged|full\s+video|teaser|trailer)\b',
     caseSensitive: false,
   );
+
+  /// Strict Old Songs remake markers. Any hit rejects the candidate.
+  static final RegExp _oldRemakeMarkerRegex = RegExp(
+    r'\b(?:lofi|lo-fi|slowed|reverb|recreated|reprise|unplugged|cover|remix|mashup|2\.0|reloaded|tribute|chillout|sped\s*up|8d\s*audio|acoustic\s+version)\b',
+    caseSensitive: false,
+  );
+
+  /// Any modern year in a title or album string rejects Old Songs candidates.
+  static final RegExp _modernYearInTextRegex = RegExp(
+    r'\b(20[0-2]\d)\b',
+  );
+
+  /// Pure text pre-filter for Old Songs. Rejects modern remakes and modern
+  /// years in title/album before any year lookup runs.
+  static bool passesOldSongsTextFilter(Track track) {
+    final title = track.title.trim();
+    final album = track.album?.trim() ?? '';
+    final artist = track.artist.trim();
+    if (title.isEmpty) return false;
+    if (_oldRemakeMarkerRegex.hasMatch(title) ||
+        _oldRemakeMarkerRegex.hasMatch(album) ||
+        _oldRemakeMarkerRegex.hasMatch(artist)) {
+      return false;
+    }
+    if (_modernYearInTextRegex.hasMatch(title) ||
+        _modernYearInTextRegex.hasMatch(album)) {
+      return false;
+    }
+    return true;
+  }
 
   final LibraryDao _libraryDao;
   final DownloadsDao _downloadsDao;
@@ -331,9 +367,30 @@ class FreshFindsService {
 
   /// Rejects regional leaks under English mode (Indic scripts, JioSaavn, or
   /// Bollywood/South-Asian artist/label signals).
+  static DiscoveryLanguage _toDiscoveryLanguage(String normalizedLanguage) {
+    return switch (normalizedLanguage.trim().toLowerCase()) {
+      'hindi' => DiscoveryLanguage.hindi,
+      'english' => DiscoveryLanguage.english,
+      'punjabi' => DiscoveryLanguage.punjabi,
+      'instrumental' => DiscoveryLanguage.instrumental,
+      _ => DiscoveryLanguage.any,
+    };
+  }
+
   static bool matchesLanguageConstraint(Track track, String targetLanguage) {
     if (targetLanguage == 'All') return true;
     final norm = normalizeLanguageName(targetLanguage);
+    final dial = _toDiscoveryLanguage(norm);
+    if (dial != DiscoveryLanguage.any) {
+      final verdict = DiscoveryLanguageGuard.classify(track);
+      if (!DiscoveryLanguageGuard.allows(
+        selected: dial,
+        verdict: verdict,
+        track: track,
+      )) {
+        return false;
+      }
+    }
     if (norm == 'English') {
       if (track.source.toLowerCase() == 'jiosaavn') return false;
       if (_indicScriptRegex.hasMatch(track.title) ||
@@ -540,6 +597,25 @@ class FreshFindsService {
     final cacheKey =
         'fresh_finds_v3_${activeLanguage.toLowerCase()}_${activeGenre.name}';
 
+    List<Track> pruneCached(List<Track> cached) {
+      return cached
+          .where((t) => !exclusions.isHardExcluded(t))
+          .where(
+            (t) =>
+                activeLanguage == 'All' ||
+                matchesLanguageConstraint(t, activeLanguage),
+          )
+          .where(
+            (t) =>
+                activeGenre != FreshFindsGenre.old ||
+                (passesOldSongsTextFilter(t) &&
+                    (t.releaseYear == null ||
+                        (t.releaseYear! >= 1950 && t.releaseYear! <= 1999))),
+          )
+          .toList(growable: false);
+    }
+
+    List<Track>? previousCached;
     if (!effectiveForceRefresh) {
       final memEntry = _memoryCache[cacheKey];
       final nowMs = _clock().millisecondsSinceEpoch;
@@ -548,14 +624,8 @@ class FreshFindsService {
           ? memEntry.tracks
           : (prefs != null ? _readCachedList(prefs, cacheKey) : null);
       if (cached != null && cached.isNotEmpty) {
-        final pruned = cached
-            .where((t) => !exclusions.isHardExcluded(t))
-            .where(
-              (t) =>
-                  activeLanguage == 'All' ||
-                  matchesLanguageConstraint(t, activeLanguage),
-            )
-            .toList(growable: false);
+        final pruned = pruneCached(cached);
+        previousCached = pruned;
         _memoryCache[cacheKey] = (ts: nowMs, tracks: pruned);
         if (pruned.length >= 6) {
           return FreshFindsStateResult(
@@ -567,6 +637,15 @@ class FreshFindsService {
             activeGenre: activeGenre,
           );
         }
+      }
+    } else {
+      // A forced refresh keeps the last shelf as a stale fallback so a
+      // transient network failure never wipes good results.
+      final raw = prefs != null
+          ? _readCachedList(prefs, cacheKey, ignoreTtl: true)
+          : null;
+      if (raw != null && raw.isNotEmpty) {
+        previousCached = pruneCached(raw);
       }
     }
 
@@ -601,13 +680,110 @@ class FreshFindsService {
       }),
     );
 
-    final assembled = _mergeAndBalanceBuckets(
+    final combinedBuckets = <String, List<Track>>{
+      for (final lang in targetLanguages)
+        lang: List<Track>.from(bucketsByLanguage[lang] ?? const <Track>[]),
+    };
+
+    var assembled = _mergeAndBalanceBuckets(
       targetLanguages: targetLanguages,
-      bucketsByLanguage: bucketsByLanguage,
+      bucketsByLanguage: combinedBuckets,
       exclusions: exclusions,
       ringSeen: ringSeen,
       limit: 12,
+      relaxLevel: 0,
     );
+
+    // Pass 2: broaden discovery automatically when strict queries are sparse.
+    if (assembled.length < 4 && !(cancelToken?.isCancelled ?? false)) {
+      final broadBuckets = <String, List<Track>>{};
+      await Future.wait(
+        targetLanguages.map((lang) async {
+          if (cancelToken?.isCancelled ?? false) return;
+          broadBuckets[lang] = await _fetchLanguageBucket(
+            language: lang,
+            genre: activeGenre,
+            tasteProfile: tasteProfile,
+            favorites: favorites,
+            exclusions: exclusions,
+            ringSeen: ringSeen,
+            forceRefresh: effectiveForceRefresh,
+            cancelToken: cancelToken,
+            queriesOverride: _buildBroadFallbackQueries(
+              language: lang,
+              genre: activeGenre,
+            ),
+          );
+        }),
+      );
+      for (final lang in targetLanguages) {
+        final merged = List<Track>.from(combinedBuckets[lang] ?? const <Track>[]);
+        final seenIds = merged.map((t) => t.id).toSet();
+        final seenFps = <String>{
+          for (final t in merged)
+            normalizeFingerprint(t.title, t.artist),
+        };
+        for (final track in broadBuckets[lang] ?? const <Track>[]) {
+          final fp = normalizeFingerprint(track.title, track.artist);
+          if (!seenIds.add(track.id)) continue;
+          if (fp.isNotEmpty && !seenFps.add(fp)) continue;
+          merged.add(track);
+        }
+        combinedBuckets[lang] = merged;
+      }
+      assembled = _mergeAndBalanceBuckets(
+        targetLanguages: targetLanguages,
+        bucketsByLanguage: combinedBuckets,
+        exclusions: exclusions,
+        ringSeen: ringSeen,
+        limit: 12,
+        relaxLevel: 0,
+      );
+    }
+
+    // Pass 3a: relax the 60-track shown ring buffer first.
+    if (assembled.length < 4 && !(cancelToken?.isCancelled ?? false)) {
+      assembled = _mergeAndBalanceBuckets(
+        targetLanguages: targetLanguages,
+        bucketsByLanguage: combinedBuckets,
+        exclusions: exclusions,
+        ringSeen: ringSeen,
+        limit: 12,
+        relaxLevel: 1,
+      );
+    }
+
+    // Pass 3b: still sparse — allow previously played tracks that are not in
+    // Favorites, Playlists, or Downloads (hard exclusions always hold).
+    if (assembled.length < 4 && !(cancelToken?.isCancelled ?? false)) {
+      assembled = _mergeAndBalanceBuckets(
+        targetLanguages: targetLanguages,
+        bucketsByLanguage: combinedBuckets,
+        exclusions: exclusions,
+        ringSeen: ringSeen,
+        limit: 12,
+        relaxLevel: 2,
+      );
+    }
+
+    if (assembled.isEmpty) {
+      final fallback = pruneCached(previousCached ?? const <Track>[]);
+      if (fallback.isNotEmpty) {
+        _memoryCache[cacheKey] = (
+          ts: _clock().millisecondsSinceEpoch,
+          tracks: fallback,
+        );
+        return FreshFindsStateResult(
+          tracks: fallback,
+          onboardingLanguages: onboardingLangs,
+          languagePills: languagePills,
+          activeLanguage: activeLanguage,
+          availableGenres: availableGenres,
+          activeGenre: activeGenre,
+          usedStaleFallback: true,
+        );
+      }
+    }
 
     if (assembled.isNotEmpty) {
       _memoryCache[cacheKey] = (
@@ -630,6 +806,27 @@ class FreshFindsService {
     );
   }
 
+  List<String> _buildBroadFallbackQueries({
+    required String language,
+    required FreshFindsGenre genre,
+  }) {
+    final lang = normalizeLanguageName(language);
+    if (genre == FreshFindsGenre.old) {
+      final templates = _curatedTemplatesFor(language, genre);
+      final rotated = <String>[
+        for (var i = 0; i < templates.length; i++)
+          templates[(i + 1) % templates.length],
+      ];
+      rotated.add('oldies $lang classic original songs');
+      return rotated;
+    }
+    return <String>[
+      '$lang songs hits',
+      'popular $lang ${genre.label.toLowerCase()} songs',
+      'trending $lang music 2025',
+    ];
+  }
+
   List<String> _orderedLanguagesForAll(List<String> onboardingLangs) {
     final copy = List<String>.from(onboardingLangs);
     copy.sort((a, b) {
@@ -649,6 +846,7 @@ class FreshFindsService {
     required List<String> ringSeen,
     required bool forceRefresh,
     CancelToken? cancelToken,
+    List<String>? queriesOverride,
   }) async {
     final region = regionForLanguage(language);
     final seedArtist = _pickSeedArtistForLanguage(
@@ -657,12 +855,13 @@ class FreshFindsService {
       favorites: favorites,
     );
 
-    final queries = _buildTwoSourceQueries(
-      language: language,
-      genre: genre,
-      seedArtist: seedArtist,
-      cursor: _refreshCursor,
-    );
+    final queries = queriesOverride ??
+        _buildTwoSourceQueries(
+          language: language,
+          genre: genre,
+          seedArtist: seedArtist,
+          cursor: _refreshCursor,
+        );
 
     final collected = <Track>[];
     final futures = <Future<void>>[];
@@ -727,10 +926,125 @@ class FreshFindsService {
       clean.add(raw);
     }
 
+    if (genre == FreshFindsGenre.old) {
+      final verified = await _verifyStrictlyPre2000(
+        clean,
+        region: region,
+        cancelToken: cancelToken,
+      );
+      if (forceRefresh && verified.length > 1) {
+        verified.shuffle(_random);
+      }
+      return verified;
+    }
+
     if (forceRefresh && clean.length > 1) {
       clean.shuffle(_random);
     }
     return clean;
+  }
+
+  /// Strict release-year gate for Old Songs: accepts only verified
+  /// `1950 <= year <= 1999` originals. Inline years (Tier A) are trusted
+  /// immediately; unyear'd candidates use the local SQLite
+  /// `release_year_cache` and at most one InnerTube album / track lookup
+  /// (Tier B). Every checked result is cached permanently locally.
+  Future<List<Track>> _verifyStrictlyPre2000(
+    List<Track> candidates, {
+    required FreshFindsLanguageRegion region,
+    CancelToken? cancelToken,
+  }) async {
+    final db = _libraryDao.attachedDatabase;
+    final cache = ReleaseYearCache(db);
+    final out = <Track>[];
+    final pending = <({Track track, String cacheKey, String? albumId})>[];
+
+    for (final track in candidates) {
+      if (!passesOldSongsTextFilter(track)) continue;
+      final inlineYear = track.releaseYear;
+      if (inlineYear != null) {
+        final key = ReleaseYearCache.trackKey(track.id, track.sourceId);
+        await cache.put(key, inlineYear);
+        if (inlineYear >= 1950 && inlineYear <= 1999) {
+          out.add(track.copyWith(releaseYear: inlineYear));
+        }
+        continue;
+      }
+      final trackKey = ReleaseYearCache.trackKey(track.id, track.sourceId);
+      final cachedTrackYear = await cache.get(trackKey);
+      if (cachedTrackYear != null) {
+        if (cachedTrackYear >= 1950 && cachedTrackYear <= 1999) {
+          out.add(track.copyWith(releaseYear: cachedTrackYear));
+        }
+        continue;
+      }
+      if (await cache.isChecked(trackKey)) {
+        // Already checked and no valid release year exists: never re-check.
+        continue;
+      }
+      final albumId = track.albumId;
+      if (albumId != null && albumId.isNotEmpty) {
+        final albumKey = ReleaseYearCache.albumKey(albumId);
+        final cachedAlbumYear = await cache.get(albumKey);
+        if (cachedAlbumYear != null) {
+          await cache.put(trackKey, cachedAlbumYear);
+          if (cachedAlbumYear >= 1950 && cachedAlbumYear <= 1999) {
+            out.add(track.copyWith(releaseYear: cachedAlbumYear));
+          }
+          continue;
+        }
+        if (await cache.isChecked(albumKey)) {
+          await cache.put(trackKey, null);
+          continue;
+        }
+      }
+      pending.add((track: track, cacheKey: trackKey, albumId: albumId));
+    }
+
+    // Bounded concurrency (4) Tier B verification.
+    const concurrency = 4;
+    for (var i = 0; i < pending.length; i += concurrency) {
+      if (cancelToken?.isCancelled ?? false) break;
+      final chunk = pending.skip(i).take(concurrency).toList(growable: false);
+      final resolved = await Future.wait(
+        chunk.map((item) async {
+          final albumId = item.albumId;
+          int? year;
+          if (albumId != null && albumId.isNotEmpty) {
+            final existingAlbum = await cache.get(
+              ReleaseYearCache.albumKey(albumId),
+            );
+            if (existingAlbum != null) {
+              year = existingAlbum;
+            } else {
+              year = await _innerTube.fetchAlbumReleaseYear(
+                albumId,
+                cancelToken: cancelToken,
+              );
+              await cache.put(ReleaseYearCache.albumKey(albumId), year);
+            }
+          } else {
+            year = await _innerTube.lookupTrackReleaseYear(
+              title: item.track.title,
+              artist: item.track.artist,
+              gl: region.gl,
+              hl: region.hl,
+              cancelToken: cancelToken,
+            );
+          }
+          await cache.put(item.cacheKey, year);
+          return (item: item, year: year);
+        }),
+      );
+      for (final entry in resolved) {
+        final year = entry.year;
+        if (year != null && year >= 1950 && year <= 1999) {
+          out.add(entry.item.track.copyWith(releaseYear: year));
+        }
+      }
+    }
+
+    return out;
   }
 
   String? _pickSeedArtistForLanguage({
@@ -777,6 +1091,16 @@ class FreshFindsService {
     required int cursor,
   }) {
     final out = <String>[];
+
+    // Old Songs: strictly decade-anchored 1970s / 1980s / 1990s queries.
+    // Never add modern seed-artist deep-cut queries here.
+    if (genre == FreshFindsGenre.old) {
+      final templates = _curatedTemplatesFor(language, genre);
+      for (var i = 0; i < templates.length; i++) {
+        out.add(templates[(cursor + i) % templates.length]);
+      }
+      return out.toSet().take(3).toList(growable: false);
+    }
 
     // Source B: Curated rotating query templates (Language + Genre)
     final templates = _curatedTemplatesFor(language, genre);
@@ -848,8 +1172,9 @@ class FreshFindsService {
           'modern jazz fusion saxophone chill tracks',
         ],
         FreshFindsGenre.old => const [
-          'classic rock soul 70s 80s deep cuts',
-          '90s alternative r&b timeless classics',
+          '1970s classic rock original songs',
+          '1980s classic pop hits original',
+          '1990s alternative rock original hits',
         ],
       };
     }
@@ -893,8 +1218,9 @@ class FreshFindsService {
           'hindi sufi jazz modern fusion',
         ],
         FreshFindsGenre.old => const [
-          '90s hindi evergreen classics kumar sanu',
-          'retro 80s 90s bollywood timeless songs',
+          '1970s bollywood classic original songs',
+          '1980s bollywood evergreen original hits',
+          '1990s bollywood classic original songs',
         ],
       };
     }
@@ -936,7 +1262,9 @@ class FreshFindsService {
           'punjabi chill fusion instrumental',
         ],
         FreshFindsGenre.old => const [
-          'classic 90s 2000s punjabi evergreen hits',
+          '1970s punjabi folk classic songs',
+          '1980s punjabi classic original hits',
+          '1990s punjabi classic original songs',
         ],
       };
     }
@@ -951,7 +1279,9 @@ class FreshFindsService {
         '$lang desi hip hop rap songs',
       ],
       FreshFindsGenre.old => <String>[
-        'classic timeless $lang evergreen songs',
+        '1970s $lang classic original songs',
+        '1980s $lang classic original hits',
+        '1990s $lang classic original songs',
       ],
       _ => <String>[
         'fresh $lang ${genre.label} songs',
@@ -966,13 +1296,17 @@ class FreshFindsService {
     required FreshFindsHardExclusions exclusions,
     required List<String> ringSeen,
     required int limit,
+    int relaxLevel = 0,
   }) {
     final ringSet = ringSeen.toSet();
+    final seenIds = <String>{};
     final seenFingerprints = <String>{};
     final artistCounts = <String, int>{};
     final out = <Track>[];
+    final allowRingRepeat = relaxLevel >= 1;
+    final allowHistoryRepeat = relaxLevel >= 2;
 
-    bool tryAdd(Track track, {required bool allowHistoryRepeat, required bool allowRingRepeat}) {
+    bool tryAdd(Track track) {
       if (exclusions.isHardExcluded(track)) return false;
       if (!allowHistoryRepeat && exclusions.isFrequentlyPlayed(track)) {
         return false;
@@ -984,6 +1318,7 @@ class FreshFindsService {
       if (ringSet.contains(track.id) && !allowRingRepeat) {
         return false;
       }
+      if (!seenIds.add(track.id)) return false;
       if (fp.isNotEmpty && !seenFingerprints.add(fp)) return false;
       final artistKey = normalizePrimaryArtist(track.artist);
       if (artistKey.isNotEmpty && (artistCounts[artistKey] ?? 0) >= 1) {
@@ -1014,20 +1349,20 @@ class FreshFindsService {
       }
     }
 
-    // Pass 1: Strict unseen + not frequent history
+    // Pass 1: Balanced per-language quota.
     for (final lang in targetLanguages) {
       final quota = quotas[lang] ?? 4;
       final bucket = bucketsByLanguage[lang] ?? const <Track>[];
       var added = 0;
       for (final track in bucket) {
         if (out.length >= limit || added >= quota) break;
-        if (tryAdd(track, allowHistoryRepeat: false, allowRingRepeat: false)) {
+        if (tryAdd(track)) {
           added++;
         }
       }
     }
 
-    // Pass 2: Top up round-robin from remaining unseen tracks across languages
+    // Pass 2: Top up round-robin from remaining tracks across languages.
     if (out.length < limit) {
       final indices = {for (final lang in targetLanguages) lang: 0};
       var progress = true;
@@ -1039,23 +1374,12 @@ class FreshFindsService {
           var idx = indices[lang] ?? 0;
           while (idx < bucket.length) {
             final t = bucket[idx++];
-            if (tryAdd(t, allowHistoryRepeat: false, allowRingRepeat: false)) {
+            if (tryAdd(t)) {
               progress = true;
               break;
             }
           }
           indices[lang] = idx;
-        }
-      }
-    }
-
-    // Pass 3: If fewer than 6 unseen tracks remain, allow ring buffer / history >= 2
-    // fallback (NEVER relaxing Favorites, Playlists, or Downloads!).
-    if (out.length < 6) {
-      for (final lang in targetLanguages) {
-        for (final track in (bucketsByLanguage[lang] ?? const <Track>[])) {
-          if (out.length >= limit) break;
-          tryAdd(track, allowHistoryRepeat: true, allowRingRepeat: true);
         }
       }
     }
@@ -1071,14 +1395,19 @@ class FreshFindsService {
     }
   }
 
-  List<Track>? _readCachedList(SharedPreferences prefs, String key) {
+  List<Track>? _readCachedList(
+    SharedPreferences prefs,
+    String key, {
+    bool ignoreTtl = false,
+  }) {
     final raw = prefs.getString(key);
     if (raw == null || raw.isEmpty) return null;
     try {
       final decoded = jsonDecode(raw);
       if (decoded is! Map<String, dynamic>) return null;
       final ts = (decoded['ts'] as num?)?.toInt() ?? 0;
-      if (_clock().millisecondsSinceEpoch - ts > cacheTtl.inMilliseconds) {
+      if (!ignoreTtl &&
+          _clock().millisecondsSinceEpoch - ts > cacheTtl.inMilliseconds) {
         return null;
       }
       final list = decoded['tracks'] as List?;

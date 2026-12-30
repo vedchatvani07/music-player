@@ -6,6 +6,8 @@ describe('MainLayout floating PlayerBar bottom clearance', () => {
     expect(shouldApplyFloatingPlayerBarClearance('/now-playing')).toBe(false);
     expect(shouldApplyFloatingPlayerBarClearance('/now-playing/')).toBe(false);
     expect(shouldApplyFloatingPlayerBarClearance('/now-playing?tab=lyrics')).toBe(false);
+    expect(shouldApplyFloatingPlayerBarClearance('/dig')).toBe(false);
+    expect(shouldApplyFloatingPlayerBarClearance('/dig/')).toBe(false);
     expect(shouldApplyFloatingPlayerBarClearance('/login')).toBe(false);
     expect(shouldApplyFloatingPlayerBarClearance('/login?next=/')).toBe(false);
   });

@@ -5,13 +5,14 @@ abstract final class AppConstants {
 
   // Network Timeouts
   static const Duration losslessAddonTimeout = Duration(milliseconds: 3000);
+  static const Duration losslessAddonCallTimeout = Duration(seconds: 45);
   static const Duration sponsorBlockTimeout = Duration(milliseconds: 3000);
   static const Duration defaultNetworkTimeout = Duration(seconds: 12);
 
   // Two-Tier Storage & Downloads
   static const int bytesPerMb = 1024 * 1024;
-  static const int defaultStreamCacheMaxBytes = 500 * bytesPerMb;
-  static const List<int> streamCacheCapOptionsMb = [250, 500, 1024, 2048];
+  static const int defaultStreamCacheMaxBytes = 200 * bytesPerMb;
+  static const List<int> streamCacheCapOptionsMb = [0, 100, 200, 500];
   static const int minFreeSpaceForDownloadBytes = 200 * bytesPerMb;
   static const int maxConcurrentDownloads = 2;
 
@@ -86,6 +87,8 @@ abstract final class AppConstants {
   static const String settingCinemaBackdropMode = 'cinema_backdrop_mode';
   static const String settingTransitionMode = 'transition_mode';
   static const String settingTimedCrossfadeSeconds = 'timed_crossfade_seconds';
+  static const String settingSolsticeOnlineDataPolicy =
+      'solstice_online_data_policy';
   static const String settingEqEnabled = 'eq_enabled';
   static const String settingEqPreset = 'eq_preset';
   static const String settingEqBands = 'eq_bands';
@@ -93,6 +96,8 @@ abstract final class AppConstants {
   static const String settingPlaybackSpeed = 'playback_speed';
   static const String settingAutoplayRadioEnabled = 'autoplay_radio_enabled';
   static const String settingUsername = 'melo_username';
+  static const String settingRemoteClientConfig = 'remote_client_config';
+  static const String settingAudioCacheMaxMb = settingStreamCacheMaxMb;
 
   // Strictly Consumer-Friendly Copy (Zero Technical Jargon)
   static const String copySettings = 'Settings';
@@ -115,6 +120,10 @@ abstract final class AppConstants {
   static const String copyStreamCache = 'Stream Cache';
   static const String copyDownloads = 'Downloads';
   static const String copyPlaybackUnavailable = "Couldn't play this track right now";
+  static const String copyPlaybackInterrupted =
+      'Playback interrupted — tap Retry to reconnect';
+  static const String copyWeakConnection = 'Weak connection — tap Retry';
+  static const String copyRetry = 'Retry';
   static const String copyDownloadUnavailable =
       "Couldn't download this track right now";
   static const String copySponsorBlockSkipped = 'Skipped non-music section';

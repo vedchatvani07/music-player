@@ -41,6 +41,7 @@ import 'package:mobile/features/sync/cloud_sync_sheet.dart';
 import 'package:mobile/screens/library_screen.dart';
 // ignore: depend_on_referenced_packages
 import 'package:rxdart/rxdart.dart' show BehaviorSubject;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 class _StaticAudioProvider implements AudioSourceProvider {
@@ -377,6 +378,11 @@ class _FakeRecService extends Fake implements RecommendationService {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
+
   const sampleTrack = Track(
     id: 'yt:abc123',
     title: 'After Hours',

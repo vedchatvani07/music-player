@@ -23,7 +23,10 @@ import 'package:mobile/data/models/lyric_models.dart';
 import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
 import 'package:mobile/data/services/artist_album_service.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _EmptyDioAdapter implements HttpClientAdapter {
   @override
@@ -192,6 +195,8 @@ void main() {
   late _SpyAudioHandler handler;
 
   setUp(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     db = AppDatabase(NativeDatabase.memory());
     final dio = Dio();
     tempRoot = await Directory.systemTemp.createTemp('melo_shell_temp_');
@@ -296,6 +301,20 @@ void main() {
             streamResolver: resolver,
           ),
         ),
+        freshFindsProvider.overrideWith(
+          (ref) async => const FreshFindsStateResult(
+            tracks: [],
+            onboardingLanguages: ['English'],
+            languagePills: ['English'],
+            activeLanguage: 'English',
+            availableGenres: [FreshFindsGenre.mix],
+            activeGenre: FreshFindsGenre.mix,
+          ),
+        ),
+        newReleaseRadarProvider.overrideWith(
+          (ref) async => const <NewReleaseEntry>[],
+        ),
+        usernameProvider.overrideWith((ref) async => ''),
       ],
       child: const MeloApp(),
     );

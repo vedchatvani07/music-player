@@ -1,8 +1,13 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/audio/audio_source_preference.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/sync/cloud_sync_models.dart';
+import '../../providers/lossless_addon_provider.dart';
+import '../../providers/opensubsonic_provider.dart';
 import '../app_database.dart';
 
 part 'settings_dao.g.dart';
@@ -89,8 +94,36 @@ class SettingsDao extends DatabaseAccessor<AppDatabase>
   }
 
   /// Returns true only when the user has explicitly saved a non-empty external
-  /// audio source URL in Settings (used to expose Custom Source cleanly).
+  /// audio source URL (multi-URL addon, legacy custom URL, or OpenSubsonic).
   Future<bool> hasConfiguredCustomSource() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final multiRaw = prefs.getString(LosslessAddonProvider.prefsKeyAddons);
+      if (multiRaw != null && multiRaw.trim().isNotEmpty) {
+        final decoded = jsonDecode(multiRaw);
+        if (decoded is List) {
+          for (final item in decoded) {
+            if (item is Map &&
+                item['enabled'] != false &&
+                item['requiresBitchordAuth'] != true &&
+                (item['url'] as String? ?? '').trim().isNotEmpty) {
+              return true;
+            }
+          }
+        }
+      }
+      final subRaw = prefs.getString(OpenSubsonicProvider.prefsKey);
+      if (subRaw != null && subRaw.trim().isNotEmpty) {
+        final decoded = jsonDecode(subRaw);
+        if (decoded is Map &&
+            OpenSubsonicConfig.fromJson(
+              decoded.cast<String, dynamic>(),
+            ).isConfigured) {
+          return true;
+        }
+      }
+    } catch (_) {}
+
     final primary = await getSetting(AppConstants.settingExternalAddonUrl);
     if (primary != null) return primary.trim().isNotEmpty;
     final legacy = await getSetting(AppConstants.settingLosslessAddonUrl);

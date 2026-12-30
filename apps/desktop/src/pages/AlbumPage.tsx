@@ -12,7 +12,7 @@ import {
   getRememberedAlbumMetadata,
 } from '@melo/ui';
 import { useParams, useRouter } from '../../../../packages/ui/src/shims/navigation';
-import { Play, Shuffle, Clock, ChevronLeft, Disc3, DownloadCloud, Pin, Heart } from 'lucide-react';
+import { Play, Shuffle, Clock, ChevronLeft, Disc3, DownloadCloud, Pin, Heart, CornerDownRight, ListPlus } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
 
@@ -31,7 +31,7 @@ export function AlbumPage() {
   const { data: album, isLoading, error } = useAlbum(albumId);
   const { downloadPlaylistOrAlbum } = useOfflineSync();
 
-  const { currentTrack, isPlaying, setQueue } = usePlayerStore();
+  const { currentTrack, isPlaying, setQueue, playNext, addToQueue } = usePlayerStore();
   const { pinnedItems, togglePinItem, savedAlbums, toggleSaveAlbum } = useUIStore();
 
   const knownMeta = React.useMemo(() => {
@@ -292,6 +292,37 @@ export function AlbumPage() {
                   <span className="text-xs text-zinc-500 font-medium">
                     {formatDuration(track.duration)}
                   </span>
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="hidden group-hover:flex items-center gap-1"
+                  >
+                    <button
+                      type="button"
+                      data-testid="track-quick-play-next"
+                      title="Play Next"
+                      aria-label="Play Next"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        playNext(fullTrack);
+                      }}
+                      className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <CornerDownRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="track-quick-add-queue"
+                      title="Add to Queue"
+                      aria-label="Add to Queue"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        addToQueue(fullTrack);
+                      }}
+                      className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                    >
+                      <ListPlus className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                   <div
                     onClick={(e) => e.stopPropagation()}
                     className="opacity-70 group-hover:opacity-100 hover:text-white transition-opacity"

@@ -36,6 +36,9 @@ void main() {
     String? requestedArtistName;
     final dio = Dio()
       ..httpClientAdapter = _ParityMockAdapter((options) async {
+        if (!options.uri.host.contains('lrclib.net')) {
+          return ResponseBody.fromString('not found', 404);
+        }
         requestedTrackName = options.queryParameters['track_name'] as String?;
         requestedArtistName = options.queryParameters['artist_name'] as String?;
         return ResponseBody.fromString(
@@ -252,7 +255,7 @@ void main() {
     final dio = Dio()
       ..httpClientAdapter = _ParityMockAdapter((options) async {
         if (options.method == 'GET') {
-          expect(options.headers['Range'], 'bytes=0-1023');
+          expect(options.headers['Range'], 'bytes=1048576-1064959');
           expect(options.headers['User-Agent'], isNotNull);
           probedUrls.add(options.uri.toString());
           if (options.uri.toString().contains('c=visionos')) {
@@ -262,7 +265,7 @@ void main() {
             Uint8List.fromList([0x4f, 0x67, 0x67, 0x53]),
             206,
             headers: {
-              'content-range': ['bytes 0-1023/4000000'],
+              'content-range': ['bytes 1048576-1064959/4000000'],
             },
           );
         }
@@ -339,7 +342,7 @@ void main() {
     final dio = Dio()
       ..httpClientAdapter = _ParityMockAdapter((options) async {
         if (options.method == 'GET') {
-          expect(options.headers['Range'], 'bytes=0-1023');
+          expect(options.headers['Range'], 'bytes=1048576-1064959');
           if (options.uri.toString().contains('itag=251')) {
             return ResponseBody.fromBytes(const [], 403);
           }
@@ -347,7 +350,7 @@ void main() {
             Uint8List.fromList([0, 0, 0, 1]),
             206,
             headers: {
-              'content-range': ['bytes 0-1023/3500000'],
+              'content-range': ['bytes 1048576-1064959/3500000'],
             },
           );
         }

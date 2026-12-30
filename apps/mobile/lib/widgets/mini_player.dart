@@ -18,13 +18,20 @@ import '../theme/oled_theme.dart';
 import 'track_artwork.dart';
 
 /// Floating zero-blur smoked-obsidian mini-player docked 8px above [GlassNavBar].
-/// Supports horizontal skip swipes, direct drag-to-seek on the compact `2px`
-/// progress bar, and tap/swipe-up to open [NowPlayingScreen].
-class MiniPlayer extends ConsumerWidget {
+/// Supports horizontal skip swipes with translation feedback, direct drag-to-seek
+/// on the compact `2px` progress bar, and tap/swipe-up to open [NowPlayingScreen].
+class MiniPlayer extends ConsumerStatefulWidget {
   const MiniPlayer({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<MiniPlayer> createState() => _MiniPlayerState();
+}
+
+class _MiniPlayerState extends ConsumerState<MiniPlayer> {
+  double _dragDx = 0.0;
+
+  @override
+  Widget build(BuildContext context) {
     final track = ref.watch(
       currentTrackProvider.select((v) => v.valueOrNull),
     );
@@ -68,18 +75,32 @@ class MiniPlayer extends ConsumerWidget {
                     key: const Key('mini_player_gesture'),
                     behavior: HitTestBehavior.opaque,
                     onTap: () => unawaited(showNowPlayingScreen(context)),
+                    onHorizontalDragUpdate: (details) {
+                      setState(() {
+                        _dragDx =
+                            (_dragDx + (details.primaryDelta ?? 0.0))
+                                .clamp(-68.0, 68.0);
+                      });
+                    },
                     onHorizontalDragEnd: (details) {
                       final velocity = details.primaryVelocity ?? 0;
-                      if (velocity < -200) {
+                      final dx = _dragDx;
+                      setState(() => _dragDx = 0.0);
+                      if (velocity < -350 || dx < -56) {
                         HapticFeedback.lightImpact();
                         unawaited(
                           ref.read(audioHandlerProvider).skipToNext(),
                         );
-                      } else if (velocity > 200) {
+                      } else if (velocity > 350 || dx > 56) {
                         HapticFeedback.lightImpact();
                         unawaited(
                           ref.read(audioHandlerProvider).skipToPrevious(),
                         );
+                      }
+                    },
+                    onHorizontalDragCancel: () {
+                      if (_dragDx != 0.0) {
+                        setState(() => _dragDx = 0.0);
                       }
                     },
                     onVerticalDragEnd: (details) {
@@ -88,7 +109,9 @@ class MiniPlayer extends ConsumerWidget {
                         unawaited(showNowPlayingScreen(context));
                       }
                     },
-                    child: SmokedGlassContainer(
+                    child: Transform.translate(
+                      offset: Offset(_dragDx * 0.45, 0),
+                      child: SmokedGlassContainer(
                       borderRadius: BorderRadius.circular(20),
                       tintColor: const Color(0xF20E0E11),
                       grainOpacity: 0.0,
@@ -115,6 +138,7 @@ class MiniPlayer extends ConsumerWidget {
                               child: Row(
                                 children: [
                                   TrackArtwork(
+                                    trackId: track.id,
                                     artworkUrl: effectiveArtworkUrl,
                                     fallbackUrl: fallbackYouTubeArtworkUrl(track),
                                     size: 44,
@@ -225,6 +249,7 @@ class MiniPlayer extends ConsumerWidget {
                           ],
                         ),
                       ),
+                    ),
                     ),
                   ),
                 ),
@@ -338,8 +363,13 @@ class _MiniPlayerProgressHost extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final position =
-        ref.watch(positionStreamProvider).valueOrNull ?? Duration.zero;
+    final positionMs = ref.watch(
+      positionStreamProvider.select((v) {
+        final ms = v.valueOrNull?.inMilliseconds ?? 0;
+        return (ms ~/ 500) * 500;
+      }),
+    );
+    final position = Duration(milliseconds: positionMs);
     final duration =
         ref.watch(durationStreamProvider).valueOrNull ??
         Duration(milliseconds: fallbackDurationMs);

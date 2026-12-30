@@ -27,6 +27,7 @@ class DesktopProgressBar extends StatefulWidget {
     this.accentColor = Colors.white,
     this.secondaryAccentColor,
     this.interactive = true,
+    this.mixTriggerFraction,
   });
 
   final Duration position;
@@ -38,14 +39,16 @@ class DesktopProgressBar extends StatefulWidget {
   final Color accentColor;
   final Color? secondaryAccentColor;
   final bool interactive;
+  final double? mixTriggerFraction;
 
   @override
   State<DesktopProgressBar> createState() => _DesktopProgressBarState();
 }
 
 class _DesktopProgressBarState extends State<DesktopProgressBar>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Ticker _ticker;
+  bool _resumed = true;
   Duration _lastTick = Duration.zero;
   double _phase1 = 0.0;
   double _phase2 = 0.0;
@@ -57,13 +60,21 @@ class _DesktopProgressBarState extends State<DesktopProgressBar>
   double get _targetAmpMult => _isDragging ? 0.05 : 1.0;
 
   bool get _needsTick =>
-      widget.isPlaying || (_currentAmpMult - _targetAmpMult).abs() > 0.015;
+      _resumed &&
+      (widget.isPlaying || (_currentAmpMult - _targetAmpMult).abs() > 0.015);
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _currentAmpMult = _targetAmpMult;
     _ticker = createTicker(_onTick);
+    _syncTicker();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
     _syncTicker();
   }
 
@@ -109,6 +120,7 @@ class _DesktopProgressBarState extends State<DesktopProgressBar>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
     super.dispose();
   }
@@ -222,6 +234,7 @@ class _DesktopProgressBarState extends State<DesktopProgressBar>
                   phase2: _phase2,
                   phase3: _phase3,
                   ampMult: _currentAmpMult,
+                  mixTriggerFraction: widget.mixTriggerFraction,
                 ),
               ),
             ),
@@ -281,6 +294,7 @@ class FluidWavyProgressPainter extends CustomPainter {
     required this.phase2,
     required this.phase3,
     required this.ampMult,
+    this.mixTriggerFraction,
   });
 
   /// Renders the exact Now Playing wave painter offscreen to crisp high-DPI PNG
@@ -343,6 +357,7 @@ class FluidWavyProgressPainter extends CustomPainter {
   final double phase2;
   final double phase3;
   final double ampMult;
+  final double? mixTriggerFraction;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -497,7 +512,22 @@ class FluidWavyProgressPainter extends CustomPainter {
       canvas.restore();
     }
 
-    // 3. Glowing Playhead Thumb Bead
+    // 3. Crisp 2px monochrome Solstice Mix trigger tick/notch (Now Playing only)
+    final mixFrac = mixTriggerFraction;
+    if (mixFrac != null && !compact && hasDuration) {
+      final notchX = (mixFrac.clamp(0.05, 0.98) * size.width).toDouble();
+      final notchPaint = Paint()
+        ..color = Colors.white.withValues(alpha: 0.85)
+        ..strokeWidth = 2.0
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(
+        Offset(notchX, centerY - 6.0),
+        Offset(notchX, centerY + 6.0),
+        notchPaint,
+      );
+    }
+
+    // 4. Glowing Playhead Thumb Bead
     if (hasDuration || isDragging) {
       final thumbRadius =
           (compact ? 5.0 : 7.0) * (isDragging ? 1.25 : 1.0);
@@ -538,6 +568,7 @@ class FluidWavyProgressPainter extends CustomPainter {
         oldDelegate.phase1 != phase1 ||
         oldDelegate.phase2 != phase2 ||
         oldDelegate.phase3 != phase3 ||
-        oldDelegate.ampMult != ampMult;
+        oldDelegate.ampMult != ampMult ||
+        oldDelegate.mixTriggerFraction != mixTriggerFraction;
   }
 }

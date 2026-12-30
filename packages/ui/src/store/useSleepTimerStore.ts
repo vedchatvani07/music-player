@@ -1,172 +1,289 @@
 import { create } from 'zustand';
 import { usePlayerStore } from './usePlayerStore';
-import { toast } from 'sonner';
+import { useSolsticeStore } from './useSolsticeStore';
+
+export type SleepTimerMode = 'off' | 'timed' | 'endOfTrack';
+
+export const SLEEP_FADE_WINDOW_MS = 25000;
+export const SLEEP_TIMER_PRESETS = [15, 30, 45, 60] as const;
+const TICK_INTERVAL_MS = 250;
+
+export interface SleepTimerAudioHooks {
+  cancelSolsticeAndStandbyDeck?: (reason?: string) => void;
+  applyMasterAttenuation?: () => void;
+}
+
+let audioHooks: SleepTimerAudioHooks = {};
+let tickHandle: ReturnType<typeof setInterval> | null = null;
+
+export function registerSleepTimerAudioHooks(hooks: SleepTimerAudioHooks): void {
+  audioHooks = { ...audioHooks, ...hooks };
+}
+
+export function resetSleepTimerAudioHooks(): void {
+  audioHooks = {};
+}
+
+function stopTicker(): void {
+  if (tickHandle) {
+    clearInterval(tickHandle);
+    tickHandle = null;
+  }
+}
+
+function applyAttenuationHook(): void {
+  try {
+    audioHooks.applyMasterAttenuation?.();
+  } catch {}
+}
+
+export function computeSleepFadeMultiplier(remainingMs: number): number {
+  if (!Number.isFinite(remainingMs)) return 1;
+  if (remainingMs >= SLEEP_FADE_WINDOW_MS) return 1;
+  if (remainingMs <= 0) return 0;
+  return Math.max(0, Math.min(1, remainingMs / SLEEP_FADE_WINDOW_MS));
+}
+
+/**
+ * Transition-aware anti-wake rule:
+ * - End of Track ALWAYS suppresses Solstice/crossfade transitions right away.
+ * - Timed timers suppress when they would expire before or during the planned overlap.
+ */
+export function shouldSuppressTransitionForSleep(
+  timer: { isActive: boolean; mode: SleepTimerMode; remainingMs: number },
+  remainingTrackMs: number,
+  overlapMs: number
+): boolean {
+  if (!timer.isActive) return false;
+  if (timer.mode === 'endOfTrack') return true;
+  if (timer.mode === 'timed') {
+    return timer.remainingMs <= Math.max(0, remainingTrackMs) + Math.max(0, overlapMs) + 1500;
+  }
+  return false;
+}
+
+export function formatSleepTimerPill(
+  timer: { isActive: boolean; mode: SleepTimerMode; remainingMs: number }
+): string | null {
+  if (!timer.isActive) return null;
+  if (timer.mode === 'endOfTrack') return 'End of Track';
+  const totalSec = Math.max(0, Math.ceil(timer.remainingMs / 1000));
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
 
 interface SleepTimerState {
   isActive: boolean;
-  mode: 'duration' | 'end-of-song' | null;
-  totalSeconds: number;
+  mode: SleepTimerMode;
+  endsAtMs: number | null;
+  remainingMs: number;
   remainingSeconds: number;
-  originalVolume: number;
+  totalSeconds: number;
+  fadeMultiplier: number;
   isFadingOut: boolean;
-  fadeDuration: number;
+  isPopoverOpen: boolean;
   isModalOpen: boolean;
 
   startTimer: (minutes: number, fadeSec?: number) => void;
-  startEndOfSongTimer: (remainingSec: number) => void;
+  startTimed: (minutes: number) => void;
+  startEndOfTrack: (remainingSec?: number) => void;
+  startEndOfSongTimer: (remainingSec?: number) => void;
   addTime: (minutes: number) => void;
+  extendFiveMinutes: () => void;
   cancelTimer: () => void;
+  restoreAttenuationNow: () => void;
+  tick: (nowMs?: number) => void;
+  setPopoverOpen: (open: boolean) => void;
+  togglePopover: () => void;
   setIsModalOpen: (open: boolean) => void;
   toggleModal: () => void;
 }
 
-let timerInterval: any = null;
+function beginTicker(): void {
+  stopTicker();
+  tickHandle = setInterval(() => {
+    useSleepTimerStore.getState().tick();
+  }, TICK_INTERVAL_MS);
+}
 
-export const useSleepTimerStore = create<SleepTimerState>((set, get) => ({
-  isActive: false,
-  mode: null,
-  totalSeconds: 0,
-  remainingSeconds: 0,
-  originalVolume: 1,
-  isFadingOut: false,
-  fadeDuration: 60,
-  isModalOpen: false,
-
-  startTimer: (minutes: number, fadeSec: number = 60) => {
-    if (timerInterval) clearInterval(timerInterval);
-
-    const totalSeconds = Math.max(1, Math.round(minutes * 60));
-    const currentVol = usePlayerStore.getState().volume;
-    // Don't fade longer than half of total time if timer is very short (e.g. 1 min)
-    const effectiveFadeSec = Math.min(fadeSec, Math.floor(totalSeconds / 2) || 15);
-
-    set({
-      isActive: true,
-      mode: 'duration',
-      totalSeconds,
-      remainingSeconds: totalSeconds,
-      originalVolume: currentVol > 0 ? currentVol : 1,
-      isFadingOut: false,
-      fadeDuration: effectiveFadeSec,
-      isModalOpen: false,
-    });
-
-    toast.success(`Sleep timer set for ${minutes} minute${minutes > 1 ? 's' : ''} with 60s gentle fade 🌙`);
-
-    timerInterval = setInterval(() => {
-      const state = get();
-      if (!state.isActive) {
-        if (timerInterval) clearInterval(timerInterval);
-        return;
-      }
-
-      const nextRemaining = state.remainingSeconds - 1;
-
-      if (nextRemaining <= 0) {
-        if (timerInterval) clearInterval(timerInterval);
-
-        // Pause playback
-        const { setIsPlaying, setVolume } = usePlayerStore.getState();
-        setIsPlaying(false);
-        // Restore volume for the next morning
-        setVolume(state.originalVolume);
-
-        set({
-          isActive: false,
-          mode: null,
-          remainingSeconds: 0,
-          totalSeconds: 0,
-          isFadingOut: false,
-        });
-
-        toast.info('Sleep timer finished. Sleep well! 🌙');
-      } else {
-        // Smooth exponential volume fade-out over final 60 seconds (V = V0 * (t/fadeDuration)^1.8)
-        if (nextRemaining <= state.fadeDuration) {
-          const ratio = Math.max(0, nextRemaining / state.fadeDuration);
-          const exponentialFactor = Math.pow(ratio, 1.8);
-          const computedVol = Math.max(0.001, state.originalVolume * exponentialFactor);
-          usePlayerStore.getState().setVolume(computedVol);
-          set({ remainingSeconds: nextRemaining, isFadingOut: true });
-        } else {
-          set({ remainingSeconds: nextRemaining, isFadingOut: false });
-        }
-      }
-    }, 1000);
-  },
-
-  startEndOfSongTimer: (remainingSec: number) => {
-    if (timerInterval) clearInterval(timerInterval);
-
-    const safeSec = Math.max(1, Math.round(remainingSec));
-    const currentVol = usePlayerStore.getState().volume;
-
-    set({
-      isActive: true,
-      mode: 'end-of-song',
-      totalSeconds: safeSec,
-      remainingSeconds: safeSec,
-      originalVolume: currentVol > 0 ? currentVol : 1,
-      isFadingOut: false,
-      isModalOpen: false,
-    });
-
-    toast.success('Sleep timer will stop playback when current song ends 🌙');
-
-    // Lightweight UI-only ticker: updates the countdown badge display.
-    // Actual playback stopping is handled by the onEnded handler in useAudioPlayer.ts
-    timerInterval = setInterval(() => {
-      const state = get();
-      if (!state.isActive || state.mode !== 'end-of-song') {
-        if (timerInterval) clearInterval(timerInterval);
-        return;
-      }
-
-      const nextRemaining = state.remainingSeconds - 1;
-
-      if (nextRemaining <= 0) {
-        // Song hasn't ended yet via onEnded (user might have paused).
-        // Keep the timer alive but clamp at 0 so the badge shows 0:00.
-        set({ remainingSeconds: 0 });
-        if (timerInterval) clearInterval(timerInterval);
-      } else {
-        set({ remainingSeconds: nextRemaining });
-      }
-    }, 1000);
-  },
-
-  addTime: (minutes: number) => {
-    const extraSec = Math.round(minutes * 60);
-    set((state) => ({
-      remainingSeconds: state.remainingSeconds + extraSec,
-      totalSeconds: state.totalSeconds + extraSec,
-      isFadingOut: false,
-    }));
-    // If was in fadeout, restore volume
-    const orig = get().originalVolume;
-    usePlayerStore.getState().setVolume(orig);
-    toast.success(`Added ${minutes}m to sleep timer 🌙`);
-  },
-
-  cancelTimer: () => {
-    if (timerInterval) {
-      clearInterval(timerInterval);
-      timerInterval = null;
-    }
-    const orig = get().originalVolume;
-    usePlayerStore.getState().setVolume(orig);
-
+export const useSleepTimerStore = create<SleepTimerState>((set, get) => {
+  const finishTimedExpiry = () => {
+    stopTicker();
     set({
       isActive: false,
-      mode: null,
+      mode: 'off',
+      endsAtMs: null,
+      remainingMs: 0,
       remainingSeconds: 0,
       totalSeconds: 0,
+      fadeMultiplier: 1,
       isFadingOut: false,
     });
+    try {
+      useSolsticeStore.getState().setActiveSolsticeMixTelemetry(null);
+    } catch {}
+    usePlayerStore.getState().setIsPlaying(false);
+    applyAttenuationHook();
+  };
 
-    toast.info('Sleep timer cancelled');
-  },
+  return {
+    isActive: false,
+    mode: 'off',
+    endsAtMs: null,
+    remainingMs: 0,
+    remainingSeconds: 0,
+    totalSeconds: 0,
+    fadeMultiplier: 1,
+    isFadingOut: false,
+    isPopoverOpen: false,
+    isModalOpen: false,
 
-  setIsModalOpen: (open) => set({ isModalOpen: open }),
-  toggleModal: () => set((state) => ({ isModalOpen: !state.isModalOpen })),
-}));
+    startTimed: (minutes: number) => {
+      const safeMinutes = Math.max(0.1, Number(minutes) || 0);
+      const totalMs = Math.max(1000, Math.round(safeMinutes * 60_000));
+      const now = Date.now();
+      set({
+        isActive: true,
+        mode: 'timed',
+        endsAtMs: now + totalMs,
+        remainingMs: totalMs,
+        remainingSeconds: Math.ceil(totalMs / 1000),
+        totalSeconds: Math.ceil(totalMs / 1000),
+        fadeMultiplier: computeSleepFadeMultiplier(totalMs),
+        isFadingOut: totalMs < SLEEP_FADE_WINDOW_MS,
+        isPopoverOpen: false,
+        isModalOpen: false,
+      });
+      beginTicker();
+      get().tick(now);
+    },
+
+    startTimer: (minutes: number, _fadeSec?: number) => {
+      get().startTimed(minutes);
+    },
+
+    startEndOfTrack: (remainingSec?: number) => {
+      stopTicker();
+      const remMs = Math.max(0, Math.round((Number(remainingSec) || 0) * 1000));
+      set({
+        isActive: true,
+        mode: 'endOfTrack',
+        endsAtMs: null,
+        remainingMs: remMs,
+        remainingSeconds: Math.ceil(remMs / 1000),
+        totalSeconds: Math.ceil(remMs / 1000),
+        fadeMultiplier: 1,
+        isFadingOut: false,
+        isPopoverOpen: false,
+        isModalOpen: false,
+      });
+      // Immediately cancel Solstice planning/handoff and clear mix telemetry so
+      // the progress notch and queue bridge pill disappear right away.
+      try {
+        useSolsticeStore.getState().setActiveSolsticeMixTelemetry(null);
+      } catch {}
+      try {
+        audioHooks.cancelSolsticeAndStandbyDeck?.('sleep_end_of_track');
+      } catch {}
+      applyAttenuationHook();
+    },
+
+    startEndOfSongTimer: (remainingSec?: number) => {
+      get().startEndOfTrack(remainingSec);
+    },
+
+    addTime: (minutes: number) => {
+      const extraMs = Math.max(0, Math.round((Number(minutes) || 0) * 60_000));
+      const state = get();
+      if (state.isActive && state.mode === 'timed' && state.endsAtMs !== null) {
+        const newEndsAt = state.endsAtMs + extraMs;
+        const newRemaining = Math.max(0, newEndsAt - Date.now());
+        set({
+          endsAtMs: newEndsAt,
+          remainingMs: newRemaining,
+          remainingSeconds: Math.ceil(newRemaining / 1000),
+          totalSeconds: Math.ceil((state.totalSeconds || 0) + extraMs / 1000),
+          fadeMultiplier: 1,
+          isFadingOut: false,
+        });
+        if (!tickHandle) beginTicker();
+        applyAttenuationHook();
+        return;
+      }
+      // From End of Track or Off: convert to a timed +5m session.
+      if (state.isActive && state.mode === 'endOfTrack') {
+        get().startTimed(Math.max(1, extraMs / 60_000));
+        return;
+      }
+      get().startTimed(Math.max(1, extraMs / 60_000));
+    },
+
+    extendFiveMinutes: () => {
+      get().addTime(5);
+    },
+
+    cancelTimer: () => {
+      stopTicker();
+      set({
+        isActive: false,
+        mode: 'off',
+        endsAtMs: null,
+        remainingMs: 0,
+        remainingSeconds: 0,
+        totalSeconds: 0,
+        fadeMultiplier: 1,
+        isFadingOut: false,
+        isPopoverOpen: false,
+        isModalOpen: false,
+      });
+      applyAttenuationHook();
+    },
+
+    restoreAttenuationNow: () => {
+      if (get().fadeMultiplier === 1 && !get().isFadingOut) return;
+      set({ fadeMultiplier: 1, isFadingOut: false });
+      applyAttenuationHook();
+    },
+
+    tick: (nowMs?: number) => {
+      const state = get();
+      if (!state.isActive) {
+        stopTicker();
+        return;
+      }
+      const now = nowMs ?? Date.now();
+      if (state.mode === 'timed') {
+        if (state.endsAtMs === null) {
+          finishTimedExpiry();
+          return;
+        }
+        const remaining = state.endsAtMs - now;
+        if (remaining <= 0) {
+          finishTimedExpiry();
+          return;
+        }
+        const fadeMultiplier = computeSleepFadeMultiplier(remaining);
+        set({
+          remainingMs: remaining,
+          remainingSeconds: Math.ceil(remaining / 1000),
+          fadeMultiplier,
+          isFadingOut: fadeMultiplier < 1,
+        });
+        applyAttenuationHook();
+        return;
+      }
+      if (state.mode === 'endOfTrack') {
+        const remaining = Math.max(0, state.remainingMs - TICK_INTERVAL_MS);
+        if (remaining !== state.remainingMs) {
+          set({ remainingMs: remaining, remainingSeconds: Math.ceil(remaining / 1000) });
+        }
+      }
+    },
+
+    setPopoverOpen: (open) => set({ isPopoverOpen: Boolean(open) }),
+    togglePopover: () => set((state) => ({ isPopoverOpen: !state.isPopoverOpen })),
+    setIsModalOpen: (open) => set({ isModalOpen: Boolean(open) }),
+    toggleModal: () => set((state) => ({ isModalOpen: !state.isModalOpen })),
+  };
+});

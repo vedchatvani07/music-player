@@ -7,6 +7,8 @@ import { useUIStore } from '../../store/useUIStore';
 import { useCoverColors } from '../../hooks/useCoverColors';
 import { THEME_PALETTES } from '../../lib/themePalettes';
 import { isSpiderManTrack } from '../../lyrics/styles/spiderManEasterEgg';
+import { useSolsticeStore } from '../../store/useSolsticeStore';
+import { resolveSolsticeProgressMixNotch } from '../../lib/solsticeMixTelemetry';
 
 interface FluidWavyProgressBarProps {
   onSeek?: (time: number) => void;
@@ -73,6 +75,11 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
 
   // Track & Artwork Adaptive Color Engine
   const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const activeSolsticeMixTelemetry = useSolsticeStore((s) => s.activeSolsticeMixTelemetry);
+  const solsticeNotch = useMemo(
+    () => resolveSolsticeProgressMixNotch(activeSolsticeMixTelemetry, currentTrack, currentTrack?.duration || 0),
+    [activeSolsticeMixTelemetry, currentTrack]
+  );
   const autoExtractedColors = useCoverColors(currentTrack?.albumArt);
   const activePaletteId = useUIStore((s) => s.themePalette);
   const fallbackPalette = THEME_PALETTES[activePaletteId] || THEME_PALETTES.amber;
@@ -532,6 +539,21 @@ export const FluidWavyProgressBar: React.FC<FluidWavyProgressBarProps> = ({
           role="slider"
           aria-label="Seek track position"
         />
+
+        {/* Solstice mix telemetry notch (monochrome) */}
+        {solsticeNotch && (
+          <div
+            data-testid="solstice-mix-notch"
+            title={solsticeNotch.tooltipLabel}
+            className="absolute top-0 bottom-0 -translate-x-1/2 z-20 pointer-events-auto flex flex-col items-center justify-center group/notch"
+            style={{ left: `${solsticeNotch.leftPercent}%` }}
+          >
+            <span className="w-[2px] h-2/3 rounded-full bg-white/85 shadow-[0_0_6px_rgba(255,255,255,0.65)]" />
+            <span className="absolute -top-1 px-1.5 py-0.5 rounded bg-zinc-900/95 border border-white/15 text-[9px] font-semibold text-zinc-100 opacity-0 group-hover/notch:opacity-100 transition-opacity whitespace-nowrap pointer-events-none">
+              {solsticeNotch.tooltipLabel}
+            </span>
+          </div>
+        )}
 
         {/* Hover Time Tooltip */}
         <div

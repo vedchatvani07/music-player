@@ -6,6 +6,14 @@ import { LyricsPayload } from '../../types/lyrics';
 import { getCurrentAudioTime } from '../../hooks/useAudioPlayer';
 import { usePlayerStore } from '../../store/usePlayerStore';
 import { LyricQuoteModal } from './LyricQuoteModal';
+import { parseTimelineFromLrc } from '../../lyrics/wordTimeline';
+import { computeInstrumentalGaps } from '../../lib/ttmlKaraoke';
+import {
+  KaraokeLineContent,
+  BackingVocals,
+  InstrumentalGapDots,
+  karaokeAlignClasses,
+} from '../../lyrics/KaraokeLineContent';
 
 interface LyricsViewProps {
   lyricsData: LyricsPayload;
@@ -18,12 +26,16 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   isPlaying = false,
   onSeek,
 }) => {
-  const { lyrics, isWordSynced, isLineSynced } = lyricsData;
+  const { lyrics, isLineSynced } = lyricsData;
   const currentTrack = usePlayerStore((s) => s.currentTrack);
   const [quoteLineIdx, setQuoteLineIdx] = useState<number | null>(null);
 
-  // Throttled clock: updates at 60fps ONLY if word-synced; otherwise updates at 10fps to save 85% CPU!
-  const [smoothTime, setSmoothTime] = useState<number>(() => getCurrentAudioTime());
+  const timeline = useMemo(() => parseTimelineFromLrc(lyricsData), [lyricsData]);
+  const timelineLines = timeline.lines;
+  const isWordSynced = timeline.mode === 'word_synced' || Boolean(lyricsData.isWordSynced);
+
+  // Throttled clock: 60fps ONLY if word-synced; otherwise ~11fps to save CPU.
+  const [smoothTimeMs, setSmoothTimeMs] = useState<number>(() => Math.round(getCurrentAudioTime() * 1000));
   const lineRefs = useRef<(HTMLDivElement | null)[]>([]);
   const containerRef = useRef<HTMLDivElement>(null);
   const lastScrolledIdxRef = useRef<number>(-2);
@@ -32,20 +44,20 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     if (!isLineSynced) return;
     let animId: number;
     let lastStateUpdate = 0;
-    const minIntervalMs = isWordSynced ? 16 : 90; // 90ms (~11fps) is instantaneous for line sync & dots with near-0% CPU
+    const minIntervalMs = isWordSynced ? 16 : 90;
 
     const frame = (now: number) => {
       if (now - lastStateUpdate >= minIntervalMs) {
         lastStateUpdate = now;
-        const realAudioTime = getCurrentAudioTime();
-        setSmoothTime((prev) => (Math.abs(prev - realAudioTime) > 0.04 ? realAudioTime : prev));
+        const realMs = Math.round(getCurrentAudioTime() * 1000);
+        setSmoothTimeMs((prev) => (Math.abs(prev - realMs) > 40 ? realMs : prev));
       }
       if (isPlaying) {
         animId = requestAnimationFrame(frame);
       }
     };
 
-    setSmoothTime(getCurrentAudioTime());
+    setSmoothTimeMs(Math.round(getCurrentAudioTime() * 1000));
     if (isPlaying) {
       animId = requestAnimationFrame(frame);
     }
@@ -54,42 +66,38 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
   // Derived active line index
   const activeLineIdx = useMemo(() => {
-    if (!isLineSynced || !lyrics || lyrics.length === 0) return -1;
-    for (let i = 0; i < lyrics.length; i++) {
-      if (smoothTime >= lyrics[i].start && smoothTime < lyrics[i].end) {
+    if (!isLineSynced || timelineLines.length === 0) return -1;
+    for (let i = 0; i < timelineLines.length; i++) {
+      if (smoothTimeMs >= timelineLines[i].startMs && smoothTimeMs < timelineLines[i].endMs) {
         return i;
       }
     }
     return -1;
-  }, [smoothTime, lyrics, isLineSynced]);
+  }, [smoothTimeMs, timelineLines, isLineSynced]);
 
-  // Detect Instrumental Intro or Mid-Song Instrumental Solo Gap (>= 5s gap)
-  const instrumentalGap = useMemo(() => {
-    if (!isLineSynced || !lyrics || lyrics.length === 0) return null;
-    const firstStart = lyrics[0].start;
-    if (firstStart >= 5 && smoothTime >= 0 && smoothTime < firstStart) {
-      return {
-        afterLineIdx: -1,
-        progress: Math.max(0, Math.min(1, smoothTime / firstStart)),
-      };
-    }
-    for (let i = 0; i < lyrics.length - 1; i++) {
-      const gapStart = lyrics[i].end;
-      const gapEnd = lyrics[i + 1].start;
-      const gapDuration = gapEnd - gapStart;
-      if (gapDuration >= 6 && smoothTime >= gapStart && smoothTime < gapEnd) {
-        return {
-          afterLineIdx: i,
-          progress: Math.max(0, Math.min(1, (smoothTime - gapStart) / gapDuration)),
-        };
-      }
-    }
-    return null;
-  }, [smoothTime, lyrics, isLineSynced]);
+  const instrumentalGaps = useMemo(
+    () =>
+      computeInstrumentalGaps(
+        timelineLines.map((l) => ({ startMs: l.startMs, endMs: l.endMs }))
+      ),
+    [timelineLines]
+  );
+  const gapAfter = useMemo(() => {
+    const map = new Map<number, (typeof instrumentalGaps)[number]>();
+    instrumentalGaps.forEach((gap) => map.set(gap.afterLineIndex, gap));
+    return map;
+  }, [instrumentalGaps]);
+  const activeGap = useMemo(
+    () => instrumentalGaps.find((g) => smoothTimeMs >= g.startMs && smoothTimeMs < g.endMs) || null,
+    [instrumentalGaps, smoothTimeMs]
+  );
+  const activeGapProgress = activeGap
+    ? Math.max(0, Math.min(1, (smoothTimeMs - activeGap.startMs) / Math.max(1, activeGap.durationMs)))
+    : null;
 
   // Smoothly center active line in view ONLY when activeLineIdx changes
   useEffect(() => {
-    const targetIdx = activeLineIdx !== -1 ? activeLineIdx : instrumentalGap?.afterLineIdx ?? -1;
+    const targetIdx = activeLineIdx !== -1 ? activeLineIdx : activeGap?.afterLineIndex ?? -1;
     if (targetIdx >= 0 && targetIdx !== lastScrolledIdxRef.current) {
       lastScrolledIdxRef.current = targetIdx;
       lineRefs.current[targetIdx]?.scrollIntoView({
@@ -97,40 +105,15 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
         block: 'center',
       });
     }
-  }, [activeLineIdx, instrumentalGap?.afterLineIdx]);
+  }, [activeLineIdx, activeGap?.afterLineIndex]);
 
-  if (!lyrics || lyrics.length === 0) {
+  if (!lyrics || lyrics.length === 0 || timelineLines.length === 0) {
     return (
       <div className="flex h-full items-center justify-center text-muted-foreground font-medium">
         No lyrics available for this track
       </div>
     );
   }
-
-  const renderBreathingDots = (progress: number) => {
-    return (
-      <div className="flex items-center gap-3 py-3 my-2 select-none" aria-label="Instrumental break">
-        {[0, 1, 2].map((dotIdx) => {
-          const threshold = (dotIdx + 1) / 3;
-          const prevThreshold = dotIdx / 3;
-          const dotFill = Math.max(0, Math.min(1, (progress - prevThreshold) / (threshold - prevThreshold)));
-          const isLit = dotFill > 0.15;
-          return (
-            <span
-              key={dotIdx}
-              className="w-3.5 h-3.5 rounded-full transition-transform duration-300 transform-gpu"
-              style={{
-                backgroundColor: isLit ? 'var(--color-primary, #ffffff)' : 'rgba(255,255,255,0.22)',
-                opacity: 0.35 + dotFill * 0.65,
-                transform: `scale(${0.85 + dotFill * 0.35})`,
-                boxShadow: dotFill > 0.6 ? '0 0 12px var(--primary-glow, rgba(255,255,255,0.5))' : 'none',
-              }}
-            />
-          );
-        })}
-      </div>
-    );
-  };
 
   return (
     <div
@@ -142,13 +125,21 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
       }}
     >
       {/* Instrumental Intro Breather Dots before Line 0 */}
-      {instrumentalGap && instrumentalGap.afterLineIdx === -1 && renderBreathingDots(instrumentalGap.progress)}
+      {gapAfter.has(-1) && (
+        <InstrumentalGapDots
+          compact
+          active={activeGap?.afterLineIndex === -1}
+          progress={activeGap?.afterLineIndex === -1 ? activeGapProgress : null}
+        />
+      )}
 
-      {lyrics.map((line, lIdx) => {
+      {timelineLines.map((line, lIdx) => {
         const isLineActive = lIdx === activeLineIdx;
-        const effectiveCenterIdx = activeLineIdx !== -1 ? activeLineIdx : (instrumentalGap?.afterLineIdx ?? 0);
+        const effectiveCenterIdx = activeLineIdx !== -1 ? activeLineIdx : (activeGap?.afterLineIndex ?? 0);
         const distance = Math.abs(lIdx - effectiveCenterIdx);
         const isLinePassed = lIdx < effectiveCenterIdx;
+        const align = karaokeAlignClasses(line.align);
+        const gap = gapAfter.get(lIdx);
 
         let blurClass = '';
         if (!isLineActive) {
@@ -162,8 +153,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
               ref={(el) => {
                 lineRefs.current[lIdx] = el;
               }}
-              onClick={() => onSeek && isLineSynced && onSeek(line.start)}
+              onClick={() => onSeek && isLineSynced && onSeek(line.startMs / 1000)}
               className={`group/lyric relative pr-10 cursor-pointer transition-[transform,opacity] duration-500 ease-out transform-gpu origin-left font-bold tracking-tight text-2xl sm:text-3xl md:text-4xl ${
+                align.self === 'self-end' ? 'ml-auto origin-right' : align.self === 'self-center' ? 'mx-auto' : ''
+              } ${align.text} ${
                 isLineActive
                   ? 'scale-[1.03] opacity-100 text-white'
                   : isLinePassed
@@ -171,37 +164,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   : `opacity-25 hover:opacity-65 scale-[0.97] text-zinc-500 ${blurClass}`
               }`}
             >
-              {isWordSynced && line.words && line.words.length > 0 ? (
-                <span className="inline-flex flex-wrap gap-x-2">
-                  {line.words.map((wordObj, wIdx) => {
-                    const isWordActive = smoothTime >= wordObj.start && smoothTime < wordObj.end;
-                    const isWordPassed = smoothTime >= wordObj.end;
-                    return (
-                      <span
-                        key={wIdx}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onSeek && onSeek(wordObj.start);
-                        }}
-                        className={`transition-transform duration-150 inline-block cursor-pointer ${
-                          isWordActive
-                            ? 'text-white font-black scale-105 -translate-y-0.5'
-                            : isWordPassed
-                            ? 'text-white'
-                            : isLineActive
-                            ? 'text-white/35'
-                            : 'text-current'
-                        }`}
-                      >
-                        {wordObj.word}
-                      </span>
-                    );
-                  })}
-                </span>
-              ) : (
-                <span className={isLineActive ? 'text-white' : 'text-current'}>
-                  {line.text}
-                </span>
+              <KaraokeLineContent line={line} isActive={isLineActive} currentMs={smoothTimeMs} />
+              {line.bg && line.bg.length > 0 && (
+                <BackingVocals
+                  lines={line.bg}
+                  align={line.align}
+                  className={`mt-0.5 ${isLineActive ? '' : 'opacity-70'}`}
+                />
               )}
 
               <button
@@ -218,7 +187,13 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
             </div>
 
             {/* Mid-Song Instrumental Solo Breather Dots */}
-            {instrumentalGap && instrumentalGap.afterLineIdx === lIdx && renderBreathingDots(instrumentalGap.progress)}
+            {gap && (
+              <InstrumentalGapDots
+                compact
+                active={activeGap?.afterLineIndex === lIdx}
+                progress={activeGap?.afterLineIndex === lIdx ? activeGapProgress : null}
+              />
+            )}
           </React.Fragment>
         );
       })}

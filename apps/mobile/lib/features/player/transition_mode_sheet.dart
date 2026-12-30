@@ -5,11 +5,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../audio/audio_providers.dart';
+import '../../audio/solstice_engine.dart';
 import '../../core/audio/osmosis_transition_engine.dart';
 import '../../core/theme/oled_tokens.dart';
 import '../../core/widgets/smoked_glass_container.dart';
 
-/// Opens the Smoked Glass 3-mode Track Transition selector sheet.
+/// Opens the Smoked Glass 4-mode Track Transition selector sheet.
 Future<void> showTransitionModeSheet(BuildContext context) {
   return showModalBottomSheet<void>(
     context: context,
@@ -85,7 +86,97 @@ class _TransitionModeSheetState extends ConsumerState<TransitionModeSheet> {
                     color: OledTokens.textSecondary,
                   ),
                 ),
+                const SizedBox(height: 12),
+                _TransitionPillBar(
+                  selected: prefs.mode,
+                  onSelected: (mode) {
+                    HapticFeedback.selectionClick();
+                    unawaited(controller.setMode(mode));
+                  },
+                ),
                 const SizedBox(height: 14),
+                _ModeCard(
+                  key: const Key('transition_mode_solstice'),
+                  icon: Icons.blur_on_rounded,
+                  title: TransitionMode.solstice.title,
+                  subtitle: TransitionMode.solstice.subtitle,
+                  selected: prefs.mode == TransitionMode.solstice,
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    unawaited(controller.setMode(TransitionMode.solstice));
+                  },
+                  extra: prefs.mode == TransitionMode.solstice
+                      ? Consumer(
+                          builder: (context, statusRef, _) {
+                            final status =
+                                statusRef
+                                    .watch(solsticeStatusProvider)
+                                    .valueOrNull ??
+                                const SolsticeTransitionStatus.analyzing();
+                            return Padding(
+                              padding: const EdgeInsets.only(top: 10),
+                              child: GestureDetector(
+                                key: const Key('solstice_status_long_press'),
+                                behavior: HitTestBehavior.opaque,
+                                onLongPress: () {
+                                  final summary = statusRef
+                                      .read(solsticeDiagnosticProvider)();
+                                  unawaited(
+                                    Clipboard.setData(
+                                      ClipboardData(text: summary),
+                                    ),
+                                  );
+                                  HapticFeedback.lightImpact();
+                                  ScaffoldMessenger.maybeOf(context)
+                                    ?..hideCurrentSnackBar()
+                                    ..showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Solstice diagnostics copied',
+                                        ),
+                                        duration: Duration(milliseconds: 1500),
+                                      ),
+                                    );
+                                },
+                                child: Container(
+                                  key: const Key('solstice_status_readout'),
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 7,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.white.withValues(alpha: 0.05),
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.12,
+                                      ),
+                                    ),
+                                  ),
+                                  child: Text(
+                                    status.displayLabel,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: OledTokens.microLabel.copyWith(
+                                      color: Colors.white.withValues(
+                                        alpha: 0.85,
+                                      ),
+                                      fontWeight: FontWeight.w600,
+                                      letterSpacing: 0.4,
+                                      fontFeatures: const [
+                                        FontFeature.tabularFigures(),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                          },
+                        )
+                      : null,
+                ),
+                const SizedBox(height: 10),
                 _ModeCard(
                   key: const Key('transition_mode_osmosis'),
                   icon: Icons.auto_awesome_rounded,
@@ -208,6 +299,34 @@ class _TransitionModeSheetState extends ConsumerState<TransitionModeSheet> {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _TransitionPillBar extends StatelessWidget {
+  const _TransitionPillBar({
+    required this.selected,
+    required this.onSelected,
+  });
+
+  final TransitionMode selected;
+  final ValueChanged<TransitionMode> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Wrap(
+      key: const Key('transition_mode_pill_bar'),
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final mode in TransitionMode.values)
+          _DurationChip(
+            key: Key('transition_pill_${mode.name}'),
+            label: mode.shortLabel,
+            selected: selected == mode,
+            onTap: () => onSelected(mode),
+          ),
+      ],
     );
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'cloud_sync_models.dart';
@@ -59,24 +60,37 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
     _inFlightSync = false;
   }
 
+  void _safeNotifyApplied(CloudSyncApplyReport report) {
+    try {
+      onRemoteApplied?.call(report);
+    } catch (e, st) {
+      debugPrint('[CloudSync] onRemoteApplied failed: $e\n$st');
+    }
+  }
+
   Future<void> hydrate() async {
-    final session = await service.loadSession();
-    final meta = await service.readMeta();
-    if (!mounted) return;
-    final isSignedIn = session != null;
-    state = state.copyWith(
-      isSignedIn: isSignedIn,
-      email: session?.email,
-      clearEmail: session == null,
-      syncDirty: meta.syncDirty,
-      autoSyncEnabled: meta.autoSyncEnabled,
-      lastSyncedAtMs: meta.lastSyncedAtMs,
-      syncVersion: meta.syncVersion,
-      quota: meta.quota,
-      isSyncing: _inFlightSync,
-    );
-    if (isSignedIn) {
-      unawaited(_refreshQuotaQuietly());
+    try {
+      final session = await service.loadSession();
+      if (!mounted) return;
+      final meta = await service.readMeta();
+      if (!mounted) return;
+      final isSignedIn = session != null;
+      state = state.copyWith(
+        isSignedIn: isSignedIn,
+        email: session?.email,
+        clearEmail: session == null,
+        syncDirty: meta.syncDirty,
+        autoSyncEnabled: meta.autoSyncEnabled,
+        lastSyncedAtMs: meta.lastSyncedAtMs,
+        syncVersion: meta.syncVersion,
+        quota: meta.quota,
+        isSyncing: _inFlightSync,
+      );
+      if (isSignedIn) {
+        unawaited(_refreshQuotaQuietly());
+      }
+    } catch (e, st) {
+      debugPrint('[CloudSync] hydrate failed: $e\n$st');
     }
   }
 
@@ -86,19 +100,26 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
       if (mounted && q != null) {
         state = state.copyWith(quota: q);
       }
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('[CloudSync] _refreshQuotaQuietly failed: $e\n$st');
+    }
   }
 
   Future<void> refreshMeta() async {
-    final meta = await service.readMeta();
     if (!mounted) return;
-    state = state.copyWith(
-      syncDirty: meta.syncDirty,
-      autoSyncEnabled: meta.autoSyncEnabled,
-      lastSyncedAtMs: meta.lastSyncedAtMs,
-      syncVersion: meta.syncVersion,
-      quota: meta.quota,
-    );
+    try {
+      final meta = await service.readMeta();
+      if (!mounted) return;
+      state = state.copyWith(
+        syncDirty: meta.syncDirty,
+        autoSyncEnabled: meta.autoSyncEnabled,
+        lastSyncedAtMs: meta.lastSyncedAtMs,
+        syncVersion: meta.syncVersion,
+        quota: meta.quota,
+      );
+    } catch (e, st) {
+      debugPrint('[CloudSync] refreshMeta failed: $e\n$st');
+    }
   }
 
   Future<void> setAutoSyncEnabled(bool enabled) async {
@@ -147,7 +168,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
           .timeout(_syncCallTimeout);
       await refreshMeta();
       if (mergeRes.ok && mergeRes.data != null) {
-        onRemoteApplied?.call(mergeRes.data!);
+        _safeNotifyApplied(mergeRes.data!);
       }
       if (mounted) {
         state = state.copyWith(
@@ -159,7 +180,8 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
         );
       }
       return (ok: true, recoveryKey: res.data!.recoveryKey, error: null);
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] signUp failed: $e\n$st');
       const msg = 'Could not reach Cloud Sync right now. Please try again.';
       if (mounted) {
         state = state.copyWith(
@@ -207,7 +229,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
           .timeout(_syncCallTimeout);
       await refreshMeta();
       if (mergeRes.ok && mergeRes.data != null) {
-        onRemoteApplied?.call(mergeRes.data!);
+        _safeNotifyApplied(mergeRes.data!);
       }
       if (mounted) {
         state = state.copyWith(
@@ -218,7 +240,8 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
         );
       }
       return (ok: true, error: null);
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] signIn failed: $e\n$st');
       const msg = 'Could not reach Cloud Sync right now. Please try again.';
       if (mounted) {
         state = state.copyWith(
@@ -300,7 +323,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
     final mergeRes = await service.syncLibraryNow(firstSignIn: true);
     await refreshMeta();
     if (mergeRes.ok && mergeRes.data != null) {
-      onRemoteApplied?.call(mergeRes.data!);
+      _safeNotifyApplied(mergeRes.data!);
     }
     return (ok: true, error: null);
   }
@@ -324,7 +347,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
     final mergeRes = await service.syncLibraryNow(firstSignIn: true);
     await refreshMeta();
     if (mergeRes.ok && mergeRes.data != null) {
-      onRemoteApplied?.call(mergeRes.data!);
+      _safeNotifyApplied(mergeRes.data!);
     }
     return (ok: true, recoveryKey: res.data!.recoveryKey, error: null);
   }
@@ -360,7 +383,7 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
 
       if (res.ok) {
         if (res.data != null) {
-          onRemoteApplied?.call(res.data!);
+          _safeNotifyApplied(res.data!);
         }
         state = state.copyWith(
           isSyncing: false,
@@ -388,7 +411,8 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
         statusHint: errorMsg,
       );
       return (ok: false, error: errorMsg, retryAfterSec: res.retryAfterSec);
-    } on TimeoutException {
+    } on TimeoutException catch (e, st) {
+      debugPrint('[CloudSync] syncNow timed out: $e\n$st');
       const errorMsg =
           'Taking longer than expected. Please try again in a moment.';
       if (mounted) {
@@ -399,7 +423,8 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
         );
       }
       return (ok: false, error: errorMsg, retryAfterSec: null);
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] syncNow failed: $e\n$st');
       const errorMsg = 'Could not sync right now. Please try again.';
       if (mounted) {
         state = state.copyWith(
@@ -426,9 +451,11 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
           .timeout(_syncCallTimeout);
       await refreshMeta();
       if (report != null) {
-        onRemoteApplied?.call(report);
+        _safeNotifyApplied(report);
       }
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('[CloudSync] syncOnOpen failed: $e\n$st');
+    }
   }
 
   Future<void> flushOnClose() async {
@@ -440,7 +467,9 @@ class CloudSyncController extends StateNotifier<CloudSyncState> {
       if (pushed) {
         await refreshMeta();
       }
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('[CloudSync] flushOnClose failed: $e\n$st');
+    }
   }
 
   @override

@@ -495,4 +495,67 @@ body {
   contain-intrinsic-size: 1px 320px;
 }
 
+/* ── Pass 2B: Queue-open GPU hygiene (pause blur/ambient motion) ─────── */
+html[data-queue-panel="open"] [class*="backdrop-blur"],
+html[data-queue-panel="open"] .liquid-glass-panel,
+html[data-queue-panel="open"] .liquid-glass-card,
+html[data-queue-panel="open"] .liquid-glass-pill,
+html[data-queue-panel="open"] .liquid-glass-dropdown {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+html[data-queue-panel="open"] .melo-ambient-drift,
+html[data-queue-panel="open"] .melo-ambient-pulse,
+html[data-queue-panel="open"] .melo-gap-dot-pulse,
+html[data-queue-panel="open"] .animate-pulse,
+html[data-queue-panel="open"] .animate-spin,
+html[data-queue-panel="open"] .animate-ping {
+  animation-play-state: paused !important;
+}
+html[data-queue-panel="open"] .melo-queue-panel {
+  background-color: rgba(9, 10, 14, 0.97) !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* ── Active-row-only marquee (non-active rows use static ellipsis) ───── */
+@keyframes melo-marquee-scroll {
+  0%, 15% {
+    transform: translate3d(0, 0, 0);
+  }
+  85%, 100% {
+    transform: translate3d(calc(-100% + 180px), 0, 0);
+  }
+}
+.melo-marquee-track {
+  animation: melo-marquee-scroll 9s ease-in-out infinite alternate;
+  will-change: transform;
+}
+:root[data-motion="off"] .melo-marquee-track {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .melo-marquee-track {
+    animation: none;
+  }
+}
+
+/* ── Calm monochrome instrumental gap dot pulse ──────────────────────── */
+@keyframes melo-gap-pulse {
+  0%, 100% {
+    transform: scale(0.82);
+    opacity: 0.45;
+  }
+  50% {
+    transform: scale(1.12);
+    opacity: 0.95;
+  }
+}
+.melo-gap-dot-pulse {
+  animation: melo-gap-pulse 1.9s ease-in-out infinite;
+}
+:root[data-motion="off"] .melo-gap-dot-pulse {
+  animation: none;
+}
+
 

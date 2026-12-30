@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from 'react';
 import Link from '../../shims/link';
 import { usePathname, useRouter } from '../../shims/navigation';
-import { Home, Compass, Library, Clock, LogOut, BarChart3, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { Home, Compass, Library, Clock, LogOut, BarChart3, PanelLeftClose, PanelLeftOpen, Sparkles } from 'lucide-react';
 import { cn } from '../../lib/utils';
 import { useAuthStore } from '../../store/useAuthStore';
 import { useUIStore } from '../../store/useUIStore';
@@ -86,6 +86,7 @@ export function Sidebar() {
             <p className="px-3 text-[11px] font-bold text-white uppercase tracking-wider mb-2">Discover</p>
           )}
           <NavLink href="/" icon={Home} isActive={pathname === '/'} isCollapsed={isSidebarCollapsed}>Home</NavLink>
+          <NavLink href="/dig" icon={Sparkles} isActive={pathname.startsWith('/dig')} isCollapsed={isSidebarCollapsed}>Dig</NavLink>
           <NavLink href="/search" icon={Compass} isActive={pathname.startsWith('/search')} isCollapsed={isSidebarCollapsed}>Discover</NavLink>
         </div>
 

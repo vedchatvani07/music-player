@@ -1,25 +1,37 @@
 import 'dart:isolate';
 import 'dart:math' as math;
 
+import '../../data/models/track.dart';
+
 /// Playback transition mode between consecutive tracks.
 enum TransitionMode {
   off,
   timed,
-  osmosis;
+  osmosis,
+  solstice;
 
   static TransitionMode fromStorage(String? raw) {
     return switch (raw?.trim().toLowerCase()) {
       'off' => TransitionMode.off,
       'timed' => TransitionMode.timed,
       'osmosis' => TransitionMode.osmosis,
+      'solstice' => TransitionMode.solstice,
       _ => TransitionMode.osmosis,
     };
   }
+
+  String get shortLabel => switch (this) {
+        TransitionMode.off => 'Off',
+        TransitionMode.timed => 'Crossfade',
+        TransitionMode.osmosis => 'Osmosis',
+        TransitionMode.solstice => 'Solstice',
+      };
 
   String get title => switch (this) {
         TransitionMode.off => 'Off (Gapless)',
         TransitionMode.timed => 'Timed Crossfade',
         TransitionMode.osmosis => 'Intelligent Osmosis',
+        TransitionMode.solstice => 'Solstice',
       };
 
   String get subtitle => switch (this) {
@@ -27,6 +39,7 @@ enum TransitionMode {
         TransitionMode.timed => 'Fixed overlap fade between tracks',
         TransitionMode.osmosis =>
           'Beat-matched, vocal-aware transitions that fall back to gapless when needed',
+        TransitionMode.solstice => 'Beat & vocal-aware mixing.',
       };
 }
 
@@ -46,6 +59,7 @@ class TransitionPreferences {
         TransitionMode.off => 'Transitions • Off',
         TransitionMode.timed => 'Crossfade • ${clampedTimedSeconds}s',
         TransitionMode.osmosis => 'Osmosis • Auto',
+        TransitionMode.solstice => 'Solstice • Auto',
       };
 
   TransitionPreferences copyWith({
@@ -116,6 +130,8 @@ enum OsmosisPlanReason {
   gaplessMode,
   timedCrossfade,
   osmosisBeatAligned,
+  solsticeBeatVocalAligned,
+  solsticeVocalPhaseMix,
   doNoHarmSameAlbum,
   doNoHarmEarlySilence,
   doNoHarmTrackTooShort,
@@ -137,6 +153,9 @@ class OsmosisTransitionPlan {
     this.harmonicRatio = 1.0,
     this.outroVocalRatio,
     this.introVocalRatio,
+    this.loopStartMs,
+    this.loopEndMs,
+    this.loopBars = 0,
   });
 
   final bool useCrossfade;
@@ -150,6 +169,9 @@ class OsmosisTransitionPlan {
   final double harmonicRatio;
   final double? outroVocalRatio;
   final double? introVocalRatio;
+  final int? loopStartMs;
+  final int? loopEndMs;
+  final int loopBars;
 
   static const OsmosisTransitionPlan gapless = OsmosisTransitionPlan(
     useCrossfade: false,
@@ -192,10 +214,100 @@ abstract final class OsmosisTransitionEngine {
     return Isolate.run(() => analyze(input));
   }
 
+  /// Returns true when [current] and [next] belong to the same album played
+  /// consecutively without shuffle, so both Osmosis and Solstice bypass
+  /// crossfading/beat-locking to preserve gapless album transitions.
+  static bool isSequentialAlbumTransition(
+    Track current,
+    Track next, {
+    bool isShuffled = false,
+  }) {
+    if (isShuffled) return false;
+    final idA = current.albumId?.trim().toLowerCase() ?? '';
+    final idB = next.albumId?.trim().toLowerCase() ?? '';
+    if (idA.isNotEmpty && idB.isNotEmpty && idA == idB) {
+      return true;
+    }
+    final albA = (current.album ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    final albB = (next.album ?? '')
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return albA.isNotEmpty && albB.isNotEmpty && albA == albB;
+  }
+
+  static const double silenceRmsThreshold = 0.00562; // ~ -45 dBFS
+  static const int maxIntroSilenceTrimMs = 12000;
+  static const int shortClashFadeMs = 2000;
+
+  /// Scans lightweight amplitude envelope in 50ms chunks for `< -45 dBFS`
+  /// silence trimming (`outroTrailingSilenceMs` & `introCueMs <= 12s`).
+  static ({int leadingSilenceMs, int trailingSilenceMs, double rms})
+  scanAmplitudeBounds(
+    List<double> pcmSamples, {
+    int sampleRate = 22050,
+  }) {
+    if (pcmSamples.isEmpty || sampleRate <= 0) {
+      return (leadingSilenceMs: 0, trailingSilenceMs: 0, rms: 0.0);
+    }
+    final frameSamples = math.max(1, (sampleRate * 0.05).round());
+    final totalFrames = pcmSamples.length ~/ frameSamples;
+    if (totalFrames <= 0) {
+      return (leadingSilenceMs: 0, trailingSilenceMs: 0, rms: 0.0);
+    }
+
+    var sumSqAll = 0.0;
+    var firstAudibleFrame = totalFrames;
+    var lastAudibleFrame = -1;
+
+    for (var f = 0; f < totalFrames; f++) {
+      final start = f * frameSamples;
+      var sumSq = 0.0;
+      for (var i = 0; i < frameSamples; i++) {
+        final s = pcmSamples[start + i];
+        sumSq += s * s;
+      }
+      sumSqAll += sumSq;
+      final frameRms = math.sqrt(sumSq / frameSamples);
+      if (frameRms >= silenceRmsThreshold) {
+        if (firstAudibleFrame == totalFrames) firstAudibleFrame = f;
+        lastAudibleFrame = f;
+      }
+    }
+
+    final leadingMs = (firstAudibleFrame < totalFrames ? firstAudibleFrame * 50 : 0)
+        .clamp(0, maxIntroSilenceTrimMs);
+    final trailingMs = lastAudibleFrame >= 0
+        ? ((totalFrames - 1 - lastAudibleFrame) * 50).clamp(0, maxIntroSilenceTrimMs)
+        : 0;
+    final totalRms = math.sqrt(sumSqAll / (totalFrames * frameSamples));
+    return (
+      leadingSilenceMs: leadingMs,
+      trailingSilenceMs: trailingMs,
+      rms: totalRms,
+    );
+  }
+
   /// Synchronous pure-Dart planner invoked inside [analyzeAsync] and unit tests.
   static OsmosisTransitionPlan analyze(OsmosisAnalysisInput input) {
     if (input.mode == TransitionMode.off) {
       return OsmosisTransitionPlan.gapless;
+    }
+
+    if (input.sameAlbumConsecutive) {
+      return const OsmosisTransitionPlan(
+        useCrossfade: false,
+        reason: OsmosisPlanReason.doNoHarmSameAlbum,
+        overlapMs: 0,
+        startOffsetBeforeEndMs: 0,
+      );
     }
 
     final durA = input.trackA.durationMs;
@@ -219,13 +331,34 @@ abstract final class OsmosisTransitionEngine {
       );
     }
 
-    // Intelligent Osmosis "Do No Harm" safeguards (same-album transitions still crossfade normally):
-    if (input.hardStopEarlySilence || input.trackA.trailingSilenceMs >= 3500) {
-      return const OsmosisTransitionPlan(
+    // Intelligent Osmosis "Do No Harm" safeguards & `< -45 dBFS` silence trimming.
+    final boundsA = input.trackA.pcmSamples != null &&
+            input.trackA.pcmSamples!.isNotEmpty
+        ? scanAmplitudeBounds(
+            input.trackA.pcmSamples!,
+            sampleRate: input.trackA.pcmSampleRate,
+          )
+        : (leadingSilenceMs: 0, trailingSilenceMs: 0, rms: 0.0);
+    final boundsB = input.trackB.pcmSamples != null &&
+            input.trackB.pcmSamples!.isNotEmpty
+        ? scanAmplitudeBounds(
+            input.trackB.pcmSamples!,
+            sampleRate: input.trackB.pcmSampleRate,
+          )
+        : (leadingSilenceMs: 0, trailingSilenceMs: 0, rms: 0.0);
+    final effectiveTrailingSilenceMs = math.max(
+      input.trackA.trailingSilenceMs,
+      boundsA.trailingSilenceMs,
+    );
+    final effectiveIntroCueMs = boundsB.leadingSilenceMs;
+
+    if (input.hardStopEarlySilence || effectiveTrailingSilenceMs >= 3500) {
+      return OsmosisTransitionPlan(
         useCrossfade: false,
         reason: OsmosisPlanReason.doNoHarmEarlySilence,
         overlapMs: 0,
-        startOffsetBeforeEndMs: 0,
+        startOffsetBeforeEndMs: effectiveTrailingSilenceMs.clamp(0, 12000),
+        trackBEntryOffsetMs: effectiveIntroCueMs,
       );
     }
 
@@ -268,18 +401,25 @@ abstract final class OsmosisTransitionEngine {
       rateNudge = (bpmA / targetScaledB).clamp(minRateNudge, maxRateNudge);
     }
 
-    // Vocal collision guard in 300 Hz - 3.4 kHz presence band.
+    // Vocal/loudness collision guard in 300 Hz - 3.4 kHz presence band:
+    // shorten Osmosis overlap to a crisp 2.0s equal-power fade (or silence-trimmed cut)
+    // instead of muddy overlapping vocals.
     final outroVocal = analyzedA.vocalRatio;
     final introVocal = analyzedB.vocalRatio;
-    if (outroVocal != null &&
+    final highVocalClash =
+        outroVocal != null &&
         introVocal != null &&
         outroVocal >= input.vocalCollisionThreshold &&
-        introVocal >= input.vocalCollisionThreshold) {
+        introVocal >= input.vocalCollisionThreshold;
+    final highLoudnessClash = boundsA.rms >= 0.24 && boundsB.rms >= 0.24;
+    if (highVocalClash || highLoudnessClash) {
       return OsmosisTransitionPlan(
-        useCrossfade: false,
+        useCrossfade: true,
         reason: OsmosisPlanReason.doNoHarmVocalCollision,
-        overlapMs: 0,
-        startOffsetBeforeEndMs: 0,
+        overlapMs: shortClashFadeMs,
+        startOffsetBeforeEndMs:
+            shortClashFadeMs + effectiveTrailingSilenceMs.clamp(0, 1200),
+        trackBEntryOffsetMs: effectiveIntroCueMs,
         bpmA: bpmA,
         bpmB: bpmB,
         harmonicRatio: bestHarmonic,
@@ -291,19 +431,21 @@ abstract final class OsmosisTransitionEngine {
     // Align overlap to an 8-beat or 4-beat phrase inside [4000ms .. 9000ms].
     final overlapMs = _computePhraseOverlapMs(
       bpmA: bpmA,
-      trailingSilenceMs: input.trackA.trailingSilenceMs,
+      trailingSilenceMs: effectiveTrailingSilenceMs,
     );
 
-    final entryOffsetMs = _computeDownbeatSnapMs(
+    final downbeatSnapMs = _computeDownbeatSnapMs(
       bpm: bpmB,
       rawDownbeatOffsetMs: analyzedB.downbeatOffsetMs,
     );
+    final entryOffsetMs = math.max(effectiveIntroCueMs, downbeatSnapMs);
 
     return OsmosisTransitionPlan(
       useCrossfade: true,
       reason: OsmosisPlanReason.osmosisBeatAligned,
       overlapMs: overlapMs,
-      startOffsetBeforeEndMs: overlapMs + input.trackA.trailingSilenceMs.clamp(0, 1200),
+      startOffsetBeforeEndMs:
+          overlapMs + effectiveTrailingSilenceMs.clamp(0, 1200),
       trackBEntryOffsetMs: entryOffsetMs,
       trackBRateNudge: rateNudge,
       bpmA: bpmA,

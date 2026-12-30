@@ -16,10 +16,13 @@ import '../data/models/track.dart';
 import '../data/services/artist_album_service.dart';
 import '../data/services/playlist_import_service.dart';
 import '../data/services/search_suggestions_service.dart';
+import '../features/discovery/unheard_tuner_bar.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
 import '../widgets/mini_equalizer.dart';
+import '../widgets/offline_status_banner.dart';
 import '../widgets/spotify_import_sheet.dart';
+import '../widgets/swipeable_track_tile.dart';
 import '../widgets/tactile_scale.dart';
 import '../widgets/downloaded_badge.dart';
 import '../widgets/track_artwork.dart';
@@ -217,13 +220,16 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     });
 
     try {
+      final isOffline = ref.read(downloadedOnlyModeProvider);
       final resultsFuture = ref
           .read(streamResolverProvider)
           .searchAll(query, cancelToken: token);
-      final richFuture = ref
-          .read(artistAlbumServiceProvider)
-          .searchArtistsAndAlbums(query, cancelToken: token)
-          .catchError((_) => const RichSearchResult());
+      final richFuture = isOffline
+          ? Future<RichSearchResult>.value(const RichSearchResult())
+          : ref
+                .read(artistAlbumServiceProvider)
+                .searchArtistsAndAlbums(query, cancelToken: token)
+                .catchError((_) => const RichSearchResult());
 
       final songs = await resultsFuture;
       final rich = await richFuture;
@@ -302,12 +308,24 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       playbackStateProvider.select((v) => v.valueOrNull?.playing ?? false),
     );
     final libraryDao = ref.watch(libraryDaoProvider);
+    final downloadedOnly = ref.watch(downloadedOnlyModeProvider);
+    final completedIds = ref.watch(completedDownloadIdsProvider);
     final bottomReserve = MediaQuery.paddingOf(context).bottom + 148;
 
+    final visibleSongs = downloadedOnly
+        ? _songResults
+            .where((t) => t.source == 'local' || completedIds.contains(t.id))
+            .toList(growable: false)
+        : _songResults;
+    final visibleArtists =
+        downloadedOnly ? const <ArtistSearchHit>[] : _artistResults;
+    final visibleAlbums =
+        downloadedOnly ? const <AlbumSearchHit>[] : _albumResults;
+
     final hasAnyResults =
-        _songResults.isNotEmpty ||
-        _artistResults.isNotEmpty ||
-        _albumResults.isNotEmpty;
+        visibleSongs.isNotEmpty ||
+        visibleArtists.isNotEmpty ||
+        visibleAlbums.isNotEmpty;
 
     return Scaffold(
       backgroundColor: OledTokens.oledBlack,
@@ -464,6 +482,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       ),
                     ),
                   ],
+                  const OfflineStatusBanner(margin: EdgeInsets.only(top: 10)),
                 ],
               ),
             ),
@@ -494,7 +513,65 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       ),
                     )
-                  else if (!hasAnyResults)
+                  else if (!hasAnyResults) ...[
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6, bottom: 16),
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          OutlinedButton.icon(
+                            onPressed: () =>
+                                unawaited(showUnheardTunerSheet(context)),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: OledTokens.obsidianSurface,
+                              side: BorderSide(color: OledTheme.hairlineColor),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  OledTokens.radiusPill,
+                                ),
+                              ),
+                            ),
+                            icon: const Icon(Icons.tune_rounded, size: 16),
+                            label: const Text(
+                              'Unheard Tuner',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: () {
+                              HapticFeedback.selectionClick();
+                              ref
+                                  .read(activeShellBranchIndexProvider.notifier)
+                                  .state = 1;
+                              context.go('/dig');
+                            },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              backgroundColor: OledTokens.obsidianSurface,
+                              side: BorderSide(color: OledTheme.hairlineColor),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(
+                                  OledTokens.radiusPill,
+                                ),
+                              ),
+                            ),
+                            icon: const Icon(Icons.swipe_rounded, size: 16),
+                            label: const Text(
+                              'Crate Digging',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     StreamBuilder<List<RecentSearchRow>>(
                       stream: libraryDao.watchRecentSearches(limit: 10),
                       builder: (context, snapshot) {
@@ -574,9 +651,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           ],
                         );
                       },
-                    )
+                    ),
+                  ]
                   else if (_activeCategory == SearchCategoryFilter.all) ...[
-                    if (_artistResults.isNotEmpty) ...[
+                    if (visibleArtists.isNotEmpty) ...[
                       const Text('Artists', style: OledTokens.sectionHeader),
                       const SizedBox(height: 10),
                       RepaintBoundary(
@@ -585,11 +663,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
                             physics: const BouncingScrollPhysics(),
-                            itemCount: _artistResults.length,
+                            itemCount: visibleArtists.length,
                             separatorBuilder: (_, _) =>
                                 const SizedBox(width: 14),
                             itemBuilder: (context, index) {
-                              final hit = _artistResults[index];
+                              final hit = visibleArtists[index];
                               return TactileScale(
                                 onTap: () => _openArtist(hit),
                                 child: SizedBox(
@@ -623,7 +701,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       ),
                       const SizedBox(height: 16),
                     ],
-                    if (_albumResults.isNotEmpty) ...[
+                    if (visibleAlbums.isNotEmpty) ...[
                       const Text('Albums', style: OledTokens.sectionHeader),
                       const SizedBox(height: 10),
                       RepaintBoundary(
@@ -632,11 +710,11 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           child: ListView.separated(
                             scrollDirection: Axis.horizontal,
                             physics: const BouncingScrollPhysics(),
-                            itemCount: _albumResults.length,
+                            itemCount: visibleAlbums.length,
                             separatorBuilder: (_, _) =>
                                 const SizedBox(width: 12),
                             itemBuilder: (context, index) {
-                              final album = _albumResults[index];
+                              final album = visibleAlbums[index];
                               return TactileScale(
                                 onTap: () => _openAlbum(album),
                                 child: SizedBox(
@@ -676,61 +754,77 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       ),
                       const SizedBox(height: 18),
                     ],
-                    if (_songResults.isNotEmpty) ...[
+                    if (visibleSongs.isNotEmpty) ...[
                       const Text('Songs', style: OledTokens.sectionHeader),
                       const SizedBox(height: 10),
-                      ..._songResults.take(25).map((track) {
-                        return _SearchTrackRow(
-                          track: track,
-                          downloadItem: downloadsMap[track.id],
-                          isActivePlaying:
-                              isPlaying && currentTrackId == track.id,
-                          onPlay: () {
-                            HapticFeedback.selectionClick();
-                            unawaited(
-                              ref
-                                  .read(audioHandlerProvider)
-                                  .playTrackFromSource(
-                                    track,
-                                    playSource: 'search',
-                                  ),
-                            );
-                          },
-                          onDownload: () => unawaited(
-                            showDownloadSourceSheet(context, ref, track),
+                      ...visibleSongs.take(25).map((track) {
+                        return SwipeableTrackTile(
+                          onPlayNext: () => unawaited(
+                            ref.read(audioHandlerProvider).playNext(track),
                           ),
-                          onMore: () => unawaited(
-                            showTrackOptionsSheet(context, ref, track),
+                          onEnqueue: () => unawaited(
+                            ref.read(audioHandlerProvider).enqueueTrack(track),
+                          ),
+                          child: _SearchTrackRow(
+                            track: track,
+                            downloadItem: downloadsMap[track.id],
+                            isActivePlaying:
+                                isPlaying && currentTrackId == track.id,
+                            onPlay: () {
+                              HapticFeedback.selectionClick();
+                              unawaited(
+                                ref
+                                    .read(audioHandlerProvider)
+                                    .playTrackFromSource(
+                                      track,
+                                      playSource: 'search',
+                                    ),
+                              );
+                            },
+                            onDownload: () => unawaited(
+                              showDownloadSourceSheet(context, ref, track),
+                            ),
+                            onMore: () => unawaited(
+                              showTrackOptionsSheet(context, ref, track),
+                            ),
                           ),
                         );
                       }),
                     ],
                   ] else if (_activeCategory == SearchCategoryFilter.songs) ...[
-                    if (_songResults.isNotEmpty) ...[
+                    if (visibleSongs.isNotEmpty) ...[
                       const Text('Songs', style: OledTokens.sectionHeader),
                       const SizedBox(height: 10),
-                      ..._songResults.map((track) {
-                        return _SearchTrackRow(
-                          track: track,
-                          downloadItem: downloadsMap[track.id],
-                          isActivePlaying:
-                              isPlaying && currentTrackId == track.id,
-                          onPlay: () {
-                            HapticFeedback.selectionClick();
-                            unawaited(
-                              ref
-                                  .read(audioHandlerProvider)
-                                  .playTrackFromSource(
-                                    track,
-                                    playSource: 'search',
-                                  ),
-                            );
-                          },
-                          onDownload: () => unawaited(
-                            showDownloadSourceSheet(context, ref, track),
+                      ...visibleSongs.map((track) {
+                        return SwipeableTrackTile(
+                          onPlayNext: () => unawaited(
+                            ref.read(audioHandlerProvider).playNext(track),
                           ),
-                          onMore: () => unawaited(
-                            showTrackOptionsSheet(context, ref, track),
+                          onEnqueue: () => unawaited(
+                            ref.read(audioHandlerProvider).enqueueTrack(track),
+                          ),
+                          child: _SearchTrackRow(
+                            track: track,
+                            downloadItem: downloadsMap[track.id],
+                            isActivePlaying:
+                                isPlaying && currentTrackId == track.id,
+                            onPlay: () {
+                              HapticFeedback.selectionClick();
+                              unawaited(
+                                ref
+                                    .read(audioHandlerProvider)
+                                    .playTrackFromSource(
+                                      track,
+                                      playSource: 'search',
+                                    ),
+                              );
+                            },
+                            onDownload: () => unawaited(
+                              showDownloadSourceSheet(context, ref, track),
+                            ),
+                            onMore: () => unawaited(
+                              showTrackOptionsSheet(context, ref, track),
+                            ),
                           ),
                         );
                       }),
@@ -745,10 +839,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       ),
                   ] else if (_activeCategory == SearchCategoryFilter.artists) ...[
-                    if (_artistResults.isNotEmpty) ...[
+                    if (visibleArtists.isNotEmpty) ...[
                       const Text('Artists', style: OledTokens.sectionHeader),
                       const SizedBox(height: 10),
-                      ..._artistResults.map((hit) {
+                      ...visibleArtists.map((hit) {
                         return Padding(
                           padding: const EdgeInsets.only(bottom: 8),
                           child: TactileScale(
@@ -801,13 +895,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         ),
                       ),
                   ] else if (_activeCategory == SearchCategoryFilter.albums) ...[
-                    if (_albumResults.isNotEmpty) ...[
+                    if (visibleAlbums.isNotEmpty) ...[
                       const Text('Albums', style: OledTokens.sectionHeader),
                       const SizedBox(height: 12),
                       GridView.builder(
                         shrinkWrap: true,
                         physics: const NeverScrollableScrollPhysics(),
-                        itemCount: _albumResults.length,
+                        itemCount: visibleAlbums.length,
                         gridDelegate:
                             const SliverGridDelegateWithFixedCrossAxisCount(
                           crossAxisCount: 2,
@@ -816,7 +910,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           childAspectRatio: 0.74,
                         ),
                         itemBuilder: (context, index) {
-                          final album = _albumResults[index];
+                          final album = visibleAlbums[index];
                           final subtitle = [
                             album.artist,
                             if (album.year != null && album.year!.isNotEmpty)
@@ -1101,6 +1195,7 @@ class _SearchTrackRow extends StatelessWidget {
             alignment: Alignment.center,
             children: [
               TrackArtwork(
+                trackId: track.id,
                 artworkUrl: track.artworkUrl,
                 size: 52,
                 radius: 10,
@@ -1140,8 +1235,12 @@ class _SearchTrackRow extends StatelessWidget {
                 ),
               ),
               if (isCompleted || track.source == 'local') ...[
-                const SizedBox(width: 6),
-                const DownloadedBadge(size: 13),
+                const SizedBox(width: 2),
+                DownloadedBadge(
+                  size: 14,
+                  track: track,
+                  interactive: isCompleted,
+                ),
               ],
               const SizedBox(width: 6),
               Container(

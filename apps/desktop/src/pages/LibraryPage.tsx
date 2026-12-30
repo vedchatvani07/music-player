@@ -5,6 +5,8 @@ import {
   useUIStore, 
   usePlayerStore,
   useOfflineSync,
+  useOfflineModeStore,
+  useOpenSubsonicStore,
   useMostPlayedMonth,
   useForgottenFavorites,
   useLocalMusicStore,
@@ -34,6 +36,9 @@ import {
   type CollabPlaylistDetails,
   type FriendBlend,
   type TimeCapsule,
+  isActiveCollabPlaylist,
+  getLocalActiveCollab,
+  collabPillLabel,
 } from '@melo/ui';
 import { 
   Plus, 
@@ -49,12 +54,16 @@ import {
   Play,
   MoreVertical,
   CornerDownRight,
+  ListPlus,
   FolderOpen,
   Trash2,
   Disc,
   Cloud,
   Radio,
   Users,
+  WifiOff,
+  Server,
+  RefreshCcw,
 } from 'lucide-react';
 import { motion } from 'framer-motion';
 import { toast } from 'sonner';
@@ -73,8 +82,20 @@ export function LibraryPage() {
     toggleSaveAlbum,
     flacDownloadPath,
   } = useUIStore();
-  const { setCurrentTrack, setQueue, playNext } = usePlayerStore();
+  const { setCurrentTrack, setQueue, playNext, addToQueue } = usePlayerStore();
   const { downloadedTracks } = useOfflineSync();
+  const {
+    manualOfflineMode,
+    effectiveOfflineMode,
+    setManualOfflineMode,
+  } = useOfflineModeStore();
+  const {
+    enabled: osEnabled,
+    connectionStatus: osStatus,
+    albums: osAlbums,
+    tracks: osTracks,
+    refreshLibraryIndex: refreshOpenSubsonic,
+  } = useOpenSubsonicStore();
   const {
     isSignedIn: isCloudSignedIn,
     syncDirty: isCloudDirty,
@@ -347,6 +368,23 @@ export function LibraryPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <button
+            type="button"
+            onClick={() => void setManualOfflineMode(!manualOfflineMode)}
+            title={
+              effectiveOfflineMode
+                ? 'Offline Mode active · Click to go online'
+                : 'Switch to Offline Mode (Downloads & Local Music only)'
+            }
+            className={`w-[104px] justify-center flex items-center gap-1.5 px-3 py-2 border font-semibold rounded-full transition-colors text-xs cursor-pointer shrink-0 ${
+              effectiveOfflineMode
+                ? 'bg-zinc-200 text-zinc-950 border-white/30 hover:bg-white'
+                : 'bg-white/[0.07] hover:bg-white/[0.14] border-white/15 text-zinc-200'
+            }`}
+          >
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>{manualOfflineMode ? 'Offline' : effectiveOfflineMode ? 'Offline*' : 'Online'}</span>
+          </button>
+          <button
             onClick={async () => {
               if (!isCloudSignedIn) {
                 openCloudSyncModal();
@@ -548,6 +586,35 @@ export function LibraryPage() {
                             {new Date(entry.modified_ms).toLocaleDateString()}
                           </span>
 
+                          <div className="hidden group-hover:flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              data-testid="track-quick-play-next"
+                              title="Play Next"
+                              aria-label="Play Next"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                playNext(trackObj as any);
+                              }}
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <CornerDownRight className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="track-quick-add-queue"
+                              title="Add to Queue"
+                              aria-label="Add to Queue"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                addToQueue(trackObj as any);
+                              }}
+                              className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                            >
+                              <ListPlus className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+
                           <div className="relative">
                             <button
                               type="button"
@@ -747,6 +814,9 @@ export function LibraryPage() {
                 {filteredPlaylists.map((playlist: any) => {
                   const pid = String(playlist._id || playlist.id);
                   const collabInfo = collabById.get(pid);
+                  const localCollab = getLocalActiveCollab(pid);
+                  const showCollab = Boolean(collabInfo) || Boolean(localCollab) || isActiveCollabPlaylist(pid);
+                  const collabCount = collabInfo?.members?.length || localCollab?.memberCount || 1;
                   return (
                   <Link key={pid} href={`/library/${pid}`}>
                     <div className="group relative bg-white/5 border border-white/10 rounded-2xl overflow-hidden p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-300 cursor-pointer flex flex-col h-full shadow-lg">
@@ -763,9 +833,9 @@ export function LibraryPage() {
                       </div>
                       <div className="flex items-center gap-1.5">
                         <h3 className="font-bold text-white text-base truncate group-hover:text-primary transition-colors flex-1">{playlist.name}</h3>
-                        {collabInfo && (
-                          <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[10px] font-bold shrink-0">
-                            Collab · {collabInfo.members.length}
+                        {showCollab && (
+                          <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-semibold shrink-0">
+                            {collabPillLabel(collabCount)}
                           </span>
                         )}
                       </div>
@@ -776,14 +846,14 @@ export function LibraryPage() {
                 })}
                 {remoteOnlyCollabs.map((c) => (
                   <Link key={c.playlist.id} href={`/library/${c.playlist.id}`}>
-                    <div className="group relative bg-white/5 border border-cyan-400/20 rounded-2xl overflow-hidden p-4 hover:bg-white/10 hover:border-cyan-400/40 transition-all duration-300 cursor-pointer flex flex-col h-full shadow-lg">
+                    <div className="group relative bg-white/5 border border-white/10 rounded-2xl overflow-hidden p-4 hover:bg-white/10 hover:border-white/20 transition-all duration-300 cursor-pointer flex flex-col h-full shadow-lg">
                       <div className="w-full mb-3 rounded-xl overflow-hidden shadow-md group-hover:scale-105 transition-transform duration-300">
                         <PlaylistCover tracks={c.tracks || []} className="w-full" />
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <h3 className="font-bold text-white text-base truncate group-hover:text-cyan-300 transition-colors flex-1">{c.playlist.name}</h3>
-                        <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[10px] font-bold shrink-0">
-                          Collab · {c.members.length}
+                        <h3 className="font-bold text-white text-base truncate group-hover:text-white/80 transition-colors flex-1">{c.playlist.name}</h3>
+                        <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[10px] font-semibold shrink-0">
+                          {collabPillLabel(c.members.length)}
                         </span>
                       </div>
                       <p className="text-xs text-zinc-400 mt-0.5">{c.tracks.length} track{c.tracks.length !== 1 ? 's' : ''}</p>
@@ -906,6 +976,47 @@ export function LibraryPage() {
                   ))}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* ── Personal Server (OpenSubsonic) ── */}
+          {!effectiveOfflineMode && osEnabled && (osAlbums.length > 0 || osTracks.length > 0) && (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <Server className="w-5 h-5 text-zinc-300" />
+                  <div>
+                    <h2 className="text-xl font-bold text-white tracking-tight">
+                      Personal Server ({osAlbums.length} albums · {osTracks.length} tracks)
+                    </h2>
+                    <p className="text-xs text-zinc-400">OpenSubsonic streaming &amp; raw downloads</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void refreshOpenSubsonic()}
+                  disabled={osStatus === 'checking'}
+                  className="px-3 py-1.5 rounded-full bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-zinc-100 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCcw className={`w-3.5 h-3.5 ${osStatus === 'checking' ? 'animate-spin' : ''}`} />
+                  <span>Refresh</span>
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-5">
+                {osAlbums.slice(0, 12).map((alb) => (
+                  <AlbumCard
+                    key={alb.id}
+                    album={{
+                      id: alb.id,
+                      title: alb.title,
+                      artist: alb.artist,
+                      thumbnail: alb.thumbnail,
+                      year: alb.year,
+                      type: 'album',
+                    }}
+                  />
+                ))}
+              </div>
             </div>
           )}
 

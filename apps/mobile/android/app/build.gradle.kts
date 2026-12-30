@@ -40,6 +40,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += "onnx"
+    }
+
     signingConfigs {
         create("release") {
             storeFile = file("melo-release.jks")

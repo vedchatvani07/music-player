@@ -5,7 +5,69 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 
 import '../../data/models/audio_telemetry_frame.dart';
+import '../../data/models/track.dart';
 import '../constants/app_constants.dart';
+
+/// Verified claimed-vs-actual audio format snapshot used by UI codec badges
+/// so Now Playing never renders a fake "LOSSLESS" / "FLAC" pill when playback
+/// fell back to Opus or M4A.
+@immutable
+class StreamFormatVerification {
+  const StreamFormatVerification({
+    required this.actualFormat,
+    required this.isVerifiedLossless,
+    required this.wasDowngraded,
+    required this.badgeLabel,
+    this.claimedFormat,
+    this.sampleRateHz,
+    this.bitDepth,
+  });
+
+  final String actualFormat;
+  final String? claimedFormat;
+  final int? sampleRateHz;
+  final int? bitDepth;
+  final bool isVerifiedLossless;
+  final bool wasDowngraded;
+  final String badgeLabel;
+
+  static StreamFormatVerification evaluate(ResolvedStream stream) {
+    final safeFmt = stream.codecLabel.isEmpty ? 'AUDIO' : stream.codecLabel;
+    final verifiedLossless = stream.isVerifiedLossless;
+    final downgraded = stream.isFormatDowngraded;
+
+    String label;
+    if (stream.resolvedFromTier == 'tier2_download' &&
+        stream.uri.contains('127.0.0.1')) {
+      label = verifiedLossless ? 'OFFLINE • $safeFmt' : 'OFFLINE • SAVED';
+    } else if (stream.isLocal) {
+      label = '$safeFmt • LOCAL';
+    } else if (verifiedLossless) {
+      if (stream.bitDepth != null &&
+          stream.bitDepth! > 16 &&
+          stream.sampleRateHz != null &&
+          stream.sampleRateHz! > 48000) {
+        label = 'HI-RES • $safeFmt';
+      } else {
+        label = 'LOSSLESS • $safeFmt';
+      }
+    } else if (stream.bitrateKbps >= 160) {
+      label = '$safeFmt • HQ';
+    } else {
+      label = 'STREAM • $safeFmt';
+    }
+
+    return StreamFormatVerification(
+      actualFormat: safeFmt,
+      claimedFormat: stream.claimedFormat?.trim().toUpperCase(),
+      sampleRateHz: stream.sampleRateHz,
+      bitDepth: stream.bitDepth,
+      isVerifiedLossless: verifiedLossless,
+      wasDowngraded: downgraded,
+      badgeLabel: label,
+    );
+  }
+}
 
 /// Pure-Dart zero-overhead audio envelope telemetry (`0.0–1.0`) for AURØ Edge
 /// Lighting, Living Cover, and animated lyrics.

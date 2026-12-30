@@ -15,7 +15,6 @@ pub struct StreamTarget {
 
 static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 static SESSION_TOKEN: OnceLock<String> = OnceLock::new();
-static PROXY_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 static TARGET_MAP: OnceLock<RwLock<HashMap<String, StreamTarget>>> = OnceLock::new();
 static STREAM_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -23,19 +22,16 @@ fn get_target_map() -> &'static RwLock<HashMap<String, StreamTarget>> {
     TARGET_MAP.get_or_init(|| RwLock::new(HashMap::with_capacity(128)))
 }
 
-fn get_proxy_client() -> &'static reqwest::Client {
-    PROXY_CLIENT.get_or_init(|| {
-        reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(4))
-            .read_timeout(Duration::from_secs(30))
-            .tcp_keepalive(Duration::from_secs(60))
-            .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new())
-    })
+fn parse_range_bounds(range: &str) -> Option<(u64, Option<u64>)> {
+    let spec = range.trim().strip_prefix("bytes=")?;
+    let (s_str, e_str) = spec.split_once('-')?;
+    let start = s_str.trim().parse::<u64>().ok()?;
+    let end = if e_str.trim().is_empty() {
+        None
+    } else {
+        e_str.trim().parse::<u64>().ok()
+    };
+    Some((start, end))
 }
 
 pub fn get_session_token() -> &'static str {
@@ -250,56 +246,79 @@ Connection: close\r\n\r\n";
         }
     };
 
-    // Forward request upstream using shared client with transparent retry
-    let client = get_proxy_client();
+    // Forward request upstream using IPv4 per-network affinity + dual-stack anti-dead-end failover
     let mut upstream_res = None;
     let mut last_err = None;
+    let range_bounds = range_header.as_deref().and_then(parse_range_bounds);
 
     for attempt in 1..=2 {
         if attempt > 1 {
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
 
-        let mut req = client.get(&target.url);
+        // On retry for googlevideo URLs with explicit closed range, use raw query surgery
+        let use_raw_range = attempt == 2
+            && target.url.contains("googlevideo.com")
+            && matches!(range_bounds, Some((_, Some(_))));
 
-        // Forward headers (e.g. User-Agent)
-        if !target.headers.is_empty() {
-            for (k, v) in &target.headers {
-                let lower = k.to_lowercase();
-                if lower == "origin" || lower == "referer" {
-                    continue;
-                }
-                if let (Ok(hn), Ok(hv)) = (
-                    reqwest::header::HeaderName::from_bytes(k.as_bytes()),
-                    reqwest::header::HeaderValue::from_str(v),
-                ) {
-                    req = req.header(hn, hv);
-                }
+        let effective_url = if use_raw_range {
+            if let Some((start, Some(end))) = range_bounds {
+                crate::providers::youtube::with_raw_range_query(&target.url, start, end)
+            } else {
+                target.url.clone()
             }
         } else {
-            req = req.header(
-                reqwest::header::USER_AGENT,
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-            );
-        }
+            target.url.clone()
+        };
 
-        req = req.header(reqwest::header::ACCEPT, "*/*");
+        let send_res = crate::providers::ipv4_affinity::send_with_ipv4_affinity(|client| {
+            let mut req = client.get(&effective_url).timeout(Duration::from_secs(30));
 
-        if let Some(ref r) = range_header {
-            if let Ok(hv) = reqwest::header::HeaderValue::from_str(r) {
-                req = req.header(reqwest::header::RANGE, hv);
+            if !target.headers.is_empty() {
+                for (k, v) in &target.headers {
+                    let lower = k.to_lowercase();
+                    if lower == "origin" || lower == "referer" {
+                        continue;
+                    }
+                    if let (Ok(hn), Ok(hv)) = (
+                        reqwest::header::HeaderName::from_bytes(k.as_bytes()),
+                        reqwest::header::HeaderValue::from_str(v),
+                    ) {
+                        req = req.header(hn, hv);
+                    }
+                }
+            } else {
+                req = req.header(
+                    reqwest::header::USER_AGENT,
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+                );
             }
-        }
 
-        match req.send().await {
-            Ok(resp) => {
+            req = req.header(reqwest::header::ACCEPT, "*/*");
+
+            if !use_raw_range {
+                if let Some(ref r) = range_header {
+                    if let Ok(hv) = reqwest::header::HeaderValue::from_str(r) {
+                        req = req.header(reqwest::header::RANGE, hv);
+                    }
+                }
+            }
+            req
+        })
+        .await;
+
+        match send_res {
+            Ok(wrapped) => {
+                let resp = wrapped.response;
                 let st = resp.status();
                 if st.is_success() || st == reqwest::StatusCode::PARTIAL_CONTENT {
                     upstream_res = Some(resp);
                     break;
                 } else if st == reqwest::StatusCode::FORBIDDEN || st == reqwest::StatusCode::TOO_MANY_REQUESTS {
                     last_err = Some(format!("Upstream HTTP {}", st));
-                    break;
+                    if attempt == 2 {
+                        break;
+                    }
                 } else {
                     last_err = Some(format!("Upstream HTTP {}", st));
                 }

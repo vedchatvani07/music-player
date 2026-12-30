@@ -38,3 +38,9 @@
 -dontwarn okio.**
 -dontwarn org.conscrypt.**
 -dontwarn org.openjsse.**
+
+# ONNX Runtime (Solstice offline audio analysis)
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**
+-keep class com.masicai.flutteronnxruntime.** { *; }
+-dontwarn com.masicai.flutteronnxruntime.**

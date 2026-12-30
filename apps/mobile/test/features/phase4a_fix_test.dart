@@ -21,6 +21,10 @@ import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/innertube_provider.dart';
 import 'package:mobile/data/providers/jiosaavn_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/discovery_language_guard.dart';
+import 'package:mobile/data/services/discovery_paradise_service.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/features/player/desktop_progress_bar.dart';
 import 'package:mobile/features/player/now_playing_screen.dart';
@@ -30,6 +34,17 @@ import 'package:mobile/widgets/mini_player.dart';
 // ignore: depend_on_referenced_packages
 import 'package:rxdart/rxdart.dart' show BehaviorSubject;
 import 'package:web_socket_channel/web_socket_channel.dart';
+
+class _FakeDiscoveryParadiseService extends Fake
+    implements DiscoveryParadiseService {
+  @override
+  Future<List<DiscoveryTrackCandidate>> getOrRefreshWeeklyFreshCrate({
+    DiscoveryLanguage language = DiscoveryLanguage.any,
+    bool forceRefresh = false,
+    CancelToken? cancelToken,
+  }) async =>
+      const <DiscoveryTrackCandidate>[];
+}
 
 class _TestSink implements WebSocketSink {
   final List<String> sent = <String>[];
@@ -1102,7 +1117,25 @@ void main() {
             overrides: [
               audioHandlerProvider.overrideWithValue(handler),
               completedDownloadIdsProvider.overrideWithValue(<String>{}),
+              favoritesStreamProvider.overrideWith((ref) => Stream.value(const [])),
               wavelengthControllerProvider.overrideWith((ref) => wc),
+              freshFindsProvider.overrideWith(
+                (ref) async => const FreshFindsStateResult(
+                  tracks: [],
+                  onboardingLanguages: ['English'],
+                  languagePills: ['English'],
+                  activeLanguage: 'English',
+                  availableGenres: [FreshFindsGenre.mix],
+                  activeGenre: FreshFindsGenre.mix,
+                ),
+              ),
+              newReleaseRadarProvider.overrideWith(
+                (ref) async => const <NewReleaseEntry>[],
+              ),
+              usernameProvider.overrideWith((ref) async => ''),
+              discoveryParadiseServiceProvider.overrideWithValue(
+                _FakeDiscoveryParadiseService(),
+              ),
               homeFeedProvider.overrideWith((ref) async {
                 lastRequestedMood = ref.watch(homeMoodFilterProvider);
                 return fakeFeed;

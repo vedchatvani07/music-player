@@ -5,8 +5,11 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../core/audio/audio_output_capabilities.dart';
 import '../../core/audio/audio_source_preference.dart';
 import '../../core/constants/app_constants.dart';
+import '../../core/system/offline_mode_controller.dart';
+import '../../core/utils/track_normalization.dart';
 import '../db/daos/downloads_dao.dart';
 import '../db/daos/settings_dao.dart';
 import '../db/daos/tracks_dao.dart';
@@ -19,6 +22,7 @@ import 'bandcamp_provider.dart';
 import 'innertube_provider.dart';
 import 'jiosaavn_provider.dart';
 import 'lossless_addon_provider.dart';
+import 'opensubsonic_provider.dart';
 import 'soundcloud_provider.dart';
 
 typedef NetworkTypeCheck = Future<bool> Function();
@@ -39,11 +43,17 @@ class StreamResolver {
     required this._settingsDao,
     this._cacheLookup = const NoOpStreamCacheLookup(),
     LosslessAddonProvider? losslessAddon,
+    OpenSubsonicProvider? openSubsonic,
+    LosslessHardwareGate? hardwareGate,
     List<AudioSourceProvider>? providers,
     Dio? probeDio,
     NetworkTypeCheck? isWifiConnection,
+    bool Function()? isOfflineMode,
+    this._hedgeDelay = const Duration(milliseconds: 1200),
     this._vaultServer,
   }) : _losslessAddon = losslessAddon ?? LosslessAddonProvider(),
+       _openSubsonic = openSubsonic ?? OpenSubsonicProvider(),
+       _hardwareGate = hardwareGate ?? LosslessHardwareGate(),
        _providers =
            providers ??
            [
@@ -52,18 +62,18 @@ class StreamResolver {
              SoundCloudProvider(settingsDao: _settingsDao),
              BandcampProvider(),
            ],
-       _probeDio =
-           probeDio ??
-           Dio(
-             BaseOptions(
-               connectTimeout: _probeTimeout,
-               receiveTimeout: _probeTimeout,
-               sendTimeout: _probeTimeout,
-             ),
-           ),
-       _isWifiConnection = isWifiConnection ?? _defaultWifiCheck;
+       _probeDio = probeDio ?? _createProbeDio(),
+       _isWifiConnection = isWifiConnection ?? _defaultWifiCheck,
+       _isOfflineMode = isOfflineMode ?? (() => OfflineGuard.isActive);
 
-  static const Duration _probeTimeout = Duration(milliseconds: 2500);
+  static const Duration _probeTimeout = Duration(milliseconds: 2000);
+  static Dio _createProbeDio() => Dio(
+    BaseOptions(
+      connectTimeout: _probeTimeout,
+      receiveTimeout: _probeTimeout,
+      sendTimeout: _probeTimeout,
+    ),
+  );
   static const List<String> _corePriorityOrder = [
     'youtube',
     'jiosaavn',
@@ -80,13 +90,121 @@ class StreamResolver {
   final SettingsDao _settingsDao;
   final StreamCacheLookup _cacheLookup;
   final LosslessAddonProvider _losslessAddon;
+  final OpenSubsonicProvider _openSubsonic;
+  final LosslessHardwareGate _hardwareGate;
+  final Duration _hedgeDelay;
   final List<AudioSourceProvider> _providers;
-  final Dio _probeDio;
+  Dio _probeDio;
   final NetworkTypeCheck _isWifiConnection;
+  final bool Function() _isOfflineMode;
   final MeloVaultServer? _vaultServer;
   final Map<String, ({ResolvedStream stream, DateTime expiresAt})>
       _memoryResolvedCache =
       <String, ({ResolvedStream stream, DateTime expiresAt})>{};
+  final Map<String, Future<ResolvedStream?>> _inFlightResolves =
+      <String, Future<ResolvedStream?>>{};
+  static const Duration _providerTimeout = Duration(milliseconds: 4000);
+  @visibleForTesting
+  Duration get providerResolutionTimeout => _providerTimeout;
+  static const Duration _maxStreamUrlTtl = Duration(minutes: 15);
+  int _consecutiveTransportFailures = 0;
+  bool _lastFailureWasNetwork = false;
+
+  /// True when the most recent resolve failed because of a network timeout or
+  /// connectivity error rather than true upstream unavailability.
+  bool get lastResolutionWasNetworkFailure => _lastFailureWasNetwork;
+
+  static bool _isNetworkException(Object error) {
+    if (error is TimeoutException || error is SocketException) return true;
+    if (error is DioException) {
+      switch (error.type) {
+        case DioExceptionType.connectionTimeout:
+        case DioExceptionType.sendTimeout:
+        case DioExceptionType.receiveTimeout:
+        case DioExceptionType.connectionError:
+          return true;
+        case DioExceptionType.unknown:
+          final inner = error.error;
+          if (inner is TimeoutException || inner is SocketException) return true;
+          break;
+        default:
+          break;
+      }
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('timeout') ||
+        text.contains('socketexception') ||
+        text.contains('connectionerror') ||
+        text.contains('failed host lookup');
+  }
+
+  static bool _providerReportedNetworkFailure(AudioSourceProvider provider) {
+    if (provider is InnerTubeProvider) return provider.lastResolveFailureWasNetwork;
+    return false;
+  }
+
+  /// Evicts all cached stream URLs (memory cache) for [trackId].
+  void evictTrack(String trackId) {
+    _memoryResolvedCache.removeWhere((k, _) => k.startsWith('$trackId::'));
+  }
+
+  /// Clears all provider cooldowns immediately (explicit Retry / track tap).
+  void clearAllCooldowns({bool preserveAddonCooldown = false}) {
+    if (!preserveAddonCooldown) {
+      _losslessAddon.clearCooldown();
+    }
+    for (final provider in _providers) {
+      _clearProviderCooldowns(provider);
+    }
+  }
+
+  static void _resetProviderTransport(AudioSourceProvider provider) {
+    if (provider is InnerTubeProvider) {
+      provider.resetNetworkTransport();
+    } else if (provider is JioSaavnProvider) {
+      provider.resetNetworkTransport();
+    } else if (provider is SoundCloudProvider) {
+      provider.resetNetworkTransport();
+    }
+  }
+
+  static void _clearProviderCooldowns(AudioSourceProvider provider) {
+    if (provider is InnerTubeProvider) {
+      provider.clearCooldowns();
+    } else if (provider is JioSaavnProvider) {
+      provider.clearCooldowns();
+    } else if (provider is SoundCloudProvider) {
+      provider.clearCooldowns();
+    }
+  }
+
+  /// Software reset of all dead keep-alive sockets, cached URLs, and session
+  /// state across the resolver and every stream provider.
+  Future<void> resetNetworkTransport() async {
+    _memoryResolvedCache.clear();
+    _consecutiveTransportFailures = 0;
+    _lastFailureWasNetwork = false;
+    for (final provider in _providers) {
+      _resetProviderTransport(provider);
+    }
+    _losslessAddon.resetNetworkTransport();
+    _inFlightResolves.clear();
+    try {
+      _probeDio.close(force: true);
+    } catch (_) {}
+    _probeDio = _createProbeDio();
+  }
+
+  void _recordTransportFailure() {
+    _consecutiveTransportFailures++;
+    if (_consecutiveTransportFailures >= 2) {
+      unawaited(resetNetworkTransport());
+    }
+  }
+
+  void _recordTransportSuccess() {
+    _consecutiveTransportFailures = 0;
+  }
 
   /// Exposes the configured [InnerTubeProvider] for radio / browse calls.
   InnerTubeProvider get innerTube =>
@@ -140,8 +258,12 @@ class StreamResolver {
     if (_memoryResolvedCache.length >= 24) {
       _memoryResolvedCache.remove(_memoryResolvedCache.keys.first);
     }
-    final expiry = InnerTubeProvider.parseExpiryFromStreamUrl(stream.uri) ??
-        DateTime.now().add(const Duration(minutes: 25));
+    final now = DateTime.now();
+    var expiry = now.add(_maxStreamUrlTtl);
+    final parsedExpiry = InnerTubeProvider.parseExpiryFromStreamUrl(stream.uri);
+    if (parsedExpiry != null && parsedExpiry.isBefore(expiry)) {
+      expiry = parsedExpiry;
+    }
     _memoryResolvedCache[cacheKey] = (stream: stream, expiresAt: expiry);
   }
 
@@ -195,8 +317,8 @@ class StreamResolver {
     return AudioQualityPreset.fromString(saved ?? defaultPreset);
   }
 
-  /// Searches built-in providers concurrently, keeping YouTube Music (#1)
-  /// results first and interleaving deduplicated secondary sources below.
+  /// Searches built-in providers concurrently (plus configured OpenSubsonic),
+  /// keeping YouTube Music (#1) results first and interleaving deduplicated secondary sources below.
   Future<List<Track>> searchAll(
     String query, {
     int limitPerProvider = 12,
@@ -206,7 +328,29 @@ class StreamResolver {
     if (clean.isEmpty) return const [];
     if (cancelToken?.isCancelled ?? false) return const [];
 
-    final orderedProviders = _orderedCoreProviders;
+    if (_isOfflineMode()) {
+      final lower = clean.toLowerCase();
+      final allTracks = await _tracksDao.getAllTracks();
+      final completed = await _downloadsDao.watchCompletedDownloads().first;
+      final completedIds = completed.map((d) => d.trackId).toSet();
+      return allTracks
+          .where((t) {
+            final isPlayableOffline =
+                t.source == 'local' || completedIds.contains(t.id);
+            if (!isPlayableOffline) return false;
+            return t.title.toLowerCase().contains(lower) ||
+                t.artist.toLowerCase().contains(lower) ||
+                (t.album?.toLowerCase().contains(lower) ?? false);
+          })
+          .take(limitPerProvider)
+          .toList(growable: false);
+    }
+
+    final subConfig = await _openSubsonic.loadConfig();
+    final orderedProviders = <AudioSourceProvider>[
+      ..._orderedCoreProviders,
+      if (subConfig.isConfigured) _openSubsonic,
+    ];
     final buckets = await Future.wait<List<Track>>([
       for (final provider in orderedProviders)
         provider
@@ -236,9 +380,8 @@ class StreamResolver {
       final list = buckets[i];
       if (key == 'youtube') {
         for (final track in list) {
-          final dedupKey =
-              '${normalizeMatchText(track.title)}::${normalizeMatchText(track.artist)}';
-          if (seenCanonical.add(dedupKey)) {
+          final dedupKey = canonicalTrackLookupKey(track.title, track.artist);
+          if (seenCanonical.add(dedupKey.isEmpty ? track.id : dedupKey)) {
             merged.add(track);
           }
         }
@@ -256,9 +399,8 @@ class StreamResolver {
       for (final list in secondaryBuckets) {
         if (i >= list.length) continue;
         final track = list[i];
-        final dedupKey =
-            '${normalizeMatchText(track.title)}::${normalizeMatchText(track.artist)}';
-        if (seenCanonical.add(dedupKey)) {
+        final dedupKey = canonicalTrackLookupKey(track.title, track.artist);
+        if (seenCanonical.add(dedupKey.isEmpty ? track.id : dedupKey)) {
           merged.add(track);
         }
       }
@@ -268,15 +410,56 @@ class StreamResolver {
   }
 
   /// Resolves [track] to a playable [ResolvedStream] following the waterfall.
+  /// Concurrent calls for the same trackId share one in-flight future.
   Future<ResolvedStream?> resolve(
     Track track, {
     bool forceRefresh = false,
     AudioQualityPreset? qualityOverride,
     AudioSourcePreference? sourceOverride,
     Set<String> excludedSources = const <String>{},
+    bool forDownload = false,
+    CancelToken? cancelToken,
+  }) {
+    final dedupeKey = track.id;
+    final canDedupe =
+        !forceRefresh &&
+        excludedSources.isEmpty &&
+        sourceOverride == null &&
+        qualityOverride == null &&
+        !forDownload;
+    if (canDedupe) {
+      final existing = _inFlightResolves[dedupeKey];
+      if (existing != null) return existing;
+    }
+    final future = _resolveTrack(
+      track,
+      forceRefresh: forceRefresh,
+      qualityOverride: qualityOverride,
+      sourceOverride: sourceOverride,
+      excludedSources: excludedSources,
+      forDownload: forDownload,
+      cancelToken: cancelToken,
+    );
+    if (!canDedupe) return future;
+    _inFlightResolves[dedupeKey] = future;
+    return future.whenComplete(() {
+      if (identical(_inFlightResolves[dedupeKey], future)) {
+        _inFlightResolves.remove(dedupeKey);
+      }
+    });
+  }
+
+  Future<ResolvedStream?> _resolveTrack(
+    Track track, {
+    bool forceRefresh = false,
+    AudioQualityPreset? qualityOverride,
+    AudioSourcePreference? sourceOverride,
+    Set<String> excludedSources = const <String>{},
+    bool forDownload = false,
     CancelToken? cancelToken,
   }) async {
     if (cancelToken?.isCancelled ?? false) return null;
+    _lastFailureWasNetwork = false;
 
     bool isSourceExcluded(String sourceKey) {
       if (excludedSources.isEmpty) return false;
@@ -286,6 +469,52 @@ class StreamResolver {
       }
       return excludedSources.contains(sourceKey);
     }
+
+    // 0. TRUE 0ms IN-MEMORY LOCAL-FIRST FAST PATH (BEFORE offline flag,
+    // connectivity probe, PoTokenMinter, metadata refresh, or any HTTP call).
+    final fastHit = LocalAudioIndex.lookupEntry(track);
+    if (fastHit != null && fastHit.filePath.isNotEmpty) {
+      final fastFile = File(fastHit.filePath);
+      if (await fastFile.exists()) {
+        final isEncryptedVault =
+            fastHit.filePath.toLowerCase().endsWith('.melo') ||
+            await MeloVaultCrypto.isMeloFile(fastFile);
+        if (isEncryptedVault) {
+          if (_vaultServer != null) {
+            final vaultUri = await _vaultServer.ensureTrackStreamUri(
+              fastHit.trackId,
+            );
+            final header = await MeloVaultCrypto.readHeader(fastFile);
+            final stream = ResolvedStream(
+              uri: vaultUri.toString(),
+              isLocal: true,
+              format: header?.format ?? 'm4a',
+              bitrateKbps: 320,
+              source: track.source,
+              resolvedFromTier: 'tier2_download',
+            );
+            _logResolved(track, stream, excludedSources);
+            return stream;
+          } else if (_isOfflineMode()) {
+            _lastFailureWasNetwork = false;
+            return null;
+          }
+        } else {
+          final ext = fastHit.filePath.split('.').last.toLowerCase();
+          final stream = ResolvedStream(
+            uri: fastHit.filePath,
+            isLocal: true,
+            format: ext.isEmpty ? 'm4a' : ext,
+            bitrateKbps: 320,
+            source: track.source,
+            resolvedFromTier: 'tier2_download',
+          );
+          _logResolved(track, stream, excludedSources);
+          return stream;
+        }
+      }
+    }
+    if (cancelToken?.isCancelled ?? false) return null;
 
     // 1. Tier 2 Permanent Offline Vault
     final completedDownload = await _downloadsDao.getCompletedDownload(track.id);
@@ -309,6 +538,9 @@ class StreamResolver {
             );
             _logResolved(track, stream, excludedSources);
             return stream;
+          } else if (_isOfflineMode()) {
+            _lastFailureWasNetwork = false;
+            return null;
           }
         } else {
           final stream = ResolvedStream(
@@ -352,24 +584,53 @@ class StreamResolver {
         sourceOverride ?? await _settingsDao.getPreferredAudioSource();
     if (cancelToken?.isCancelled ?? false) return null;
 
+    // Evaluate hardware capability before pulling heavy lossless FLAC/ALAC streams.
+    final hwEval = (quality == AudioQualityPreset.lossless ||
+            preferredSource == AudioSourcePreference.custom) &&
+        !forDownload
+        ? await _hardwareGate.evaluateLosslessRequest()
+        : (
+            allowed: true,
+            capabilities: const AudioOutputCapabilities.capableDefault(),
+            gateEnabled: false,
+          );
+    final losslessHardwareAllowed = forDownload || hwEval.allowed;
+
+    final effectiveAddonQuality =
+        quality == AudioQualityPreset.lossless && !losslessHardwareAllowed
+            ? AudioQualityPreset.high
+            : quality;
+
     final addonEligible =
         (quality == AudioQualityPreset.lossless ||
             preferredSource == AudioSourcePreference.custom) &&
+        (losslessHardwareAllowed ||
+            preferredSource == AudioSourcePreference.custom) &&
         !isSourceExcluded('lossless_addon') &&
         !_losslessAddon.isOnCooldown();
-    final addonUrl = addonEligible ? await _settingsDao.getExternalAddonUrl() : '';
-    if (cancelToken?.isCancelled ?? false) return null;
-    final memoryCacheKey =
-        '${track.id}::${quality.name}::${preferredSource.storageId}::$addonUrl';
 
-    // 2. Tier 1 Smart Stream Cache (skipped when forceRefresh is true or source excluded)
-    if (!forceRefresh) {
-      final memCached = _getCachedMemoryStream(memoryCacheKey, isSourceExcluded);
-      if (memCached != null) {
-        final stream = memCached.copyWith(resolvedFromTier: 'memory_cache');
-        _logResolved(track, stream, excludedSources);
-        return stream;
-      }
+    final legacyExplicit = await _settingsDao.getExternalAddonUrl();
+    final hasPersistedAddons = addonEligible
+        ? await _losslessAddon.hasPersistedAddonList()
+        : false;
+    final addons = addonEligible
+        ? await _losslessAddon.loadAddonsWithLegacyMigration(
+            legacySavedUrl: legacyExplicit,
+          )
+        : const <LosslessAddonEntry>[];
+    final subConfig = await _openSubsonic.loadConfig();
+    if (cancelToken?.isCancelled ?? false) return null;
+    final addonSignature = addons
+        .where((a) => a.enabled && !a.requiresBitchordAuth)
+        .map((a) => a.url)
+        .join(',');
+    final memoryCacheKey =
+        '${track.id}::${effectiveAddonQuality.name}::${preferredSource.storageId}::$addonSignature::${subConfig.enabled}';
+
+    // 2. Tier 1 Smart Stream Cache (checked before remote memory cache so newly
+    // finished local files are preferred over earlier pre-resolved HTTP URLs,
+    // and always consulted when offline even if forceRefresh was requested).
+    if (!forceRefresh || _isOfflineMode()) {
       final cached = await _cacheLookup.getCachedStream(track.id);
       if (cached != null && !isSourceExcluded(cached.source)) {
         final exists = !cached.isLocal || await File(cached.uri).exists();
@@ -379,23 +640,64 @@ class StreamResolver {
           return stream;
         }
       }
+      if (!_isOfflineMode()) {
+        final memCached =
+            _getCachedMemoryStream(memoryCacheKey, isSourceExcluded);
+        if (memCached != null) {
+          final stream = memCached.copyWith(resolvedFromTier: 'memory_cache');
+          _logResolved(track, stream, excludedSources);
+          return stream;
+        }
+      }
     }
     if (forceRefresh) {
       _memoryResolvedCache.remove(memoryCacheKey);
     }
     if (cancelToken?.isCancelled ?? false) return null;
+    if (_isOfflineMode()) {
+      return null;
+    }
 
-    // 4. Optional External Lossless Addon — checked when streaming quality is
-    // explicitly `lossless` OR when user chose `Custom Source`, guarded by the
-    // 5-minute circuit breaker.
-    if (addonEligible && addonUrl.isNotEmpty) {
-      final addonStream = await _losslessAddon.resolveTrack(
+    // 4A. OpenSubsonic direct track (or configured custom OpenSubsonic server)
+    if (subConfig.isConfigured &&
+        !isSourceExcluded('opensubsonic') &&
+        (track.source == 'opensubsonic' ||
+            preferredSource == AudioSourcePreference.custom ||
+            (quality == AudioQualityPreset.lossless &&
+                losslessHardwareAllowed))) {
+      final subStream = await _openSubsonic.resolveStream(
         track,
-        baseUrl: addonUrl,
-        quality: quality,
-        forceRefresh: forceRefresh,
+        quality: effectiveAddonQuality,
         cancelToken: cancelToken,
+        forDownload: forDownload,
       );
+      if (subStream != null) {
+        _storeMemoryStream(memoryCacheKey, subStream);
+        _logResolved(track, subStream, excludedSources);
+        return subStream;
+      }
+    }
+    if (cancelToken?.isCancelled ?? false) return null;
+
+    // 4B. Optional Multi-URL External Lossless Addons
+    if (addonEligible) {
+      ResolvedStream? addonStream;
+      if (addons.isNotEmpty) {
+        addonStream = await _losslessAddon.resolveAcrossAddons(
+          track,
+          quality: effectiveAddonQuality,
+          forceRefresh: forceRefresh,
+          cancelToken: cancelToken,
+        );
+      } else if (!hasPersistedAddons && legacyExplicit.trim().isNotEmpty) {
+        addonStream = await _losslessAddon.resolveTrack(
+          track,
+          baseUrl: legacyExplicit.trim(),
+          quality: effectiveAddonQuality,
+          forceRefresh: forceRefresh,
+          cancelToken: cancelToken,
+        );
+      }
       if (addonStream != null) {
         _storeMemoryStream(memoryCacheKey, addonStream);
         _logResolved(track, addonStream, excludedSources);
@@ -406,7 +708,7 @@ class StreamResolver {
             preferredSource == AudioSourcePreference.custom) &&
         _losslessAddon.isOnCooldown()) {
       debugPrint(
-        '[StreamResolver] Skipping addon during 5-minute cooldown for trackId=${track.id}',
+        '[StreamResolver] Skipping addon during cooldown for trackId=${track.id}',
       );
     }
     if (cancelToken?.isCancelled ?? false) return null;
@@ -434,6 +736,11 @@ class StreamResolver {
         !(preferredSource == AudioSourcePreference.youtubeMusic &&
             isExactYoutubeTrack);
 
+    final cleanQuery = buildCleanSearchQuery(track);
+    final titleOnlyQuery = track.title
+        .replaceAll(RegExp(r'\s*[\[(][^\])]*[\])]'), '')
+        .trim();
+
     if (!skipDirectMismatch &&
         track.source != 'spotify_import' &&
         rawSourceBare.isNotEmpty) {
@@ -445,16 +752,31 @@ class StreamResolver {
             : track;
         for (final provider in orderedProviders) {
           if (provider.sourceKey == targetSourceKey) {
-            final direct = await provider.resolveStream(
-              directTrack,
+            final direct = await _hedgedResolveDirect(
+              primaryProvider: provider,
+              directTrack: directTrack,
+              backupProviders: [
+                for (final p in orderedProviders)
+                  if (p.sourceKey != provider.sourceKey &&
+                      !isSourceExcluded(p.sourceKey))
+                    p,
+              ],
+              originalTrack: track,
+              cleanQuery: cleanQuery,
+              titleOnlyQuery: titleOnlyQuery,
               quality: quality,
               cancelToken: cancelToken,
             );
             if (direct != null) {
+              _recordTransportSuccess();
+              _lastFailureWasNetwork = false;
               final stream = direct.copyWith(resolvedFromTier: 'network');
               _storeMemoryStream(memoryCacheKey, stream);
               _logResolved(track, stream, excludedSources);
               return stream;
+            }
+            if (_providerReportedNetworkFailure(provider)) {
+              _lastFailureWasNetwork = true;
             }
             if (kDebugMode) {
               debugPrint(
@@ -468,10 +790,6 @@ class StreamResolver {
     }
     if (cancelToken?.isCancelled ?? false) return null;
 
-    final cleanQuery = buildCleanSearchQuery(track);
-    final titleOnlyQuery = track.title
-        .replaceAll(RegExp(r'\s*[\[(][^\])]*[\])]'), '')
-        .trim();
     if (cleanQuery.isEmpty && titleOnlyQuery.isEmpty) return null;
 
     for (final provider in orderedProviders) {
@@ -497,13 +815,23 @@ class StreamResolver {
             artworkUrl: match.artworkUrl,
           );
         }
+        _recordTransportSuccess();
+        _lastFailureWasNetwork = false;
         final stream = fallbackStream.copyWith(resolvedFromTier: 'network');
         _storeMemoryStream(memoryCacheKey, stream);
         _logResolved(track, stream, excludedSources);
         return stream;
       }
+      if (_providerReportedNetworkFailure(provider)) {
+        _lastFailureWasNetwork = true;
+      }
     }
 
+    final failedDueToNetwork = _lastFailureWasNetwork;
+    _recordTransportFailure();
+    // A transport reset on the 2nd failure clears cached state; keep the
+    // failure classification for the caller's accurate user notice.
+    _lastFailureWasNetwork = failedDueToNetwork;
     if (kDebugMode) {
       debugPrint(
         '[StreamResolver] Unresolved trackId=${track.id} excluded=$excludedSources',
@@ -535,19 +863,40 @@ class StreamResolver {
     if (cancelToken?.isCancelled ?? false) return null;
 
     if (source == AudioSourcePreference.custom) {
+      final subConfig = await _openSubsonic.loadConfig();
+      if (subConfig.isConfigured) {
+        final subStream = await _openSubsonic.resolveStream(
+          track,
+          quality: quality,
+          cancelToken: cancelToken,
+        );
+        if (subStream != null) return subStream;
+      }
       if (_losslessAddon.isOnCooldown()) return null;
-      final hasCustom = await _settingsDao.hasConfiguredCustomSource();
-      if (!hasCustom) return null;
-      final addonUrl = await _settingsDao.getExternalAddonUrl();
-      if (addonUrl.isEmpty) return null;
-      final addonStream = await _losslessAddon.resolveTrack(
-        track,
-        baseUrl: addonUrl,
-        quality: quality,
-        forceRefresh: true,
-        cancelToken: cancelToken,
+      final legacyExplicit = await _settingsDao.getExternalAddonUrl();
+      final hasPersistedAddons = await _losslessAddon.hasPersistedAddonList();
+      final addons = await _losslessAddon.loadAddonsWithLegacyMigration(
+        legacySavedUrl: legacyExplicit,
       );
-      return addonStream;
+      if (addons.isNotEmpty) {
+        final hit = await _losslessAddon.resolveAcrossAddons(
+          track,
+          quality: quality,
+          forceRefresh: true,
+          cancelToken: cancelToken,
+        );
+        if (hit != null) return hit;
+      }
+      if (!hasPersistedAddons && legacyExplicit.trim().isNotEmpty) {
+        return _losslessAddon.resolveTrack(
+          track,
+          baseUrl: legacyExplicit.trim(),
+          quality: quality,
+          forceRefresh: true,
+          cancelToken: cancelToken,
+        );
+      }
+      return null;
     }
 
     AudioSourceProvider? provider;
@@ -560,11 +909,18 @@ class StreamResolver {
     if (provider == null) return null;
 
     if (track.source == provider.sourceKey && track.sourceId.isNotEmpty) {
-      final direct = await provider.resolveStream(
-        track,
-        quality: quality,
-        cancelToken: cancelToken,
-      );
+      ResolvedStream? direct;
+      try {
+        direct = await provider
+            .resolveStream(
+              track,
+              quality: quality,
+              cancelToken: cancelToken,
+            )
+            .timeout(_providerTimeout);
+      } catch (_) {
+        direct = null;
+      }
       if (direct != null) {
         return direct.copyWith(resolvedFromTier: 'network');
       }
@@ -611,18 +967,31 @@ class StreamResolver {
         }
       }
 
-      // 1. Optional External Lossless Addon (probed whenever URL is configured)
+      // 1. Optional Multi-URL External Lossless Addons
       probeFutures.add(() async {
         if (activeToken.isCancelled) return;
-        final addonUrl = await _settingsDao.getExternalAddonUrl();
-        if (addonUrl.isEmpty || activeToken.isCancelled) return;
-        final resolved = await _losslessAddon.resolveTrack(
-          track,
-          baseUrl: addonUrl,
-          quality: AudioQualityPreset.lossless,
-          forceRefresh: true,
-          cancelToken: activeToken,
+        final legacyExplicit = await _settingsDao.getExternalAddonUrl();
+        final hasPersistedAddons = await _losslessAddon.hasPersistedAddonList();
+        final addons = await _losslessAddon.loadAddonsWithLegacyMigration(
+          legacySavedUrl: legacyExplicit,
         );
+        ResolvedStream? resolved;
+        if (addons.isNotEmpty) {
+          resolved = await _losslessAddon.resolveAcrossAddons(
+            track,
+            quality: AudioQualityPreset.lossless,
+            forceRefresh: true,
+            cancelToken: activeToken,
+          );
+        } else if (!hasPersistedAddons && legacyExplicit.trim().isNotEmpty) {
+          resolved = await _losslessAddon.resolveTrack(
+            track,
+            baseUrl: legacyExplicit.trim(),
+            quality: AudioQualityPreset.lossless,
+            forceRefresh: true,
+            cancelToken: activeToken,
+          );
+        }
         if (resolved == null || activeToken.isCancelled) return;
         final reach = await _verifyStreamReachable(
           resolved,
@@ -640,6 +1009,36 @@ class StreamResolver {
             sizeBytes: reach.sizeBytes,
             stream: resolved,
             sortPriority: 500,
+          ),
+        );
+      }());
+
+      // 1B. Optional OpenSubsonic Server (always raw original file for downloads)
+      probeFutures.add(() async {
+        if (activeToken.isCancelled) return;
+        final subConfig = await _openSubsonic.loadConfig();
+        if (!subConfig.isConfigured || activeToken.isCancelled) return;
+        final resolved = await _openSubsonic.resolveStream(
+          track,
+          quality: AudioQualityPreset.lossless,
+          cancelToken: activeToken,
+          forDownload: true,
+        );
+        if (resolved == null || activeToken.isCancelled) return;
+        final reach = await _verifyStreamReachable(
+          resolved,
+          cancelToken: activeToken,
+        );
+        if (reach == null || activeToken.isCancelled) return;
+        final fmtUpper = resolved.format.toUpperCase();
+        await emitVerified(
+          DownloadSourceOption(
+            sourceId: 'opensubsonic',
+            displayName: 'OpenSubsonic',
+            qualityLabel: '$fmtUpper • Raw Server File',
+            sizeBytes: reach.sizeBytes,
+            stream: resolved,
+            sortPriority: 480,
           ),
         );
       }());
@@ -704,17 +1103,21 @@ class StreamResolver {
   }) async {
     try {
       var candidates = cleanQuery.isNotEmpty
-          ? await provider.search(cleanQuery, limit: 8, cancelToken: cancelToken)
+          ? await provider
+                .search(cleanQuery, limit: 8, cancelToken: cancelToken)
+                .timeout(_providerTimeout)
           : const <Track>[];
       if (candidates.isEmpty &&
           titleOnlyQuery.isNotEmpty &&
           titleOnlyQuery != cleanQuery &&
           !(cancelToken?.isCancelled ?? false)) {
-        candidates = await provider.search(
-          titleOnlyQuery,
-          limit: 8,
-          cancelToken: cancelToken,
-        );
+        candidates = await provider
+            .search(
+              titleOnlyQuery,
+              limit: 8,
+              cancelToken: cancelToken,
+            )
+            .timeout(_providerTimeout);
       }
 
       if (candidates.isEmpty) {
@@ -740,11 +1143,13 @@ class StreamResolver {
         return null;
       }
 
-      final stream = await provider.resolveStream(
-        match,
-        quality: quality,
-        cancelToken: cancelToken,
-      );
+      final stream = await provider
+          .resolveStream(
+            match,
+            quality: quality,
+            cancelToken: cancelToken,
+          )
+          .timeout(_providerTimeout);
       if (stream == null) {
         if (kDebugMode) {
           debugPrint(
@@ -754,7 +1159,11 @@ class StreamResolver {
         return null;
       }
       return (match, stream);
-    } catch (_) {
+    } catch (e) {
+      if (_isNetworkException(e)) _lastFailureWasNetwork = true;
+      if (_providerReportedNetworkFailure(provider)) {
+        _lastFailureWasNetwork = true;
+      }
       return null;
     }
   }
@@ -894,6 +1303,111 @@ class StreamResolver {
         sortPriority: 50,
       ),
     };
+  }
+
+  /// Races [primaryProvider] with a `1500ms` slow-start hedged backup
+  /// attempt across [backupProviders], cancelling whichever loses.
+  Future<ResolvedStream?> _hedgedResolveDirect({
+    required AudioSourceProvider primaryProvider,
+    required Track directTrack,
+    required List<AudioSourceProvider> backupProviders,
+    required Track originalTrack,
+    required String cleanQuery,
+    required String titleOnlyQuery,
+    required AudioQualityPreset quality,
+    CancelToken? cancelToken,
+  }) async {
+    final primaryCancel = CancelToken();
+    final backupCancel = CancelToken();
+    cancelToken?.whenCancel.then((_) {
+      if (!primaryCancel.isCancelled) primaryCancel.cancel('parent_cancelled');
+      if (!backupCancel.isCancelled) backupCancel.cancel('parent_cancelled');
+    });
+
+    final winner = Completer<ResolvedStream?>();
+    var primaryDone = false;
+    var backupStarted = false;
+    var backupDone = backupProviders.isEmpty ||
+        (cleanQuery.isEmpty && titleOnlyQuery.isEmpty);
+
+    void tryCompleteWithNullIfBothDone() {
+      if (!winner.isCompleted && primaryDone && backupDone) {
+        winner.complete(null);
+      }
+    }
+
+    Future<void> runBackup() async {
+      if (backupStarted || winner.isCompleted || backupDone) return;
+      backupStarted = true;
+      try {
+        for (final backup in backupProviders) {
+          if (backupCancel.isCancelled || winner.isCompleted) break;
+          final hit = await _resolveViaProviderSearch(
+            backup,
+            track: originalTrack,
+            cleanQuery: cleanQuery,
+            titleOnlyQuery: titleOnlyQuery,
+            quality: quality,
+            cancelToken: backupCancel,
+          );
+          if (hit != null && !winner.isCompleted) {
+            if (!primaryCancel.isCancelled) {
+              primaryCancel.cancel('hedged_backup_won');
+            }
+            winner.complete(hit.$2);
+            return;
+          }
+        }
+      } catch (_) {
+      } finally {
+        backupDone = true;
+        tryCompleteWithNullIfBothDone();
+      }
+    }
+
+    final hedgeTimer = _hedgeDelay > Duration.zero && !backupDone
+        ? Timer(_hedgeDelay, () {
+            if (!winner.isCompleted && !(cancelToken?.isCancelled ?? false)) {
+              unawaited(runBackup());
+            }
+          })
+        : null;
+
+    unawaited(() async {
+      try {
+        final res = await primaryProvider
+            .resolveStream(
+              directTrack,
+              quality: quality,
+              cancelToken: primaryCancel,
+            )
+            .timeout(_providerTimeout);
+        if (res != null && !winner.isCompleted) {
+          hedgeTimer?.cancel();
+          if (!backupCancel.isCancelled) {
+            backupCancel.cancel('primary_won');
+          }
+          winner.complete(res);
+          return;
+        }
+      } catch (e) {
+        if (!CancelToken.isCancel(
+          e is DioException ? e : DioException(requestOptions: RequestOptions()),
+        )) {
+          if (_isNetworkException(e)) _lastFailureWasNetwork = true;
+        }
+      } finally {
+        hedgeTimer?.cancel();
+        primaryDone = true;
+        if (!winner.isCompleted && !backupStarted && !backupDone) {
+          unawaited(runBackup());
+        } else {
+          tryCompleteWithNullIfBothDone();
+        }
+      }
+    }());
+
+    return winner.future;
   }
 
   void _logResolved(

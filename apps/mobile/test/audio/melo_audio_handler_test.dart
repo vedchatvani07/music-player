@@ -27,6 +27,7 @@ import 'package:mobile/data/providers/innertube_provider.dart';
 import 'package:mobile/data/providers/lossless_addon_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 
 class FakeMeloAudioPlayer implements MeloAudioPlayer {
   final StreamController<PlaybackEvent> _eventCtrl =
@@ -377,6 +378,9 @@ class _DelegatingLookup implements StreamCacheLookup {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+  setUp(() {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+  });
 
   const trackA = Track(
     id: 'yt_a',
@@ -796,7 +800,7 @@ void main() {
       expect(addonSearchCalls, 1);
     });
 
-    test('pre-resolves and prepares standby deck at >= 60% progress even when TransitionMode.off', () async {
+    test('pre-resolves next URL at >= 60% and keeps standby deck stopped when TransitionMode.off', () async {
       final resolvedTrackIds = <String>[];
       final standby = FakeMeloAudioPlayer();
       final harness = await _createHarness(
@@ -821,12 +825,22 @@ void main() {
       expect(resolvedTrackIds, ['yt_a']);
       expect(standby.loadedStreams, isEmpty);
 
-      // trackA is 230s -> at 145s (~63% progress >= 60%), standby must pre-resolve & buffer trackB!
+      // trackA is 230s -> at 145s (~63% progress >= 60%), next URL is pre-resolved
+      // without holding an open standby socket at 60%.
       harness.player.emitPosition(const Duration(seconds: 145));
       await Future<void>.delayed(const Duration(milliseconds: 120));
 
       expect(resolvedTrackIds, contains('yt_b'));
-      expect(standby.loadedStreams.map((s) => s.uri), contains('https://example.com/yt_b.m4a'));
+      expect(standby.loadedStreams, isEmpty);
+
+      // Even inside the <= 20s lookahead window, Deck B must stay unloaded
+      // and stopped when TransitionMode.off.
+      harness.player.emitPosition(const Duration(seconds: 215));
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+
+      expect(standby.loadedStreams, isEmpty);
+      expect(harness.handler.hasPreparedStandby, isFalse);
+      expect(standby.processingState, ProcessingState.idle);
     });
 
     test('mid-song stall recovery re-resolves stream and resumes at exact positionMs without pausing', () async {
@@ -855,7 +869,8 @@ void main() {
       expect(harness.player.loadedStreams.last.uri, 'https://example.com/stream_v2.m4a');
       expect(harness.player.initialPositions.last, const Duration(milliseconds: 74250));
       expect(harness.player.playing, isTrue);
-      expect(MeloAudioHandler.midSongStallThreshold, const Duration(seconds: 4));
+      expect(MeloAudioHandler.midSongStallThreshold, const Duration(seconds: 5));
+      expect(MeloAudioHandler.initialLoadStallThreshold, const Duration(seconds: 9));
     });
 
     test('startRadio replaces stale Weeknd queue cleanly and never invokes autoplayFetcher when Radio is active', () async {
@@ -909,19 +924,26 @@ void main() {
       expect(autoplayFetcherCalled, 0);
     });
 
-    test('defaultMeloAndroidLoadControl caps buffer duration <= 35s and 12MB targetBufferBytes', () {
-      expect(
-        defaultMeloAndroidLoadControl.maxBufferDuration <=
-            const Duration(seconds: 35),
-        isTrue,
-      );
+    test('defaultMeloAndroidLoadControl uses v1.1.3 30s/60s time-over-size buffer config', () {
       expect(
         defaultMeloAndroidLoadControl.minBufferDuration,
-        const Duration(seconds: 15),
+        const Duration(seconds: 30),
       );
       expect(
-        defaultMeloAndroidLoadControl.targetBufferBytes,
-        12 * 1024 * 1024,
+        defaultMeloAndroidLoadControl.maxBufferDuration,
+        const Duration(seconds: 60),
+      );
+      expect(
+        defaultMeloAndroidLoadControl.bufferForPlaybackDuration,
+        const Duration(milliseconds: 1500),
+      );
+      expect(
+        defaultMeloAndroidLoadControl.bufferForPlaybackAfterRebufferDuration,
+        const Duration(milliseconds: 3000),
+      );
+      expect(
+        defaultMeloAndroidLoadControl.prioritizeTimeOverSizeThresholds,
+        isTrue,
       );
     });
 
@@ -1167,7 +1189,7 @@ void main() {
       );
       sw.stop();
 
-      expect(ranked.length, 26);
+      expect(ranked.length, 4);
       expect(sw.elapsedMilliseconds, lessThan(50));
     });
 

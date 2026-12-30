@@ -32,14 +32,18 @@ import { AuroEdgeCanvas } from '../auro/AuroEdgeCanvas';
 import { AuroCinemaPage } from '../../lyrics/AuroCinemaPage';
 import { useLyricsStyleStore } from '../../lyrics/useLyricsStyleStore';
 import { useScreensaverBridgeSync } from '../../hooks/useScreensaverBridgeSync';
+import { OfflineBannerStrip } from './OfflineBannerStrip';
 
 import { useNavigationStore } from '../../store/useNavigationStore';
+import { useSleepTimerStore } from '../../store/useSleepTimerStore';
 
 export function shouldApplyFloatingPlayerBarClearance(currentPath: string): boolean {
   const cleanPath = (currentPath || '/').split('?')[0].replace(/\/+$/, '') || '/';
   return (
     cleanPath !== '/now-playing' &&
     !cleanPath.startsWith('/now-playing/') &&
+    cleanPath !== '/dig' &&
+    !cleanPath.startsWith('/dig/') &&
     !cleanPath.startsWith('/login')
   );
 }
@@ -54,6 +58,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
     areAnimationsEnabled,
     idleScreensaverMinutes,
     setIsIdleScreensaverActive,
+    isQueuePanelOpen,
   } = useUIStore();
   const { currentTrack, isPlaying, setCurrentTrack, setIsPlaying } = usePlayerStore();
   const cinemaFullscreen = useLyricsStyleStore((s) => s.cinemaFullscreen);
@@ -64,6 +69,12 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
 
   // Sync live playback + synced lyrics to localhost-only screensaver bridge
   useScreensaverBridgeSync();
+
+  // Pause expensive CSS blur/ambient animations while the Queue panel is open
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    document.documentElement.dataset.queuePanel = isQueuePanelOpen ? 'open' : 'closed';
+  }, [isQueuePanelOpen]);
 
   const queryClient = useQueryClient();
 
@@ -216,6 +227,70 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
   // Auto-skip non-music intros/skits on YouTube tracks when SponsorBlock is enabled
   useSponsorBlock();
 
+  // Pass 4 guarded global ergonomics shortcuts: Space, Shift+Arrow, Q, M, Escape
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let restoreVolume = 1;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        const tag = (target.tagName || '').toLowerCase();
+        if (
+          tag === 'input' ||
+          tag === 'textarea' ||
+          tag === 'select' ||
+          target.isContentEditable ||
+          target.getAttribute?.('role') === 'textbox'
+        ) {
+          return;
+        }
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const player = usePlayerStore.getState();
+      const sleep = useSleepTimerStore.getState();
+
+      if (e.code === 'Space' && !e.shiftKey && !e.repeat) {
+        const navPath = useNavigationStore.getState().currentPath || '/';
+        if (navPath.startsWith('/dig')) return;
+        e.preventDefault();
+        if (!player.currentTrack) return;
+        player.setIsPlaying(!player.isPlaying);
+        return;
+      }
+      if (e.shiftKey && e.code === 'ArrowRight') {
+        e.preventDefault();
+        player.nextTrack();
+        return;
+      }
+      if (e.shiftKey && e.code === 'ArrowLeft') {
+        e.preventDefault();
+        player.playPrevious();
+        return;
+      }
+      if ((e.key === 'q' || e.key === 'Q') && !e.shiftKey && !e.repeat) {
+        e.preventDefault();
+        player.toggleQueue();
+        return;
+      }
+      if ((e.key === 'm' || e.key === 'M') && !e.shiftKey && !e.repeat) {
+        e.preventDefault();
+        if (player.volume > 0) {
+          restoreVolume = player.volume;
+          player.setVolume(0);
+        } else {
+          player.setVolume(restoreVolume > 0 ? restoreVolume : 1);
+        }
+        return;
+      }
+      if (e.key === 'Escape') {
+        if (player.isQueueOpen) player.setIsQueueOpen(false);
+        if (sleep.isPopoverOpen) sleep.setPopoverOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
   useEffect(() => {
     if (!currentTrack) {
       api.get('/history').then(res => {
@@ -331,6 +406,7 @@ export function MainLayout({ children }: { children?: React.ReactNode }) {
         )}
         
         <Header />
+        <OfflineBannerStrip />
         <div
           className="flex-1 overflow-y-auto overflow-x-hidden min-h-0 z-10 min-w-0 transform-gpu will-change-scroll"
           style={{ scrollbarGutter: 'stable' }}

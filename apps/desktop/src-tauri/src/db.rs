@@ -174,6 +174,18 @@ impl DbState {
                 etag           TEXT
             );
 
+            CREATE TABLE IF NOT EXISTS solstice_profiles (
+                track_id         TEXT NOT NULL,
+                model_version    TEXT NOT NULL,
+                bpm              REAL NOT NULL DEFAULT 0,
+                beat_confidence  REAL NOT NULL DEFAULT 0,
+                duration_ms      INTEGER NOT NULL DEFAULT 0,
+                profile_json     TEXT NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                PRIMARY KEY (track_id, model_version)
+            );
+            CREATE INDEX IF NOT EXISTS idx_solstice_profiles_updated ON solstice_profiles(updated_at DESC);
+
             CREATE INDEX IF NOT EXISTS idx_history_played_at ON history(played_at DESC);
             CREATE INDEX IF NOT EXISTS idx_history_track_id ON history(track_id);
             CREATE INDEX IF NOT EXISTS idx_playlist_tracks_pos ON playlist_tracks(playlist_id, position);

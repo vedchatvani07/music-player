@@ -26,6 +26,8 @@ import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/lossless_addon_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
 import 'package:mobile/data/services/artist_album_service.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/data/vault/melo_vault_crypto.dart';
 import 'package:mobile/features/lyrics/lyric_style_id.dart';
@@ -405,6 +407,20 @@ void main() {
             hiddenFeedbackProvider.overrideWith(
               (ref) => Stream.value(const HiddenFeedbackSnapshot()),
             ),
+            freshFindsProvider.overrideWith(
+              (ref) async => const FreshFindsStateResult(
+                tracks: [],
+                onboardingLanguages: ['English'],
+                languagePills: ['English'],
+                activeLanguage: 'English',
+                availableGenres: [FreshFindsGenre.mix],
+                activeGenre: FreshFindsGenre.mix,
+              ),
+            ),
+            newReleaseRadarProvider.overrideWith(
+              (ref) async => const <NewReleaseEntry>[],
+            ),
+            usernameProvider.overrideWith((ref) async => ''),
           ],
           child: const MaterialApp(
             home: Column(
@@ -722,6 +738,8 @@ void main() {
       await tester.pump(const Duration(milliseconds: 350));
 
       expect(find.byKey(const Key('track_option_download')), findsOneWidget);
+      await tester.ensureVisible(find.byKey(const Key('track_option_download')));
+      await tester.pump();
       await tester.tap(find.byKey(const Key('track_option_download')));
       await tester.pump();
       await tester.pump(const Duration(milliseconds: 350));

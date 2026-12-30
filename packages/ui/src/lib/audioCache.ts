@@ -70,16 +70,72 @@ export async function getCachedAudioBlobUrl(trackId: string): Promise<string | n
 }
 
 const cachingInProgress = new Set<string>();
+const downloadedTrackIds = new Set<string>();
+const downloadedCanonicalKeys = new Set<string>();
+
+function normalizeCacheCanonicalKey(title?: string, artist?: string): string {
+  const clean = (raw?: string) =>
+    String(raw || '')
+      .toLowerCase()
+      .replace(/[\(\[][^\)\]]*[\)\]]/g, ' ')
+      .replace(/[^a-z0-9\u0080-\uffff]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  const t = clean(title);
+  const a = clean(artist);
+  return t && a ? `${t}|${a}` : '';
+}
+
+/**
+ * Registers a completed offline download so it is strictly excluded from
+ * IndexedDB auto-cache and any duplicate cached blob is purged immediately.
+ */
+export async function registerDownloadedAudioKey(
+  trackId: string,
+  meta?: { title?: string; artist?: string }
+): Promise<void> {
+  if (trackId) downloadedTrackIds.add(String(trackId));
+  const canonical = normalizeCacheCanonicalKey(meta?.title, meta?.artist);
+  if (canonical) downloadedCanonicalKeys.add(canonical);
+  await purgeCachedAudioForDownload(trackId);
+}
+
+/**
+ * Purges any duplicate auto-cache copy matching a downloaded track so Storage
+ * stats never double-count offline downloads as cache.
+ */
+export async function purgeCachedAudioForDownload(trackId: string): Promise<void> {
+  if (typeof window === 'undefined' || !trackId) return;
+  try {
+    await autoCacheStore.removeItem(trackId);
+    await autoCacheIndexStore.removeItem(trackId);
+  } catch {}
+}
 
 /**
  * Opportunistically saves a track audio stream into the browser's local cache in the background.
- * Strictly requires 200 OK and complete Content-Length to avoid caching partial ranges.
+ * Strictly requires 200 OK, complete Content-Length, and skips downloaded tracks.
  */
-export async function autoCacheTrackAudio(trackId: string, streamUrl: string): Promise<void> {
+export async function autoCacheTrackAudio(
+  trackId: string,
+  streamUrl: string,
+  meta?: { title?: string; artist?: string; isDownloaded?: boolean }
+): Promise<void> {
   if (typeof window === 'undefined' || !trackId || !streamUrl) return;
   // Skip if already blob or data url
   if (streamUrl.startsWith('blob:') || streamUrl.startsWith('data:')) return;
   if (cachingInProgress.has(trackId)) return;
+
+  // Strict separation: downloaded tracks (by ID or canonical title|artist) NEVER enter auto-cache.
+  const canonical = normalizeCacheCanonicalKey(meta?.title, meta?.artist);
+  if (
+    meta?.isDownloaded ||
+    downloadedTrackIds.has(String(trackId)) ||
+    (canonical && downloadedCanonicalKeys.has(canonical))
+  ) {
+    await purgeCachedAudioForDownload(trackId);
+    return;
+  }
 
   try {
     const exists = await autoCacheStore.getItem<Blob>(trackId);

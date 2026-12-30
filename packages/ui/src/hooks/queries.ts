@@ -26,6 +26,65 @@ import {
   sortArtistsByRank,
   selectTopResult,
 } from "../lib/searchRanking";
+import {
+  useOfflineModeStore,
+  isTrackLocallyPlayable,
+} from "../store/useOfflineModeStore";
+import { getDownloadedTracksSnapshot } from "./useOfflineSync";
+import { useDownloadProgressStore } from "../store/useDownloadProgressStore";
+import { useLocalMusicStore } from "../store/useLocalMusicStore";
+import { useOpenSubsonicStore } from "../store/useOpenSubsonicStore";
+import {
+  searchOpenSubsonic,
+  fetchOpenSubsonicAlbumTracks,
+} from "../lib/opensubsonic";
+
+function collectLocalPlayableTracksPool(
+  extraTracks: Track[] = []
+): Track[] {
+  const downloadedMap = getDownloadedTracksSnapshot();
+  const downloadedFlacs = useDownloadProgressStore.getState().downloadedFlacs;
+  const localTracks = useLocalMusicStore.getState().tracks;
+  const localIds = new Set(localTracks.map((t) => getTrackId(t)).filter(Boolean));
+
+  const flacTracks: Track[] = downloadedFlacs.map((entry) => ({
+    id: entry.track_id || `local_flac_${entry.file_name}`,
+    providerTrackId: entry.track_id || `local_flac_${entry.file_name}`,
+    title: entry.title,
+    artist: entry.artist,
+    album: entry.album || undefined,
+    albumArt: entry.thumbnail || undefined,
+    provider: 'local_flac',
+    audioUrl: entry.local_path,
+    streamUrl: entry.local_path,
+    isStreamable: true,
+  }));
+
+  const downloadedMetaTracks: Track[] = Object.values(downloadedMap).map((m) => ({
+    id: m.id,
+    providerTrackId: m.id,
+    title: m.title,
+    artist: m.artist,
+    albumArt: m.albumArt,
+    duration: m.duration,
+    provider: 'offline',
+    isStreamable: true,
+  }));
+
+  const opts = {
+    downloadedIds: downloadedMap,
+    downloadedFlacs,
+    localTrackIds: localIds,
+  };
+
+  const merged = [
+    ...flacTracks,
+    ...downloadedMetaTracks,
+    ...localTracks,
+    ...extraTracks.filter((t) => isTrackLocallyPlayable(t, opts)),
+  ];
+  return deduplicateTracks(merged, 200);
+}
 
 // Search
 export const useSearchMusic = (query: string) => {
@@ -34,6 +93,19 @@ export const useSearchMusic = (query: string) => {
     queryFn: async () => {
       if (!query || !query.trim()) return [];
       const q = query.trim();
+      if (useOfflineModeStore.getState().effectiveOfflineMode) {
+        const ql = q.toLowerCase();
+        const [hist, favs] = await Promise.all([
+          isTauriEnvironment() ? sqliteGetHistory(100).catch(() => []) : Promise.resolve([]),
+          isTauriEnvironment() ? sqliteGetFavorites().catch(() => []) : Promise.resolve([]),
+        ]);
+        return collectLocalPlayableTracksPool([...favs, ...hist]).filter(
+          (t) =>
+            (t.title || '').toLowerCase().includes(ql) ||
+            (t.artist || '').toLowerCase().includes(ql) ||
+            (t.album || '').toLowerCase().includes(ql)
+        );
+      }
       if (isTauriEnvironment()) {
         try {
           const [directRes, ytRes] = await Promise.all([
@@ -103,6 +175,9 @@ export const useSuggestMusic = (query: string) => {
     queryKey: ["suggest", query.trim().toLowerCase()],
     queryFn: async () => {
       if (!query || query.trim().length < 2) return [] as MusicSuggestion[];
+      if (useOfflineModeStore.getState().effectiveOfflineMode) {
+        return [] as MusicSuggestion[];
+      }
       const q = query.trim();
       const items = await fetchRemoteSearchSuggestions(q);
       if (items.length > 0) return items;
@@ -653,6 +728,39 @@ export const useReorderPlaylistTracks = () => {
 };
 
 import { LyricsPayload } from "../types/lyrics";
+import { usePlayerStore } from "../store/usePlayerStore";
+
+function resolveLocalLyricsPath(track: any): string | undefined {
+  if (!track) return undefined;
+  const provider = String(track.provider || '');
+  const isLocal =
+    provider === 'local' ||
+    provider === 'local_flac' ||
+    Boolean(track.isLocal) ||
+    Boolean(track.isLocalFlac) ||
+    Boolean(track.localPath) ||
+    Boolean(track.file_path) ||
+    Boolean(track.filePath);
+  if (!isLocal) return undefined;
+  const candidate = track.localPath || track.file_path || track.filePath || track.audioUrl || track.streamUrl || track.providerTrackId;
+  if (typeof candidate !== 'string') return undefined;
+  const clean = candidate.trim();
+  if (!clean) return undefined;
+  if (/^(https?:|blob:|asset:|data:)/i.test(clean)) return undefined;
+  return clean;
+}
+
+function resolveVideoId(track: any): string | undefined {
+  if (!track) return undefined;
+  const rawId = String(track.providerTrackId || track.id || '').trim();
+  if (/^[a-zA-Z0-9_-]{11}$/.test(rawId)) return rawId;
+  const stripped = rawId.replace(/^yt-/, '');
+  if (/^[a-zA-Z0-9_-]{11}$/.test(stripped)) return stripped;
+  const url = String(track.streamUrl || track.audioUrl || '');
+  const m = /[?&]v=([a-zA-Z0-9_-]{11})/.exec(url);
+  if (m) return m[1];
+  return undefined;
+}
 
 // Lyrics
 export const useLyrics = (
@@ -660,17 +768,36 @@ export const useLyrics = (
   artistName?: string,
   duration?: number,
 ) => {
-  return useQuery({
-    queryKey: ["lyrics", trackName, artistName, Math.floor(duration || 0)],
-    queryFn: async () => {
-      if (!trackName) return null;
+  const currentTrack = usePlayerStore((s) => s.currentTrack);
+  const trackMatches =
+    Boolean(currentTrack) &&
+    currentTrack?.title === trackName &&
+    (currentTrack?.artist || '') === (artistName || '');
+  const localPath = trackMatches ? resolveLocalLyricsPath(currentTrack) : undefined;
+  const videoId = trackMatches ? resolveVideoId(currentTrack) : undefined;
+  const isrc = trackMatches ? (currentTrack as any)?.isrc : undefined;
+  const album = trackMatches ? currentTrack?.album : undefined;
+  const offline = useOfflineModeStore((s) => s.effectiveOfflineMode);
 
-      // 1. Direct decentralized query to LRCLIB (0 API keys, synchronized millisecond timestamps)
+  return useQuery({
+    queryKey: [
+      "lyrics",
+      trackName,
+      artistName,
+      Math.floor(duration || 0),
+      localPath || videoId || "",
+      offline ? "offline" : "online",
+    ],
+    queryFn: async ({ signal }) => {
+      if (!trackName) return null;
+      // Tier 1 (sidecar / embedded tags / local SQLite cache) still runs while offline.
       try {
         const directLyrics = await LrclibLyricsProvider.getLyrics(
           trackName,
           artistName,
           duration,
+          videoId,
+          { album, isrc, localPath, offline, signal },
         );
         if (directLyrics) {
           return directLyrics;
@@ -679,7 +806,9 @@ export const useLyrics = (
         // Fall back to backend
       }
 
-      // 2. Backend lyrics proxy
+      if (offline) return null;
+
+      // Backend lyrics proxy
       try {
         let url = `/lyrics?title=${encodeURIComponent(trackName)}`;
         if (artistName) url += `&artist=${encodeURIComponent(artistName)}`;
@@ -720,6 +849,25 @@ export const useHomeShelves = (enabled = true) => {
     queryKey: ["homeShelves", moodDial],
     queryFn: async () => {
       const profile = loadTasteProfile();
+      const isOffline = useOfflineModeStore.getState().effectiveOfflineMode;
+
+      if (isOffline) {
+        const [loadedHist, loadedFavs] = await Promise.all([
+          isTauriEnvironment() ? sqliteGetHistory(60).catch(() => []) : Promise.resolve([]),
+          isTauriEnvironment() ? sqliteGetFavorites().catch(() => []) : Promise.resolve([]),
+        ]);
+        const offlineItems = collectLocalPlayableTracksPool([...loadedFavs, ...loadedHist]).slice(0, 15);
+        if (offlineItems.length === 0) return [];
+        return [
+          {
+            id: 'shelf-offline-downloads',
+            title: 'Available Offline',
+            description: 'Downloaded and local tracks ready to play without internet',
+            type: 'track-list' as const,
+            items: offlineItems,
+          },
+        ];
+      }
 
       try {
         const { data } = await api.get("/recommendations/home");
@@ -893,6 +1041,23 @@ export function useArtist(artistId: string) {
     queryFn: async () => {
       const decoded = decodeURIComponent(artistId || '').trim();
       if (!decoded) throw new Error('Artist ID is required');
+      if (useOfflineModeStore.getState().effectiveOfflineMode) {
+        const lower = decoded.toLowerCase();
+        const localTracks = collectLocalPlayableTracksPool().filter((t) =>
+          (t.artist || '').toLowerCase().includes(lower)
+        );
+        return {
+          id: decoded,
+          name: decoded,
+          subscribers: 'Offline Library',
+          description: '',
+          thumbnail: localTracks[0]?.albumArt || '',
+          topSongs: localTracks,
+          topTracks: localTracks,
+          singles: [],
+          albums: [],
+        } as ArtistData;
+      }
 
       try {
         const directArtist = await DirectMusicProvider.getArtist(decoded);
@@ -933,6 +1098,29 @@ export const useAlbum = (albumId: string) => {
     queryKey: ["album", albumId],
     queryFn: async () => {
       if (!albumId) return null;
+      if (albumId.startsWith('os-alb:')) {
+        if (useOfflineModeStore.getState().effectiveOfflineMode) {
+          return null;
+        }
+        const osCreds = useOpenSubsonicStore.getState().getCredentials();
+        if (osCreds) {
+          const osAlb = await fetchOpenSubsonicAlbumTracks(osCreds, albumId).catch(() => null);
+          if (osAlb) {
+            return {
+              id: albumId,
+              title: osAlb.title,
+              artist: osAlb.artist,
+              year: osAlb.year,
+              trackCount: osAlb.tracks.length,
+              thumbnail: osAlb.thumbnail || '',
+              tracks: osAlb.tracks,
+            } as AlbumData;
+          }
+        }
+      }
+      if (useOfflineModeStore.getState().effectiveOfflineMode) {
+        return null;
+      }
       try {
         const { data } = await api.get(
           `/music/album/${encodeURIComponent(albumId)}`,
@@ -989,8 +1177,9 @@ export interface CategorizedSearchResults {
 }
 
 export function useCategorizedSearch(query: string, filter: string = 'all') {
+  const effectiveOffline = useOfflineModeStore((s) => s.effectiveOfflineMode);
   return useQuery<CategorizedSearchResults>({
-    queryKey: ['search', 'categorized', query, filter],
+    queryKey: ['search', 'categorized', query, filter, effectiveOffline ? 'offline' : 'online'],
     queryFn: async () => {
       if (!query || query.trim().length < 2) {
         return { songs: [], artists: [], albums: [], playlists: [] };
@@ -998,31 +1187,61 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
 
       const q = query.trim();
 
+      if (effectiveOffline || useOfflineModeStore.getState().effectiveOfflineMode) {
+        const ql = q.toLowerCase();
+        const [hist, favs] = await Promise.all([
+          isTauriEnvironment() ? sqliteGetHistory(100).catch(() => []) : Promise.resolve([]),
+          isTauriEnvironment() ? sqliteGetFavorites().catch(() => []) : Promise.resolve([]),
+        ]);
+        const offlineSongs = collectLocalPlayableTracksPool([...favs, ...hist]).filter(
+          (t) =>
+            (t.title || '').toLowerCase().includes(ql) ||
+            (t.artist || '').toLowerCase().includes(ql) ||
+            (t.album || '').toLowerCase().includes(ql)
+        );
+        return {
+          songs: offlineSongs,
+          artists: [],
+          albums: [],
+          playlists: [],
+        };
+      }
+
       let nativeCat: any = null;
       let directCat: any = null;
       let ytCat: any = null;
+      let osCat: { songs: Track[]; albums: any[]; artists: any[] } | null = null;
+
+      const osCreds = useOpenSubsonicStore.getState().getCredentials();
+      const osPromise = osCreds
+        ? searchOpenSubsonic(osCreds, q).catch(() => null)
+        : Promise.resolve(null);
 
       if (isTauriEnvironment()) {
         try {
           const { invoke } = await import('@tauri-apps/api/core');
-          const [nRes, dRes] = await Promise.all([
+          const [nRes, dRes, oRes] = await Promise.all([
             invoke<any>('search_all_catalog_native', { query: q, filter }).catch(() => null),
             DirectMusicProvider.searchCategorized(q, filter).catch(() => null),
+            osPromise,
           ]);
           nativeCat = nRes;
           directCat = dRes;
+          osCat = oRes;
         } catch (e) {
           console.warn('[search_all_catalog_native] invoke failed:', e);
         }
       }
 
       if (!nativeCat) {
-        const [yRes, dRes] = await Promise.all([
+        const [yRes, dRes, oRes] = await Promise.all([
           YtMusicProvider.searchCategorized(q, filter).catch(() => null),
           directCat ? Promise.resolve(directCat) : DirectMusicProvider.searchCategorized(q, filter).catch(() => null),
+          osCat ? Promise.resolve(osCat) : osPromise,
         ]);
         ytCat = yRes;
         directCat = dRes;
+        osCat = oRes;
       }
 
       const isSongs = filter === 'all' || filter === 'songs' || filter === 'song';
@@ -1033,6 +1252,7 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
       // 1. Songs (ONLY when filter is 'all' or 'songs'/'song')
       const qLower = q.toLowerCase().trim();
       const rawSongs = [
+        ...(osCat?.songs || []),
         ...(nativeCat?.songs || []),
         ...(directCat?.songs || []),
         ...(ytCat?.songs || []),
@@ -1084,6 +1304,7 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
       if (isArtists) {
         const artistMap = new Map<string, any>();
         const rawArtists = [
+          ...(osCat?.artists || []),
           ...(nativeCat?.artists || []),
           ...(directCat?.artists || []),
           ...(ytCat?.artists || []),
@@ -1194,6 +1415,7 @@ export function useCategorizedSearch(query: string, filter: string = 'all') {
       if (isAlbums) {
         const seenAlbums = new Set<string>();
         const rawAlbums = [
+          ...(osCat?.albums || []),
           ...(nativeCat?.albums || []),
           ...(directCat?.albums || []),
           ...(ytCat?.albums || []),

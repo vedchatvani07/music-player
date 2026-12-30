@@ -7,6 +7,10 @@ import {
   useAuthStore, 
   usePlayerStore, 
   useUIStore,
+  useOfflineModeStore,
+  useOfflineSync,
+  useLocalMusicStore,
+  isTrackLocallyPlayable,
   Track, 
   TrackCard, 
   TopPicksShelf,
@@ -54,6 +58,7 @@ import {
   isWrappedSeasonalWindow,
   WrappedModal,
   useCloudSyncStore,
+  UnheardDiscoverySection,
 } from '@melo/ui';
 import { useRouter } from '../../../../packages/ui/src/shims/navigation';
 import { useQueryClient } from '@tanstack/react-query';
@@ -235,6 +240,27 @@ export function HomePage() {
   const { data: favoritesList } = useFavorites();
   const { data: userPlaylists } = usePlaylists();
   const { data: forgottenFavorites } = useForgottenFavorites();
+  const effectiveOfflineMode = useOfflineModeStore((s) => s.effectiveOfflineMode);
+  const { downloadedTracks } = useOfflineSync();
+  const localMusicTracks = useLocalMusicStore((s) => s.tracks);
+
+  const offlineLocalTrackIds = React.useMemo(
+    () => new Set(localMusicTracks.map((t) => getTrackId(t) || t.id).filter(Boolean)),
+    [localMusicTracks]
+  );
+
+  const filterForOffline = React.useCallback(
+    (tracks: Track[]): Track[] => {
+      if (!effectiveOfflineMode) return tracks;
+      return tracks.filter((t) =>
+        isTrackLocallyPlayable(t, {
+          downloadedIds: downloadedTracks,
+          localTrackIds: offlineLocalTrackIds,
+        })
+      );
+    },
+    [effectiveOfflineMode, downloadedTracks, offlineLocalTrackIds]
+  );
 
   const [topPicksItems, setTopPicksItems] = useState<TopPickItem[]>(() => {
     return (
@@ -464,7 +490,7 @@ export function HomePage() {
     .slice(0, 15)
     .join('|');
   useEffect(() => {
-    if (!hasUserTaste) {
+    if (!hasUserTaste || effectiveOfflineMode) {
       setNewReleases([]);
       return;
     }
@@ -483,11 +509,11 @@ export function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [hasUserTaste, radarArtistsKey]);
+  }, [hasUserTaste, radarArtistsKey, effectiveOfflineMode]);
 
   // Load Friend Blends for Home shelf when signed in
   useEffect(() => {
-    if (!isCloudSignedIn) {
+    if (!isCloudSignedIn || effectiveOfflineMode) {
       setFriendBlends([]);
       return;
     }
@@ -502,7 +528,7 @@ export function HomePage() {
     return () => {
       cancelled = true;
     };
-  }, [isCloudSignedIn]);
+  }, [isCloudSignedIn, effectiveOfflineMode]);
 
   // Set of overplayed track identifiers (heard 3 or more times locally)
   const overplayedSet = React.useMemo(() => {
@@ -568,21 +594,24 @@ export function HomePage() {
     hasUserTaste && !showHindiTrending && !showPunjabiTrending
       ? `${primaryArtist || 'Global Pop'} top hits official audio`
       : 'Trending Songs 2024 Hits';
-  const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch(featuredQuery, 'song');
+  const { data: featuredResults, isLoading: isFeaturedLoading } = useCategorizedSearch(
+    effectiveOfflineMode ? '' : featuredQuery,
+    'song'
+  );
   const { data: hindiResults } = useCategorizedSearch(
-    showHindiTrending ? 'Trending Hindi Songs 2024 Bollywood' : '',
+    !effectiveOfflineMode && showHindiTrending ? 'Trending Hindi Songs 2024 Bollywood' : '',
     'song'
   );
   const { data: punjabiResults } = useCategorizedSearch(
-    showPunjabiTrending ? 'Trending Punjabi Songs 2024 Top Hits' : '',
+    !effectiveOfflineMode && showPunjabiTrending ? 'Trending Punjabi Songs 2024 Top Hits' : '',
     'song'
   );
   const { data: dailyMix1Results } = useCategorizedSearch(
-    primaryArtist ? `${primaryArtist} top songs official audio` : '',
+    !effectiveOfflineMode && primaryArtist ? `${primaryArtist} top songs official audio` : '',
     'song'
   );
   const { data: dailyMix2Results } = useCategorizedSearch(
-    secondaryArtist ? `${secondaryArtist} top songs official audio` : '',
+    !effectiveOfflineMode && secondaryArtist ? `${secondaryArtist} top songs official audio` : '',
     'song'
   );
   
@@ -590,15 +619,30 @@ export function HomePage() {
   const similarQuery = topRecentTrack 
     ? `${topRecentTrack.artist} ${topRecentTrack.title}`
     : `${primaryArtist} hits`;
-  const { data: similarResults } = useCategorizedSearch(similarQuery, 'song');
+  const { data: similarResults } = useCategorizedSearch(
+    effectiveOfflineMode ? '' : similarQuery,
+    'song'
+  );
 
-  const { data: apiShelves } = useHomeShelves(true);
+  const { data: apiShelves } = useHomeShelves(!effectiveOfflineMode);
 
   // Resolved track lists with guaranteed fallbacks and overplayed filtering
   const featuredSongs = React.useMemo(() => {
-    const raw = featuredResults?.songs?.length ? featuredResults.songs : CURATED_TRENDING;
-    return filterOutOverplayed(raw);
-  }, [featuredResults, filterOutOverplayed]);
+    const raw = effectiveOfflineMode
+      ? [...filterForOffline(favoritesList || []), ...filterForOffline(localHistory), ...localMusicTracks]
+      : featuredResults?.songs?.length
+      ? featuredResults.songs
+      : CURATED_TRENDING;
+    return filterForOffline(filterOutOverplayed(raw));
+  }, [
+    effectiveOfflineMode,
+    featuredResults,
+    filterOutOverplayed,
+    filterForOffline,
+    favoritesList,
+    localHistory,
+    localMusicTracks,
+  ]);
 
   const hindiSongs = React.useMemo(() => {
     if (!showHindiTrending) return [];
@@ -613,27 +657,35 @@ export function HomePage() {
   }, [showPunjabiTrending, punjabiResults, filterOutOverplayed]);
 
   const dailyMix1Songs = React.useMemo(() => {
-    const base = dailyMix1Results?.songs?.length
+    const base = effectiveOfflineMode
+      ? filterForOffline([...(favoritesList || []), ...localHistory, ...localMusicTracks])
+      : dailyMix1Results?.songs?.length
       ? dailyMix1Results.songs
       : showHindiTrending
       ? hindiSongs
       : featuredSongs;
-    const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...cleanDeezerTracks, ...base], 40) : base;
-    return filterOutOverplayed(merged);
-  }, [dailyMix1Results, showHindiTrending, hindiSongs, featuredSongs, cleanDeezerTracks, filterOutOverplayed]);
+    const merged = cleanDeezerTracks.length > 0 && !effectiveOfflineMode ? deduplicateTracks([...cleanDeezerTracks, ...base], 40) : base;
+    return filterForOffline(filterOutOverplayed(merged));
+  }, [effectiveOfflineMode, favoritesList, localHistory, localMusicTracks, dailyMix1Results, showHindiTrending, hindiSongs, featuredSongs, cleanDeezerTracks, filterOutOverplayed, filterForOffline]);
 
   const dailyMix2Songs = React.useMemo(() => {
-    const raw = dailyMix2Results?.songs?.length
+    const raw = effectiveOfflineMode
+      ? []
+      : dailyMix2Results?.songs?.length
       ? dailyMix2Results.songs
       : showPunjabiTrending
       ? punjabiSongs
       : [];
-    return filterOutOverplayed(raw);
-  }, [dailyMix2Results, showPunjabiTrending, punjabiSongs, filterOutOverplayed]);
+    return filterForOffline(filterOutOverplayed(raw));
+  }, [effectiveOfflineMode, dailyMix2Results, showPunjabiTrending, punjabiSongs, filterOutOverplayed, filterForOffline]);
 
   const similarSongs = React.useMemo(() => {
-    const base = similarResults?.songs?.length ? similarResults.songs : featuredSongs;
-    const merged = cleanDeezerTracks.length > 0 ? deduplicateTracks([...base, ...cleanDeezerTracks], 40) : base;
+    const base = effectiveOfflineMode
+      ? []
+      : similarResults?.songs?.length
+      ? similarResults.songs
+      : featuredSongs;
+    const merged = cleanDeezerTracks.length > 0 && !effectiveOfflineMode ? deduplicateTracks([...base, ...cleanDeezerTracks], 40) : base;
     if (topRecentTrack) {
       const { tracks: cohortLocked } = filterAndRankRadioCandidates(merged, {
         seedTrack: topRecentTrack,
@@ -641,10 +693,10 @@ export function HomePage() {
         overplayedKeys: overplayedSet,
         limit: 20,
       });
-      if (cohortLocked.length >= 4) return cohortLocked;
+      if (cohortLocked.length >= 4) return filterForOffline(cohortLocked);
     }
-    return filterOutOverplayed(merged);
-  }, [similarResults, featuredSongs, cleanDeezerTracks, topRecentTrack, overplayedSet, filterOutOverplayed, dismissRevision]);
+    return filterForOffline(filterOutOverplayed(merged));
+  }, [effectiveOfflineMode, similarResults, featuredSongs, cleanDeezerTracks, topRecentTrack, overplayedSet, filterOutOverplayed, filterForOffline, dismissRevision]);
 
   // Mobile-parity personalized shelves: Unheard from Your Taste + Heavy Rotation
   const unheardFromTasteSongs = React.useMemo(() => {
@@ -664,7 +716,7 @@ export function HomePage() {
   const heavyRotationSongs = React.useMemo(() => {
     const profile = loadTasteProfile();
     const counts = new Map<string, { track: Track; hits: number }>();
-    for (const t of [...localHistory, ...(favoritesList || [])]) {
+    for (const t of filterForOffline([...localHistory, ...(favoritesList || []), ...localMusicTracks])) {
       if (isTrackNotInterested(t, profile)) continue;
       const id = getTrackId(t);
       if (!id) continue;
@@ -679,28 +731,30 @@ export function HomePage() {
       .sort((a, b) => b.hits - a.hits)
       .map((entry) => entry.track)
       .slice(0, 15);
-  }, [localHistory, favoritesList, dismissRevision]);
+  }, [localHistory, favoritesList, localMusicTracks, filterForOffline, dismissRevision]);
 
   // Mobile-parity Daily Mixes (Daily Mix 1–4) & Mood Mixes
   const desktopDailyMixes = React.useMemo(() => {
     const profile = loadTasteProfile();
-    const comfortPool = [...localHistory, ...(favoritesList || [])];
-    const rawDiscovery = [
-      ...cleanDeezerTracks,
-      ...topPicksRemotePool,
-      ...(dailyMix1Results?.songs || []),
-      ...(dailyMix2Results?.songs || []),
-      ...(showHindiTrending ? hindiResults?.songs || [] : []),
-      ...(showPunjabiTrending ? punjabiResults?.songs || [] : []),
-      ...(featuredResults?.songs || []),
-      ...(hasUserTaste && !showHindiTrending && !showPunjabiTrending
-        ? CURATED_TRENDING
-        : hasUserTaste
-        ? []
-        : [...CURATED_TRENDING, ...CURATED_HINDI_TRENDING, ...CURATED_PUNJABI_TRENDING]),
-      ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
-      ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
-    ];
+    const comfortPool = filterForOffline([...localHistory, ...(favoritesList || []), ...localMusicTracks]);
+    const rawDiscovery = effectiveOfflineMode
+      ? filterForOffline([...cleanDeezerTracks, ...localMusicTracks])
+      : [
+          ...cleanDeezerTracks,
+          ...topPicksRemotePool,
+          ...(dailyMix1Results?.songs || []),
+          ...(dailyMix2Results?.songs || []),
+          ...(showHindiTrending ? hindiResults?.songs || [] : []),
+          ...(showPunjabiTrending ? punjabiResults?.songs || [] : []),
+          ...(featuredResults?.songs || []),
+          ...(hasUserTaste && !showHindiTrending && !showPunjabiTrending
+            ? CURATED_TRENDING
+            : hasUserTaste
+            ? []
+            : [...CURATED_TRENDING, ...CURATED_HINDI_TRENDING, ...CURATED_PUNJABI_TRENDING]),
+          ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
+          ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
+        ];
     const discoveryPool =
       hasUserTaste && userTasteCohorts.size > 0
         ? rawDiscovery.filter((t) =>
@@ -824,15 +878,17 @@ export function HomePage() {
 
     let cancelled = false;
     const preferredArtists = userPreferences.favoriteArtists?.map((a) => a.name) || [];
-    const fallbackPool = [
-      ...CURATED_TRENDING,
-      ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
-      ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
-    ];
+    const fallbackPool = effectiveOfflineMode
+      ? filterForOffline([...(favoritesList || []), ...localHistory, ...localMusicTracks])
+      : [
+          ...CURATED_TRENDING,
+          ...(showHindiTrending ? CURATED_HINDI_TRENDING : []),
+          ...(showPunjabiTrending ? CURATED_PUNJABI_TRENDING : []),
+        ];
 
     const buildAndCommit = (remotePool: Track[], persistCache: boolean) => {
       if (cancelled) return;
-      const rawDiscovery = [...remotePool, ...cleanDeezerTracks];
+      const rawDiscovery = effectiveOfflineMode ? [] : [...remotePool, ...cleanDeezerTracks];
       const cohortDiscovery =
         hasUserTaste && userTasteCohorts.size > 0
           ? rawDiscovery.filter((t) =>
@@ -876,7 +932,7 @@ export function HomePage() {
       // Even when cached exists with taste, let fresh discovery run if remote pool is empty
     }
 
-    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    if (effectiveOfflineMode || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
       setIsRefreshingTopPicks(false);
       return;
     }
@@ -920,6 +976,8 @@ export function HomePage() {
     showHindiTrending,
     showPunjabiTrending,
     userTasteCohorts,
+    effectiveOfflineMode,
+    filterForOffline,
   ]);
 
   const handleRefreshTopPicks = () => {
@@ -1022,51 +1080,14 @@ export function HomePage() {
         </div>
       )}
 
-      {/* ── Section: Fresh Finds (Unheard from Your Taste — Above Top Picks) ─ */}
-      {unheardFromTasteSongs.length > 0 && (
-        <section className="space-y-4 melo-scroll-section">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <Compass className="w-5 h-5 text-emerald-400" />
-              <div>
-                <h2 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-                  Fresh Finds
-                </h2>
-                <p className="text-xs text-zinc-400">
-                  Fresh cuts tailored to your taste you haven&apos;t spun yet
-                </p>
-              </div>
-            </div>
-            <button
-              onClick={() => handlePlayAll(unheardFromTasteSongs, 'Fresh Finds')}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/30 text-emerald-200 text-xs font-semibold backdrop-blur-md transition-all active:scale-95 cursor-pointer"
-            >
-              <Play className="w-3.5 h-3.5 fill-current" />
-              <span>Play Fresh</span>
-            </button>
-          </div>
-          <CarouselShelf
-            title=""
-            endCardTitle="Discover More"
-            endCardSubtitle="Search new music"
-            onEndCardClick={() => router.push('/search')}
-          >
-            {unheardFromTasteSongs.map((track, idx) => (
-              <div
-                key={`fresh-${track.providerTrackId || track.id}-${idx}`}
-                className="w-[180px] sm:w-[210px] shrink-0 snap-start"
-              >
-                <TrackCard
-                  track={track}
-                  contextQueue={unheardFromTasteSongs}
-                  trackIndex={idx}
-                  queueSource={{ type: 'custom', name: 'Fresh Finds' }}
-                />
-              </div>
-            ))}
-          </CarouselShelf>
-        </section>
-      )}
+      {/* ── Section: Live Unheard Discovery (synced with Dig + Artist Tuner) ─ */}
+      <UnheardDiscoverySection
+        disabled={effectiveOfflineMode}
+        favoriteArtists={(userPreferences.favoriteArtists || [])
+          .map((a: any) => (typeof a === 'string' ? a : a?.name))
+          .filter(Boolean)}
+        historyTracks={localHistory}
+      />
 
       {/* ── Section: Top Picks (YouTube Music Style 4-Row Mix) ────────── */}
       <TopPicksShelf

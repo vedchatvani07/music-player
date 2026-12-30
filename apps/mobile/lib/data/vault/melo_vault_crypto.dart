@@ -298,39 +298,27 @@ class MeloVaultCrypto {
     Uint8List? keyOverride,
   }) async {
     final key = keyOverride ?? await getOrCreateMasterKey();
-    final raf = await meloSource.open(mode: FileMode.read);
+    final header = await readHeader(meloSource);
+    if (header == null) {
+      throw const FormatException('Invalid encrypted vault container');
+    }
+    if (!await plainDest.parent.exists()) {
+      await plainDest.parent.create(recursive: true);
+    }
+    final sink = plainDest.openWrite();
     try {
-      final header = await readHeaderFromRaf(raf);
-      if (header == null) {
-        throw const FormatException('Invalid encrypted vault container');
+      await for (final dec in decryptRangeStream(
+        meloSource,
+        header,
+        0,
+        header.payloadLength - 1,
+        keyOverride: key,
+      )) {
+        sink.add(dec);
       }
-      if (!await plainDest.parent.exists()) {
-        await plainDest.parent.create(recursive: true);
-      }
-      final sink = plainDest.openWrite();
-      try {
-        var offset = 0;
-        while (offset < header.payloadLength) {
-          final end = min(
-            offset + _streamChunkSize - 1,
-            header.payloadLength - 1,
-          );
-          final dec = await decryptRange(
-            raf,
-            header.iv,
-            offset,
-            end,
-            keyOverride: key,
-          );
-          sink.add(dec);
-          offset = end + 1;
-        }
-        await sink.flush();
-      } finally {
-        await sink.close();
-      }
+      await sink.flush();
     } finally {
-      await raf.close();
+      await sink.close();
     }
   }
 

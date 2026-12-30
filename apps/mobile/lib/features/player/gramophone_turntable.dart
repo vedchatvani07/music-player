@@ -1,38 +1,105 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/theme/oled_tokens.dart';
 import '../../widgets/track_artwork.dart';
 
+/// Rate-limited mechanical detent helper for Gramophone tonearm scrubbing:
+/// triggers at most once per >= 1.5s seek delta AND >= 75ms wall-clock gap.
+class GramophoneScrubHaptics {
+  GramophoneScrubHaptics({
+    DateTime Function()? clock,
+    this.minSeekDeltaMs = 1500,
+    this.minWallIntervalMs = 75,
+    VoidCallback? onTriggerHaptic,
+  }) : _clock = clock ?? DateTime.now,
+       _onTriggerHaptic =
+           onTriggerHaptic ?? (() => unawaited(HapticFeedback.selectionClick()));
+
+  final DateTime Function() _clock;
+  final int minSeekDeltaMs;
+  final int minWallIntervalMs;
+  final VoidCallback _onTriggerHaptic;
+
+  DateTime? _lastFiredAt;
+  int? _lastFiredSeekMs;
+  int triggerCount = 0;
+
+  void reset() {
+    _lastFiredAt = null;
+    _lastFiredSeekMs = null;
+  }
+
+  bool maybeTick({required int seekMs, DateTime? now}) {
+    final current = now ?? _clock();
+    final prevAt = _lastFiredAt;
+    final prevSeek = _lastFiredSeekMs;
+    if (prevAt != null && prevSeek != null) {
+      if ((seekMs - prevSeek).abs() < minSeekDeltaMs) return false;
+      if (current.difference(prevAt).inMilliseconds < minWallIntervalMs) {
+        return false;
+      }
+    } else if (prevSeek != null && (seekMs - prevSeek).abs() < minSeekDeltaMs) {
+      return false;
+    }
+    _lastFiredAt = current;
+    _lastFiredSeekMs = seekMs;
+    triggerCount++;
+    _onTriggerHaptic();
+    return true;
+  }
+}
+
 /// Desktop-inspired spinning vinyl turntable (`CustomPainter` grooves, center
 /// album label, stationary 45-degree specular light sweep, smooth motor spin-up
-/// / friction spin-down, and animated progress-tracking tonearm).
+/// / friction spin-down, and interactive progress-tracking tonearm).
 class GramophoneTurntable extends StatefulWidget {
   const GramophoneTurntable({
     super.key,
     required this.artworkUrl,
     required this.isPlaying,
+    this.trackId,
+    this.localCoverPath,
+    this.title,
+    this.artist,
     this.progress = 0.0,
     this.size = 276.0,
     this.accentColor = Colors.white,
+    this.duration,
+    this.onSeek,
+    this.clock,
   });
 
   final String? artworkUrl;
   final bool isPlaying;
+  final String? trackId;
+  final String? localCoverPath;
+  final String? title;
+  final String? artist;
   final double progress;
   final double size;
   final Color accentColor;
+  final Duration? duration;
+  final ValueChanged<Duration>? onSeek;
+  final DateTime Function()? clock;
 
   @override
   State<GramophoneTurntable> createState() => _GramophoneTurntableState();
 }
 
 class _GramophoneTurntableState extends State<GramophoneTurntable>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final Ticker _ticker;
   final ValueNotifier<double> _angleNotifier = ValueNotifier<double>(0.0);
+  bool _resumed = true;
+  late final GramophoneScrubHaptics _scrubHaptics = GramophoneScrubHaptics(
+    clock: widget.clock,
+  );
+  double? _scrubProgress;
 
   Duration _lastElapsed = Duration.zero;
   double _velocityRadPerSec = 0.0;
@@ -43,6 +110,7 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _velocityRadPerSec = widget.isPlaying ? _targetSpeedRad : 0.0;
     _ticker = createTicker(_onTick);
     if (widget.isPlaying) {
@@ -51,12 +119,26 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
+    if (!_resumed) {
+      _ticker.stop();
+      _lastElapsed = Duration.zero;
+    } else if (widget.isPlaying && !_ticker.isActive) {
+      _lastElapsed = Duration.zero;
+      _ticker.start();
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant GramophoneTurntable oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.isPlaying != oldWidget.isPlaying) {
-      if (!_ticker.isActive) {
+      if (widget.isPlaying && _resumed && !_ticker.isActive) {
         _lastElapsed = Duration.zero;
         _ticker.start();
+      } else if (!widget.isPlaying && _ticker.isActive && oldWidget.isPlaying) {
+        // Let the platter spin down naturally, then stop.
       }
     }
   }
@@ -84,6 +166,7 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _ticker.dispose();
     _angleNotifier.dispose();
     super.dispose();
@@ -97,11 +180,49 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
     final labelSize = vinylSize * 0.37;
 
     // Tonearm angle: -32 deg parked when paused; 14 deg (outer) -> 25 deg (inner).
-    final armDeg = widget.isPlaying
-        ? 14.0 + widget.progress.clamp(0.0, 1.0) * 11.0
+    final effectiveProgress = (_scrubProgress ?? widget.progress).clamp(0.0, 1.0);
+    final armDeg = widget.isPlaying || _scrubProgress != null
+        ? 14.0 + effectiveProgress * 11.0
         : -32.0;
 
-    return RepaintBoundary(
+    final durMs = widget.duration?.inMilliseconds ?? 0;
+    final canScrub = widget.onSeek != null && durMs > 0;
+
+    return GestureDetector(
+      key: const Key('gramophone_scrub_gesture'),
+      behavior: HitTestBehavior.opaque,
+      onHorizontalDragStart: canScrub
+          ? (_) {
+              _scrubHaptics.reset();
+              setState(() => _scrubProgress = widget.progress.clamp(0.0, 1.0));
+            }
+          : null,
+      onHorizontalDragUpdate: canScrub
+          ? (details) {
+              final nextProg = ((_scrubProgress ?? widget.progress) +
+                      (details.primaryDelta ?? 0.0) / math.max(120.0, boxSize))
+                  .clamp(0.0, 1.0);
+              setState(() => _scrubProgress = nextProg);
+              final seekMs = (nextProg * durMs).round();
+              _scrubHaptics.maybeTick(seekMs: seekMs);
+            }
+          : null,
+      onHorizontalDragEnd: canScrub
+          ? (_) {
+              final targetProg = _scrubProgress;
+              setState(() => _scrubProgress = null);
+              if (targetProg != null) {
+                final targetMs = (targetProg * durMs).round().clamp(0, durMs);
+                widget.onSeek!(Duration(milliseconds: targetMs));
+              }
+            }
+          : null,
+      onHorizontalDragCancel: () {
+        if (_scrubProgress != null) {
+          setState(() => _scrubProgress = null);
+        }
+      },
+      child: RepaintBoundary(
       child: SizedBox(
         width: boxSize,
         height: boxSize,
@@ -182,6 +303,10 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
                         alignment: Alignment.center,
                         children: [
                           TrackArtwork(
+                            trackId: widget.trackId,
+                            localCoverPath: widget.localCoverPath,
+                            title: widget.title,
+                            artist: widget.artist,
                             artworkUrl: widget.artworkUrl,
                             size: labelSize - 6,
                             radius: labelSize / 2,
@@ -247,6 +372,7 @@ class _GramophoneTurntableState extends State<GramophoneTurntable>
             ),
           ],
         ),
+      ),
       ),
     );
   }

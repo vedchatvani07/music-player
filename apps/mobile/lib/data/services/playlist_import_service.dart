@@ -29,12 +29,14 @@ class ParsedPlaylistLink {
     required this.entityId,
     required this.normalizedUrl,
     this.isSingleTrack = false,
+    this.storefront = 'us',
   });
 
   final PlaylistImportSource source;
   final String entityId;
   final String normalizedUrl;
   final bool isSingleTrack;
+  final String storefront;
 }
 
 class PlaylistImportOutcome {
@@ -135,9 +137,11 @@ class PlaylistImportService {
   };
 
   static final RegExp _appleMusicRegex = RegExp(
-    r'https?://(?:beta\.)?music\.apple\.com/(?:[a-z]{2}/)?(playlist|album)/[^/\s?#]+/([A-Za-z0-9._-]+)',
+    r'https?://(?:beta\.|geo\.)?music\.apple\.com/(?:([a-z]{2})/)?(playlist|album)/([^/\s?#]+)/([A-Za-z0-9._-]+)',
     caseSensitive: false,
   );
+  static const String _appleChromeUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
   static final RegExp _ytListParamRegex = RegExp(
     r'[?&]list=([A-Za-z0-9_-]{6,})',
     caseSensitive: false,
@@ -168,11 +172,17 @@ class PlaylistImportService {
 
     final appleMatch = _appleMusicRegex.firstMatch(trimmed);
     if (appleMatch != null) {
+      final storefront = (appleMatch.group(1) ?? 'us').toLowerCase();
+      final kind = appleMatch.group(2)!.toLowerCase();
+      final slug = appleMatch.group(3)!;
+      final entityId = appleMatch.group(4)!;
       return ParsedPlaylistLink(
         source: PlaylistImportSource.appleMusic,
-        entityId: appleMatch.group(2)!,
-        normalizedUrl: trimmed,
+        entityId: entityId,
+        normalizedUrl:
+            'https://music.apple.com/$storefront/$kind/$slug/$entityId',
         isSingleTrack: false,
+        storefront: storefront,
       );
     }
 
@@ -232,7 +242,8 @@ class PlaylistImportService {
     void Function(int completed, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
-    final parsed = parseImportUrl(rawInput);
+    final resolvedInput = await _resolveRedirectUrl(rawInput);
+    final parsed = parseImportUrl(resolvedInput);
     if (parsed == null) {
       throw const PlaylistImportException(
         'Paste a valid YouTube Music, YouTube, Spotify, or Apple Music link',
@@ -242,7 +253,7 @@ class PlaylistImportService {
     switch (parsed.source) {
       case PlaylistImportSource.spotify:
         return _importSpotify(
-          rawInput,
+          resolvedInput,
           parsed: parsed,
           targetPlaylistId: targetPlaylistId,
           newPlaylistName: newPlaylistName,
@@ -269,6 +280,39 @@ class PlaylistImportService {
           cancelToken: cancelToken,
         );
     }
+  }
+
+  /// Follows HTTP redirects (301/302/307/308) so short links like
+  /// `spotify.link/...`, `spoti.fi/...`, and Apple share links resolve first.
+  Future<String> _resolveRedirectUrl(String raw) async {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return trimmed;
+    final lower = trimmed.toLowerCase();
+    final isShortLink =
+        lower.contains('spotify.link') ||
+        lower.contains('spoti.fi') ||
+        lower.contains('apple.co/');
+    final direct = parseImportUrl(trimmed);
+    if (!isShortLink && direct != null) return trimmed;
+    try {
+      final resp = await _dio.get<String>(
+        trimmed,
+        options: Options(
+          responseType: ResponseType.plain,
+          followRedirects: true,
+          maxRedirects: 5,
+          validateStatus: (s) => s != null && s < 400,
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+          headers: const {
+            'User-Agent': _appleChromeUserAgent,
+          },
+        ),
+      );
+      final finalUri = resp.realUri.toString();
+      if (finalUri.isNotEmpty) return finalUri;
+    } catch (_) {}
+    return trimmed;
   }
 
   Future<PlaylistImportOutcome> _importSpotify(
@@ -401,7 +445,7 @@ class PlaylistImportService {
     CancelToken? cancelToken,
   }) async {
     final extracted = await _fetchAppleMusicPage(
-      parsed.normalizedUrl,
+      parsed,
       cancelToken: cancelToken,
     );
 
@@ -436,34 +480,75 @@ class PlaylistImportService {
     );
   }
 
-  Future<({List<Track> tracks, int matchedCount})> _matchTracksWithWorkers(
+  static String _cleanMatchTitle(String raw) {
+    return raw
+        .replaceAll(RegExp(r'\(feat\.?[^)]*\)', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\[feat\.?[^\]]*\]', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\[From\s+"[^\]]*\]', caseSensitive: false), ' ')
+        .replaceAll(RegExp(r'\(From\s+"[^)]*\)', caseSensitive: false), ' ')
+        .replaceAll(
+          RegExp(r'\s*-\s*remaster(?:ed)?.*$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+  }
+
+  Future<({List<Track> tracks, int matchedCount, int skippedCount})>
+  _matchTracksWithWorkers(
     List<Track> seeds, {
     void Function(int completed, int total)? onProgress,
     CancelToken? cancelToken,
   }) async {
     final total = seeds.length;
-    final out = List<Track>.from(seeds);
+    final matched = List<Track>.from(seeds);
+    final pending = <Track>[];
     var matchedCount = 0;
+    var skippedCount = 0;
     var processedCount = 0;
     var nextIdx = 0;
+    var lastDispatchMs = 0;
+
+    Future<void> flushPending() async {
+      if (pending.isEmpty) return;
+      final chunk = List<Track>.from(pending);
+      pending.clear();
+      try {
+        await _tracksDao.upsertTracks(chunk);
+      } catch (_) {}
+    }
 
     Future<void> worker() async {
       while (!(cancelToken?.isCancelled ?? false)) {
         final idx = nextIdx++;
         if (idx >= total) break;
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (lastDispatchMs != 0) {
+          final wait = 200 - (nowMs - lastDispatchMs);
+          if (wait > 0) {
+            await Future<void>.delayed(Duration(milliseconds: wait));
+          }
+        }
+        lastDispatchMs = DateTime.now().millisecondsSinceEpoch;
+        if (idx >= total) break;
         final seed = seeds[idx];
+        var stored = seed;
         try {
-          final query = '${seed.title} ${extractPrimaryArtist(seed.artist)}'.trim();
+          final cleanTitle = _cleanMatchTitle(seed.title);
+          final query =
+              '${cleanTitle.isEmpty ? seed.title : cleanTitle} ${extractPrimaryArtist(seed.artist)}'
+                  .trim();
           final candidates = await _streamResolver
               .searchAll(query, limitPerProvider: 5, cancelToken: cancelToken)
+              .timeout(const Duration(seconds: 6))
               .catchError((_) => const <Track>[]);
           final best = findBestTrackMatch(
             seed,
             candidates,
-            maxDurationDeltaMs: 12000,
+            maxDurationDeltaMs: 15000,
           );
           if (best != null) {
-            out[idx] = best.copyWith(
+            stored = best.copyWith(
               artworkUrl:
                   (best.artworkUrl != null && best.artworkUrl!.isNotEmpty)
                       ? best.artworkUrl
@@ -471,10 +556,15 @@ class PlaylistImportService {
               album: best.album ?? seed.album,
             );
             matchedCount++;
+          } else {
+            skippedCount++;
           }
         } catch (_) {
-          // Preserve seed track cleanly if lookup fails.
+          skippedCount++;
         } finally {
+          matched[idx] = stored;
+          pending.add(stored);
+          if (pending.length >= 10) await flushPending();
           processedCount++;
           onProgress?.call(processedCount, total);
         }
@@ -482,14 +572,19 @@ class PlaylistImportService {
     }
 
     await Future.wait([
-      for (var w = 0; w < math.min(3, total); w++) worker(),
+      for (var w = 0; w < math.min(2, total); w++) worker(),
     ]);
+    await flushPending();
 
     if (cancelToken?.isCancelled ?? false) {
       throw const PlaylistImportException('Import canceled');
     }
 
-    return (tracks: out, matchedCount: matchedCount);
+    return (
+      tracks: List<Track>.from(matched),
+      matchedCount: matchedCount,
+      skippedCount: skippedCount,
+    );
   }
 
   Future<PlaylistImportOutcome> _persistImportedTracks({
@@ -621,6 +716,8 @@ class PlaylistImportService {
       trackIds: incomingUnique.map((t) => t.id).toList(growable: false),
     );
 
+    final unavailable =
+        totalCount > matchedCount ? totalCount - matchedCount : 0;
     return PlaylistImportOutcome(
       source: source,
       sourceId: sourceId,
@@ -636,7 +733,9 @@ class PlaylistImportService {
       skippedDuplicatesCount: 0,
       isNewPlaylist: true,
       isSingleTrack: false,
-      summaryMessage: 'Added ${incomingUnique.length} tracks to "$finalName"',
+      summaryMessage: unavailable > 0
+          ? 'Imported ${incomingUnique.length} of $totalCount tracks ($unavailable unavailable)'
+          : 'Added ${incomingUnique.length} tracks to "$finalName"',
     );
   }
 
@@ -944,70 +1043,174 @@ class PlaylistImportService {
   }
 
   Future<_ExtractedPlaylistData?> _fetchAppleMusicPage(
-    String url, {
+    ParsedPlaylistLink parsed, {
+    CancelToken? cancelToken,
+  }) async {
+    final storefront = parsed.storefront.isEmpty ? 'us' : parsed.storefront;
+    final playlistId = parsed.entityId;
+    String? title;
+    String? artwork;
+    List<Track> tracks = const [];
+    var html = '';
+
+    try {
+      final resp = await _dio.get<String>(
+        parsed.normalizedUrl,
+        cancelToken: cancelToken,
+        options: Options(
+          responseType: ResponseType.plain,
+          sendTimeout: const Duration(seconds: 10),
+          receiveTimeout: const Duration(seconds: 10),
+          headers: const {
+            'User-Agent': _appleChromeUserAgent,
+            'Accept-Language': 'en-US,en;q=0.9',
+          },
+        ),
+      );
+      html = resp.data ?? '';
+    } catch (_) {
+      html = '';
+    }
+    if (html.isEmpty) return null;
+
+    // Layer 1: recursive serialized-server-data walker.
+    try {
+      final page = await Isolate.run(() => _parseAppleSsrHtmlStatic(html));
+      title = page.title;
+      artwork = page.artworkUrl;
+      tracks = page.tracks;
+      final expected = page.expectedTrackCount;
+      final needsAmpApi =
+          tracks.length <= 1 ||
+          (expected != null && expected > tracks.length);
+      if (needsAmpApi) {
+        // Layer 2: anonymous web storefront JWT + amp-api pagination.
+        final apiTracks = await _fetchAppleMusicAmpApiTracks(
+          html: html,
+          storefront: storefront,
+          playlistId: playlistId,
+          cancelToken: cancelToken,
+        );
+        if (apiTracks != null && apiTracks.isNotEmpty) {
+          tracks = apiTracks;
+        }
+      }
+      if (tracks.isEmpty) {
+        // Layer 3: JSON-LD fallback (never treat og:title as 1 track).
+        tracks = await Isolate.run(
+          () => _parseAppleLdJsonTracksStatic(html),
+        );
+      }
+    } catch (_) {}
+
+    if (tracks.isEmpty) return null;
+    return _ExtractedPlaylistData(
+      title: (title != null && title.isNotEmpty)
+          ? title
+          : 'Imported Apple Music Playlist',
+      artworkUrl: artwork ?? tracks.first.artworkUrl,
+      tracks: tracks,
+    );
+  }
+
+  Future<List<Track>?> _fetchAppleMusicAmpApiTracks({
+    required String html,
+    required String storefront,
+    required String playlistId,
     CancelToken? cancelToken,
   }) async {
     try {
-      String? title;
-      String? artwork;
+      final jsUrl = _extractAppleJsBundleUrlStatic(html);
+      if (jsUrl == null) return null;
+      final jsResp = await _dio
+          .get<String>(
+            jsUrl,
+            cancelToken: cancelToken,
+            options: Options(
+              responseType: ResponseType.plain,
+              sendTimeout: const Duration(seconds: 8),
+              receiveTimeout: const Duration(seconds: 8),
+              headers: const {'User-Agent': _appleChromeUserAgent},
+            ),
+          )
+          .timeout(const Duration(seconds: 8));
+      final jwt = _extractAppleJwtStatic(jsResp.data ?? '');
+      if (jwt == null) return null;
+
       final tracks = <Track>[];
       final seenKeys = <String>{};
-      final visitedUrls = <String>{};
-      String? nextUrl = url;
-
-      const maxPages = 50;
-      for (var page = 0;
-          page < maxPages &&
-              nextUrl != null &&
-              nextUrl.isNotEmpty &&
-              visitedUrls.add(nextUrl);
-          page++) {
+      String? next =
+          'https://amp-api.music.apple.com/v1/catalog/$storefront/playlists/$playlistId/tracks?limit=100';
+      for (var page = 0; page < 5 && next != null && next.isNotEmpty; page++) {
         if (cancelToken?.isCancelled ?? false) break;
-
-        final resp = await _dio.get<String>(
-          nextUrl,
-          cancelToken: cancelToken,
-          options: Options(
-            responseType: ResponseType.plain,
-            headers: const {
-              'User-Agent':
-                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-              'Accept-Language': 'en-US,en;q=0.9',
-            },
-          ),
-        );
-        final html = resp.data;
-        if (html == null || html.isEmpty) break;
-
-        final pageOffset = tracks.length;
-        final currentBase = nextUrl;
-        final parsed = await Isolate.run(
-          () => _parseAppleMusicHtmlStatic(
-            html,
-            baseUrl: currentBase,
-            indexOffset: pageOffset,
-          ),
-        );
-
-        title ??= parsed.title;
-        artwork ??= parsed.artworkUrl;
-        for (final t in parsed.tracks) {
-          final k = normalizedTrackKey(t);
-          if (seenKeys.add(k != '::' ? k : t.id)) {
-            tracks.add(t);
+        final url = next.startsWith('http')
+            ? next
+            : 'https://amp-api.music.apple.com$next';
+        final resp = await _dio
+            .get<Map<String, dynamic>>(
+              url,
+              cancelToken: cancelToken,
+              options: Options(
+                sendTimeout: const Duration(seconds: 10),
+                receiveTimeout: const Duration(seconds: 10),
+                headers: {
+                  'Authorization': 'Bearer $jwt',
+                  'Origin': 'https://music.apple.com',
+                  'Referer': 'https://music.apple.com/',
+                  'Accept-Language': 'en-US,en;q=0.9',
+                  'User-Agent': _appleChromeUserAgent,
+                },
+              ),
+            )
+            .timeout(const Duration(seconds: 10));
+        final data = resp.data;
+        if (data == null) break;
+        final items = data['data'];
+        if (items is List) {
+          for (final item in items) {
+            if (item is! Map) continue;
+            final attrs = item['attributes'];
+            if (attrs is! Map) continue;
+            final a = attrs.cast<String, dynamic>();
+            final rawTitle = (a['name'] as String? ?? '').trim();
+            if (rawTitle.isEmpty) continue;
+            final trackTitle = decodeHtmlEntities(rawTitle);
+            final trackArtist = decodeHtmlEntities(
+              (a['artistName'] as String? ?? 'Unknown Artist').trim(),
+            );
+            final key =
+                '${trackTitle.toLowerCase()}::${trackArtist.toLowerCase()}';
+            if (!seenKeys.add(key)) continue;
+            final durMs = (a['durationInMillis'] as num?)?.toInt() ?? 0;
+            String? artUrl;
+            final artworkMap = a['artwork'];
+            if (artworkMap is Map && artworkMap['url'] is String) {
+              artUrl = (artworkMap['url'] as String)
+                  .replaceAll('{w}', '500')
+                  .replaceAll('{h}', '500')
+                  .replaceAll('{f}', 'jpg');
+            }
+            final idx = tracks.length;
+            tracks.add(
+              Track(
+                id: 'am:${_shortHashStatic('$trackTitle::$trackArtist::$idx')}',
+                title: trackTitle,
+                artist: trackArtist,
+                durationMs: durMs,
+                artworkUrl: artUrl,
+                source: 'apple_import',
+                sourceId: '$idx',
+              ),
+            );
           }
         }
-        nextUrl = parsed.nextUrl;
+        if (tracks.length >= 500) break;
+        final rawNext = data['next'];
+        next = rawNext is String && rawNext.trim().isNotEmpty
+            ? rawNext.trim()
+            : null;
       }
-
-      if (tracks.isEmpty) return null;
-      return _ExtractedPlaylistData(
-        title: (title != null && title.isNotEmpty)
-            ? title
-            : 'Imported Apple Music Playlist',
-        artworkUrl: artwork,
-        tracks: tracks,
-      );
+      return tracks.isEmpty ? null : tracks;
     } catch (_) {
       return null;
     }
@@ -1305,174 +1508,298 @@ _parseYtWebNodeStatic(Map<String, dynamic> root) {
   );
 }
 
-({
-  String? title,
-  String? artworkUrl,
-  List<Track> tracks,
-  String? nextUrl,
-})
-_parseAppleMusicHtmlStatic(
-  String html, {
-  required String baseUrl,
-  required int indexOffset,
-}) {
+final RegExp _appleJsBundleRegexStatic = RegExp(
+  r'''<script[^>]*src=["']([^"']*assets/index[^"']*\.js)["']''',
+  caseSensitive: false,
+);
+final RegExp _appleJwtRegexStatic = RegExp(
+  r'eyJhbGciOiJFUzI1NiIs[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+',
+);
+final RegExp _appleOgImageRegexStatic = RegExp(
+  r'''<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']''',
+  caseSensitive: false,
+);
+
+class _AppleSsrPage {
+  const _AppleSsrPage({
+    required this.title,
+    required this.artworkUrl,
+    required this.tracks,
+    required this.expectedTrackCount,
+  });
+
+  final String? title;
+  final String? artworkUrl;
+  final List<Track> tracks;
+  final int? expectedTrackCount;
+}
+
+_AppleSsrPage _parseAppleSsrHtmlStatic(String html) {
   String? title;
   String? artwork;
-  String? nextUrl;
+  int? expectedCount;
   final tracks = <Track>[];
+  final seen = <String>{};
 
-  String? resolveRelUrl(String? raw) {
-    final trimmed = raw?.trim() ?? '';
-    if (trimmed.isEmpty) return null;
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
-      return trimmed;
-    }
-    final baseUri = Uri.tryParse(baseUrl);
-    if (baseUri == null) return null;
-    return baseUri.resolve(trimmed).toString();
+  final ogMatch = _ogTitleRegexStatic.firstMatch(html);
+  if (ogMatch != null) {
+    final cleaned = ogMatch
+        .group(1)!
+        .replaceAll(RegExp(r'\s+(?:on|-) Apple Music.*$', caseSensitive: false), '')
+        .trim();
+    if (cleaned.isNotEmpty) title = decodeHtmlEntities(cleaned);
   }
 
-  final linkNextMatch = RegExp(
-    r'''<link[^>]*rel=["']next["'][^>]*href=["']([^"']+)["']''',
-    caseSensitive: false,
-  ).firstMatch(html);
-  if (linkNextMatch != null) {
-    nextUrl = resolveRelUrl(linkNextMatch.group(1));
+  String? artworkFrom(dynamic node) {
+    if (node is Map) {
+      final map = node.cast<String, dynamic>();
+      final url = map['url'];
+      if (url is String && url.trim().isNotEmpty) {
+        return url
+            .replaceAll('{w}', '500')
+            .replaceAll('{h}', '500')
+            .replaceAll('{f}', 'jpg');
+      }
+    }
+    return null;
+  }
+
+  void addTrack(String rawTitle, String rawArtist, int durationMs, String? art) {
+    final tTitle = decodeHtmlEntities(rawTitle.trim());
+    if (tTitle.isEmpty) return;
+    final tArtist = decodeHtmlEntities(
+      rawArtist.trim().isEmpty ? 'Unknown Artist' : rawArtist.trim(),
+    );
+    final key = '${tTitle.toLowerCase()}::${tArtist.toLowerCase()}';
+    if (!seen.add(key)) return;
+    final idx = tracks.length;
+    artwork ??= art;
+    tracks.add(
+      Track(
+        id: 'am:${_shortHashStatic('$tTitle::$tArtist::$idx')}',
+        title: tTitle,
+        artist: tArtist,
+        durationMs: durationMs,
+        artworkUrl: art ?? artwork,
+        source: 'apple_import',
+        sourceId: '$idx',
+      ),
+    );
+  }
+
+  String joinLinks(dynamic links, {bool skipBrand = false}) {
+    if (links is! List) return '';
+    final names = <String>[];
+    for (final item in links) {
+      if (item is! Map) continue;
+      final text = (item['title'] as String? ?? '').trim();
+      if (text.isEmpty) continue;
+      if (skipBrand &&
+          (text.toLowerCase() == 'apple music' ||
+              text.toLowerCase() == 'music')) {
+        continue;
+      }
+      names.add(text);
+    }
+    return names.join(', ');
+  }
+
+  void walkSerialized(dynamic node) {
+    if (node is List) {
+      for (final item in node) {
+        walkSerialized(item);
+      }
+      return;
+    }
+    if (node is! Map) return;
+    final map = node.cast<String, dynamic>();
+
+    for (final key in const [
+      'trackCount',
+      'itemCount',
+      'songCount',
+      'totalItems',
+      'playlistItemCount',
+      'numberOfItems',
+    ]) {
+      final v = map[key];
+      if (v is num) {
+        final n = v.toInt();
+        if (n > 0 && (expectedCount == null || n > expectedCount!)) {
+          expectedCount = n;
+        }
+      }
+    }
+
+    final playlistTitle = map['playlistTitle'];
+    if (title == null &&
+        playlistTitle is String &&
+        playlistTitle.trim().isNotEmpty) {
+      title = decodeHtmlEntities(playlistTitle.trim());
+    }
+
+    final itemKind = map['itemKind'];
+    final descriptor = map['contentDescriptor'];
+    final isDescriptorSong =
+        descriptor is Map && descriptor['kind'] == 'song';
+    final hasDuration =
+        map.containsKey('durationInMillis') ||
+        map.containsKey('durationMillis') ||
+        map.containsKey('duration');
+    final hasArtist =
+        map['subtitleLinks'] is List || map['artistName'] is String;
+    final isTrack =
+        itemKind == 'trackLockup' ||
+        isDescriptorSong ||
+        (map['title'] is String &&
+            hasArtist &&
+            hasDuration &&
+            itemKind != 'playlist');
+
+    if (isTrack) {
+      final rawTitle = map['title'] ?? map['name'];
+      if (rawTitle is String) {
+        var artist = joinLinks(map['subtitleLinks']);
+        if (artist.isEmpty && map['artistName'] is String) {
+          artist = (map['artistName'] as String).trim();
+        }
+        if (artist.isEmpty) {
+          artist = joinLinks(map['tertiaryLinks'], skipBrand: true);
+        }
+        var durMs = 0;
+        final rawDur =
+            map['durationInMillis'] ??
+            map['durationMillis'] ??
+            map['duration'];
+        if (rawDur is num) {
+          if (map.containsKey('durationInMillis') ||
+              map.containsKey('durationMillis')) {
+            durMs = rawDur.toInt();
+          } else {
+            durMs = rawDur < 36000
+                ? (rawDur * 1000).round()
+                : rawDur.toInt();
+          }
+        }
+        final art =
+            artworkFrom(map['artwork']) ?? artworkFrom(map['artworkUrl']);
+        addTrack(rawTitle, artist, durMs, art);
+      }
+    }
+
+    for (final v in map.values) {
+      if (v is Map || v is List) walkSerialized(v);
+    }
+  }
+
+  for (final match in _appleSerializedRegexStatic.allMatches(html)) {
+    final raw = match.group(1)?.trim();
+    if (raw == null || raw.isEmpty) continue;
+    try {
+      walkSerialized(jsonDecode(raw));
+    } catch (_) {}
+  }
+
+  if (artwork == null) {
+    final ogImage = _appleOgImageRegexStatic.firstMatch(html);
+    if (ogImage != null) {
+      artwork = ogImage.group(1)?.trim();
+    }
+  }
+
+  return _AppleSsrPage(
+    title: title,
+    artworkUrl: artwork,
+    tracks: tracks,
+    expectedTrackCount: expectedCount,
+  );
+}
+
+List<Track> _parseAppleLdJsonTracksStatic(String html) {
+  final tracks = <Track>[];
+  final seen = <String>{};
+
+  void collect(dynamic item) {
+    if (item is! Map) return;
+    final map = item.cast<String, dynamic>();
+    final type = (map['@type'] as String? ?? '').toLowerCase();
+    if (type == 'musicplaylist') return;
+    final rawName = (map['name'] as String? ?? map['title'] as String? ?? '')
+        .trim();
+    if (rawName.isEmpty) return;
+    var artist = 'Unknown Artist';
+    final by = map['byArtist'] ?? map['artist'];
+    if (by is Map) {
+      final n = (by['name'] as String? ?? '').trim();
+      if (n.isNotEmpty) artist = n;
+    } else if (by is String && by.trim().isNotEmpty) {
+      artist = by.trim();
+    } else if (by is List) {
+      final names = by
+          .whereType<Map>()
+          .map((e) => (e['name'] as String? ?? '').trim())
+          .where((n) => n.isNotEmpty)
+          .toList(growable: false);
+      if (names.isNotEmpty) artist = names.join(', ');
+    }
+    var durMs = 0;
+    final rawDur = map['duration'] ?? map['durationInMillis'];
+    if (rawDur is String) {
+      durMs = _parseIsoDurationMsStatic(rawDur);
+    } else if (rawDur is num) {
+      durMs = rawDur.toInt();
+    }
+    final title = decodeHtmlEntities(rawName);
+    final cleanArtist = decodeHtmlEntities(artist);
+    final key = '${title.toLowerCase()}::${cleanArtist.toLowerCase()}';
+    if (!seen.add(key)) return;
+    final idx = tracks.length;
+    tracks.add(
+      Track(
+        id: 'am:${_shortHashStatic('$title::$cleanArtist::$idx')}',
+        title: title,
+        artist: cleanArtist,
+        durationMs: durMs,
+        artworkUrl: null,
+        source: 'apple_import',
+        sourceId: '$idx',
+      ),
+    );
   }
 
   for (final match in _ldJsonRegexStatic.allMatches(html)) {
     final raw = match.group(1)?.trim();
     if (raw == null || raw.isEmpty) continue;
     try {
-      final parsed = jsonDecode(raw);
-      if (parsed is! Map) continue;
-      final map = parsed.cast<String, dynamic>();
-      final ldName = (map['name'] as String?)?.trim();
-      if (ldName != null && ldName.isNotEmpty) {
-        title ??= decodeHtmlEntities(ldName);
-      }
-      final ldImg = map['image'];
-      if (ldImg is String && ldImg.isNotEmpty) {
-        artwork ??= ldImg;
-      }
-      final rawTracks = map['track'] as List<dynamic>?;
-      if (rawTracks != null) {
-        for (var i = 0; i < rawTracks.length; i++) {
-          final item = rawTracks[i];
-          if (item is! Map) continue;
-          final trackMap = item.cast<String, dynamic>();
-          final tTitle = decodeHtmlEntities(
-            (trackMap['name'] as String? ?? '').trim(),
-          );
-          if (tTitle.isEmpty) continue;
-          var tArtist = 'Unknown Artist';
-          final byArtist = trackMap['byArtist'];
-          if (byArtist is Map) {
-            final n = (byArtist['name'] as String? ?? '').trim();
-            if (n.isNotEmpty) tArtist = decodeHtmlEntities(n);
-          } else if (byArtist is List && byArtist.isNotEmpty) {
-            final names = byArtist
-                .whereType<Map>()
-                .map(
-                  (e) => decodeHtmlEntities((e['name'] as String? ?? '').trim()),
-                )
-                .where((n) => n.isNotEmpty)
-                .toList(growable: false);
-            if (names.isNotEmpty) tArtist = names.join(', ');
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) continue;
+      final map = decoded.cast<String, dynamic>();
+      final list = map['track'] ?? map['itemListElement'];
+      if (list is List) {
+        for (final item in list) {
+          if (item is Map && item['item'] is Map) {
+            collect(item['item']);
+          } else {
+            collect(item);
           }
-          final durMs = _parseIsoDurationMsStatic(
-            (trackMap['duration'] as String? ?? '').trim(),
-          );
-          final absIdx = indexOffset + i;
-          tracks.add(
-            Track(
-              id: 'am:${_shortHashStatic('$tTitle::$tArtist::$absIdx')}',
-              title: tTitle,
-              artist: tArtist,
-              durationMs: durMs,
-              artworkUrl: artwork,
-              source: 'apple_import',
-              sourceId: '$absIdx',
-            ),
-          );
         }
       }
     } catch (_) {}
   }
+  return tracks;
+}
 
-  final serMatch = _appleSerializedRegexStatic.firstMatch(html);
-  if (serMatch != null) {
-    try {
-      final root = jsonDecode(serMatch.group(1)!.trim());
-      void walkSerialized(dynamic node) {
-        if (node is List) {
-          for (final item in node) {
-            walkSerialized(item);
-          }
-          return;
-        }
-        if (node is! Map) return;
-        final map = node.cast<String, dynamic>();
-        if (nextUrl == null && map['next'] is String) {
-          nextUrl = resolveRelUrl(map['next'] as String);
-        }
-        if (tracks.isEmpty || indexOffset > 0) {
-          if (map.containsKey('title') &&
-              map.containsKey('artistName') &&
-              map['title'] is String &&
-              map['artistName'] is String) {
-            final tTitle = decodeHtmlEntities((map['title'] as String).trim());
-            final tArtist = decodeHtmlEntities(
-              (map['artistName'] as String).trim(),
-            );
-            if (tTitle.isNotEmpty && tArtist.isNotEmpty) {
-              final durMs = (map['durationInMillis'] as num?)?.toInt() ?? 0;
-              String? artUrl;
-              final aw = map['artwork'];
-              if (aw is Map && aw['url'] is String) {
-                artUrl = (aw['url'] as String)
-                    .replaceAll('{w}', '500')
-                    .replaceAll('{h}', '500')
-                    .replaceAll('{f}', 'jpg');
-                artwork ??= artUrl;
-              }
-              final absIdx = indexOffset + tracks.length;
-              tracks.add(
-                Track(
-                  id: 'am:${_shortHashStatic('$tTitle::$tArtist::$absIdx')}',
-                  title: tTitle,
-                  artist: tArtist,
-                  durationMs: durMs,
-                  artworkUrl: artUrl ?? artwork,
-                  source: 'apple_import',
-                  sourceId: '$absIdx',
-                ),
-              );
-            }
-          }
-        }
-        for (final v in map.values) {
-          if (v is Map || v is List) walkSerialized(v);
-        }
-      }
-
-      walkSerialized(root);
-    } catch (_) {}
+String? _extractAppleJsBundleUrlStatic(String html) {
+  for (final m in _appleJsBundleRegexStatic.allMatches(html)) {
+    var url = m.group(1)?.trim() ?? '';
+    if (url.isEmpty) continue;
+    if (url.startsWith('//')) url = 'https:$url';
+    if (url.startsWith('/')) url = 'https://music.apple.com$url';
+    return url;
   }
+  return null;
+}
 
-  if (title == null || title.isEmpty) {
-    final ogMatch = _ogTitleRegexStatic.firstMatch(html);
-    if (ogMatch != null) {
-      title = decodeHtmlEntities(
-        ogMatch.group(1)!.replaceAll(' - Apple Music', '').trim(),
-      );
-    }
-  }
-
-  return (
-    title: title,
-    artworkUrl: artwork,
-    tracks: tracks,
-    nextUrl: nextUrl,
-  );
+String? _extractAppleJwtStatic(String js) {
+  return _appleJwtRegexStatic.firstMatch(js)?.group(0);
 }

@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'audio/audio_output_profiles.dart';
 import 'audio/audio_providers.dart';
 import 'core/constants/app_constants.dart';
 import 'core/services/app_update_service.dart';
 import 'core/social/collab_blend_service.dart';
+import 'core/system/battery_optimization_controller.dart';
 import 'core/utils/username_formatter.dart';
 import 'router/app_router.dart';
 import 'theme/oled_theme.dart';
@@ -27,11 +29,26 @@ class _MeloAppState extends ConsumerState<MeloApp> with WidgetsBindingObserver {
     'com.melo.mobile/deeplink',
   );
   Timer? _updateCheckTimer;
+  ProviderSubscription<bool>? _offlineSub;
+  ProviderSubscription<PowerOptimizationState>? _powerSub;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      try {
+        unawaited(
+          SystemChrome.setEnabledSystemUIMode(
+            SystemUiMode.edgeToEdge,
+          ).catchError((Object _) {}),
+        );
+      } catch (_) {}
+      try {
+        OledTheme.applySystemUiOverlayStyle();
+      } catch (_) {}
+    });
+    unawaited(_listenForConnectivityRestored());
     _deeplinkChannel.setMethodCallHandler((call) async {
       if (call.method == 'onDeepLink' && call.arguments is String) {
         await handleMeloDeepLink(call.arguments as String);
@@ -151,9 +168,51 @@ class _MeloAppState extends ConsumerState<MeloApp> with WidgetsBindingObserver {
     } catch (_) {}
   }
 
+  Future<void> _listenForConnectivityRestored() async {
+    _offlineSub = ref.listenManual<bool>(
+      downloadedOnlyModeProvider,
+      (previous, next) {
+        if ((previous ?? false) && !next && mounted) {
+          unawaited(
+            ref.read(audioHandlerProvider).handleConnectivityRestored(),
+          );
+          unawaited(
+            ref.read(cacheManagerProvider).backfillMissingCovers(
+              isOffline: () =>
+                  ref.read(downloadedOnlyModeProvider) ||
+                  ref.read(powerStateProvider).shouldThrottleBackgroundWork,
+            ),
+          );
+        }
+      },
+    );
+    _powerSub = ref.listenManual<PowerOptimizationState>(
+      powerStateProvider,
+      (previous, next) {
+        if (next.isPowerSaveMode && mounted) {
+          ref
+              .read(audioHandlerProvider)
+              .handlePowerSaverChanged(next.isPowerSaveMode);
+        }
+      },
+    );
+    try {
+      final sessionId = ref.read(audioHandlerProvider).activeAudioSessionId;
+      if (sessionId != null && sessionId > 0) {
+        unawaited(
+          ref.read(audioOutputProfileProvider.notifier).attachAudioSession(
+            sessionId,
+          ),
+        );
+      }
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _updateCheckTimer?.cancel();
+    _offlineSub?.close();
+    _powerSub?.close();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -162,10 +221,22 @@ class _MeloAppState extends ConsumerState<MeloApp> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (!mounted) return;
     if (state == AppLifecycleState.resumed) {
+      unawaited(ref.read(audioTelemetryProvider).setForegroundActive(true));
+      unawaited(ref.read(powerStateProvider.notifier).refreshStatus());
       unawaited(ref.read(cloudSyncControllerProvider.notifier).syncOnOpen());
+      unawaited(ref.read(audioHandlerProvider).handleLifecycleResumed());
     } else if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
-      unawaited(ref.read(cloudSyncControllerProvider.notifier).flushOnClose());
+        state == AppLifecycleState.detached ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.hidden) {
+      unawaited(ref.read(audioTelemetryProvider).setForegroundActive(false));
+      unawaited(
+        ref.read(audioHandlerProvider).persistPlaybackSessionNow(),
+      );
+      if (state == AppLifecycleState.paused ||
+          state == AppLifecycleState.detached) {
+        unawaited(ref.read(cloudSyncControllerProvider.notifier).flushOnClose());
+      }
     }
   }
 

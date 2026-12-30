@@ -270,10 +270,13 @@ void main() {
     await tester.pumpWidget(
       ProviderScope(
         overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          settingsDaoProvider.overrideWithValue(db.settingsDao),
           audioHandlerProvider.overrideWithValue(handler),
           libraryDaoProvider.overrideWithValue(db.libraryDao),
           tracksDaoProvider.overrideWithValue(db.tracksDao),
           downloadsDaoProvider.overrideWithValue(db.downloadsDao),
+          upgradedTrackArtworkProvider.overrideWith((ref, track) => null),
           playlistsStreamProvider.overrideWith((_) => Stream.value(const [])),
           downloadsListProvider.overrideWith((_) => Stream.value(const [])),
           currentTrackProvider.overrideWith((_) => Stream.value(activeSong)),
@@ -389,6 +392,8 @@ void main() {
       ProviderScope(
         key: const ValueKey('loading_scope'),
         overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          settingsDaoProvider.overrideWithValue(db.settingsDao),
           audioHandlerProvider.overrideWithValue(handler),
           libraryDaoProvider.overrideWithValue(db.libraryDao),
           tracksDaoProvider.overrideWithValue(db.tracksDao),
@@ -424,6 +429,8 @@ void main() {
       ProviderScope(
         key: const ValueKey('error_scope'),
         overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          settingsDaoProvider.overrideWithValue(db.settingsDao),
           audioHandlerProvider.overrideWithValue(handler),
           libraryDaoProvider.overrideWithValue(db.libraryDao),
           tracksDaoProvider.overrideWithValue(db.tracksDao),
@@ -532,15 +539,21 @@ class _DeepMockInnerTube extends InnerTubeProvider {
             source: 'youtube',
             sourceId: 'drt_01',
           ),
-          for (var i = 1; i <= 6; i++)
+          for (var i = 1; i <= 10; i++)
             Track(
               id: 'yt:pun_r1_$i',
               title: 'G.O.A.T. Hit $i',
-              artist: switch (i % 4) {
-                0 => 'Diljit Dosanjh',
-                1 => 'Karan Aujla',
-                2 => 'Shubh',
-                _ => 'AP Dhillon',
+              artist: switch (i) {
+                1 => 'Diljit Dosanjh',
+                2 => 'Karan Aujla',
+                3 => 'Shubh',
+                4 => 'AP Dhillon',
+                5 => 'Harrdy Sandhu',
+                6 => 'Ammy Virk',
+                7 => 'Jass Manak',
+                8 => 'Arjan Dhillon',
+                9 => 'Gippy Grewal',
+                _ => 'B Praak',
               },
               durationMs: 185000,
               source: 'youtube',
@@ -577,12 +590,15 @@ class _DeepMockInnerTube extends InnerTubeProvider {
         Track(
           id: 'yt:srch_${query.hashCode}_$i',
           title: 'Brown Anthem $i',
-          artist: switch (i % 5) {
-            0 => 'Guru Randhawa',
-            1 => 'Karan Aujla',
-            2 => 'Diljit Dosanjh',
-            3 => 'AP Dhillon',
-            _ => 'Shubh',
+          artist: switch (i) {
+            1 => 'Guru Randhawa',
+            2 => 'Parmish Verma',
+            3 => 'Garry Sandhu',
+            4 => 'Jordan Sandhu',
+            5 => 'Kulwinder Billa',
+            6 => 'Satinder Sartaaj',
+            7 => 'Ninja',
+            _ => 'Tarsem Jassar',
           },
           durationMs: 190000,
           source: 'youtube',
@@ -607,7 +623,14 @@ class _DeepMockJioSaavn extends JioSaavnProvider {
         Track(
           id: 'js:pun_q_$i',
           title: 'Patiala Peg Vibe $i',
-          artist: i.isEven ? 'Diljit Dosanjh' : 'Karan Aujla',
+          artist: switch (i) {
+            1 => 'Mankirt Aulakh',
+            2 => 'Babbu Maan',
+            3 => 'Sunanda Sharma',
+            4 => 'Nimrat Khaira',
+            5 => 'Ranjit Bawa',
+            _ => 'Jazz Dhami',
+          },
           durationMs: 188000,
           source: 'jiosaavn',
           sourceId: 'pun_q_$i',

@@ -273,6 +273,7 @@ class _DepthLyricsViewState extends ConsumerState<DepthLyricsView> {
                                     effectiveCenter: effectiveCenter,
                                     fontFamily: resolvedFontFamily,
                                     effectiveOffsetMs: effectiveOffsetMs,
+                                    effectivePosMs: effectivePosMs,
                                   ),
                               ],
                             ),
@@ -406,6 +407,7 @@ class _DepthLyricsViewState extends ConsumerState<DepthLyricsView> {
     required int effectiveCenter,
     required String? fontFamily,
     int effectiveOffsetMs = 0,
+    int effectivePosMs = 0,
   }) {
     final lineKey = _lineKeys.putIfAbsent(index, () => GlobalKey());
     final depth = computeLyricDepthStyle(
@@ -413,28 +415,163 @@ class _DepthLyricsViewState extends ConsumerState<DepthLyricsView> {
       activeIndex: effectiveCenter,
     );
     final isActive = index == activeIdx;
+    final isRightAligned = line.alignment == LyricAlignment.end;
+    final textAlign = isRightAligned ? TextAlign.right : TextAlign.left;
+    final scaleAlignment =
+        isRightAligned ? Alignment.centerRight : Alignment.centerLeft;
 
-    Widget textWidget = AnimatedDefaultTextStyle(
-      duration: const Duration(milliseconds: 220),
-      curve: Curves.easeOutCubic,
-      style: TextStyle(
-        fontFamily: fontFamily,
-        fontSize: isActive ? 26 : 22,
-        fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-        height: 1.38,
-        letterSpacing: -0.35,
-        color: Colors.white.withValues(alpha: depth.opacity),
-      ),
-      child: Text(line.text),
+    final baseStyle = TextStyle(
+      fontFamily: fontFamily,
+      fontSize: isActive ? 26 : 22,
+      fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
+      height: 1.38,
+      letterSpacing: -0.35,
+      color: Colors.white.withValues(alpha: depth.opacity),
+    );
+
+    Widget contentWidget;
+    if (line.isGap) {
+      final spanMs = line.endMs > line.startMs ? line.endMs - line.startMs : 4000;
+      final rawProgress = isActive
+          ? ((effectivePosMs - line.startMs) / spanMs).clamp(0.0, 1.0)
+          : (index < activeIdx ? 1.0 : 0.0);
+      contentWidget = Row(
+        mainAxisSize: MainAxisSize.min,
+        mainAxisAlignment:
+            isRightAligned ? MainAxisAlignment.end : MainAxisAlignment.start,
+        children: List<Widget>.generate(3, (dotIndex) {
+          final threshold = (dotIndex + 1) / 3.0;
+          final dotFill = isActive
+              ? ((rawProgress - dotIndex / 3.0) * 3.0).clamp(0.0, 1.0)
+              : (rawProgress >= threshold ? 0.55 : 0.22);
+          final alpha = (depth.opacity * (0.28 + dotFill * 0.72)).clamp(
+            0.12,
+            1.0,
+          );
+          return Container(
+            width: isActive ? 9 : 7,
+            height: isActive ? 9 : 7,
+            margin: EdgeInsets.only(right: dotIndex < 2 ? 8 : 0),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: Colors.white.withValues(alpha: alpha),
+            ),
+          );
+        }),
+      );
+    } else if (isActive && line.words.isNotEmpty) {
+      final spans = <InlineSpan>[];
+      for (var wIdx = 0; wIdx < line.words.length; wIdx++) {
+        final word = line.words[wIdx];
+        if (word.syllables.isNotEmpty) {
+          final len = word.text.length;
+          var cursor = 0;
+          for (final syl in word.syllables) {
+            final start = syl.charStart.clamp(0, len);
+            final end = syl.charEnd.clamp(start, len);
+            if (start > cursor) {
+              final gapText = word.text.substring(cursor, start);
+              spans.add(
+                TextSpan(
+                  text: gapText,
+                  style: baseStyle.copyWith(
+                    color: Colors.white.withValues(
+                      alpha: effectivePosMs >= word.startMs ? depth.opacity : 0.42,
+                    ),
+                  ),
+                ),
+              );
+            }
+            if (end > start) {
+              final sylLit = effectivePosMs >= syl.startMs;
+              spans.add(
+                TextSpan(
+                  text: word.text.substring(start, end),
+                  style: baseStyle.copyWith(
+                    color: Colors.white.withValues(
+                      alpha: sylLit ? depth.opacity : 0.42,
+                    ),
+                  ),
+                ),
+              );
+            }
+            cursor = math.max(cursor, end);
+          }
+          if (cursor < len) {
+            spans.add(
+              TextSpan(
+                text: word.text.substring(cursor),
+                style: baseStyle.copyWith(
+                  color: Colors.white.withValues(
+                    alpha: effectivePosMs >= word.endMs ? depth.opacity : 0.42,
+                  ),
+                ),
+              ),
+            );
+          }
+        } else {
+          final lit = effectivePosMs >= word.startMs;
+          spans.add(
+            TextSpan(
+              text: word.text,
+              style: baseStyle.copyWith(
+                color: Colors.white.withValues(
+                  alpha: lit ? depth.opacity : 0.42,
+                ),
+              ),
+            ),
+          );
+        }
+        if (wIdx < line.words.length - 1) {
+          spans.add(TextSpan(text: ' ', style: baseStyle));
+        }
+      }
+      contentWidget = Text.rich(
+        TextSpan(children: spans),
+        textAlign: textAlign,
+      );
+    } else {
+      contentWidget = AnimatedDefaultTextStyle(
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+        style: baseStyle,
+        child: Text(line.text, textAlign: textAlign),
+      );
+    }
+
+    final bgLine = line.backgroundLine;
+    Widget lineColumn = Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment:
+          isRightAligned ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        contentWidget,
+        if (bgLine != null && bgLine.text.trim().isNotEmpty) ...[
+          const SizedBox(height: 4),
+          Text(
+            bgLine.text,
+            textAlign: textAlign,
+            style: TextStyle(
+              fontFamily: fontFamily,
+              fontSize: isActive ? 16 : 14,
+              fontWeight: FontWeight.w500,
+              height: 1.32,
+              color: Colors.white.withValues(
+                alpha: (depth.opacity * 0.62).clamp(0.10, 0.72),
+              ),
+            ),
+          ),
+        ],
+      ],
     );
 
     if (depth.blurSigma > 0.05) {
-      textWidget = ImageFiltered(
+      lineColumn = ImageFiltered(
         imageFilter: ImageFilter.blur(
           sigmaX: depth.blurSigma,
           sigmaY: depth.blurSigma,
         ),
-        child: textWidget,
+        child: lineColumn,
       );
     }
 
@@ -457,9 +594,9 @@ class _DepthLyricsViewState extends ConsumerState<DepthLyricsView> {
           child: AnimatedScale(
             duration: const Duration(milliseconds: 220),
             curve: Curves.easeOutCubic,
-            alignment: Alignment.centerLeft,
+            alignment: scaleAlignment,
             scale: depth.scale,
-            child: textWidget,
+            child: lineColumn,
           ),
         ),
       ),

@@ -5,7 +5,9 @@ import 'dart:math' as math;
 
 import 'package:dio/dio.dart';
 import 'package:dio/io.dart';
+import 'package:drift/drift.dart' show Variable;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../data/db/app_database.dart';
@@ -32,14 +34,39 @@ class FlutterSecureTokenStore implements SecureTokenStore {
   final FlutterSecureStorage _storage;
 
   @override
-  Future<String?> read(String key) => _storage.read(key: key);
+  Future<String?> read(String key) async {
+    try {
+      return await _storage.read(key: key);
+    } on PlatformException catch (e, st) {
+      debugPrint('[CloudSync] secure read failed ($key): $e\n$st');
+      return null;
+    } catch (e, st) {
+      debugPrint('[CloudSync] secure read error ($key): $e\n$st');
+      return null;
+    }
+  }
 
   @override
-  Future<void> write(String key, String value) =>
-      _storage.write(key: key, value: value);
+  Future<void> write(String key, String value) async {
+    try {
+      await _storage.write(key: key, value: value);
+    } on PlatformException catch (e, st) {
+      debugPrint('[CloudSync] secure write failed ($key): $e\n$st');
+    } catch (e, st) {
+      debugPrint('[CloudSync] secure write error ($key): $e\n$st');
+    }
+  }
 
   @override
-  Future<void> delete(String key) => _storage.delete(key: key);
+  Future<void> delete(String key) async {
+    try {
+      await _storage.delete(key: key);
+    } on PlatformException catch (e, st) {
+      debugPrint('[CloudSync] secure delete failed ($key): $e\n$st');
+    } catch (e, st) {
+      debugPrint('[CloudSync] secure delete error ($key): $e\n$st');
+    }
+  }
 }
 
 class InMemoryTokenStore implements SecureTokenStore {
@@ -150,6 +177,14 @@ class CloudSyncService {
     'wavelength_display_name': 'wavelengthName',
   };
 
+  static String get deviceHeaderName {
+    if (kIsWeb) return 'MELO Web';
+    try {
+      if (Platform.isIOS) return 'MELO iOS';
+    } catch (_) {}
+    return 'MELO Android';
+  }
+
   Future<CloudAuthSession?> loadSession() async {
     try {
       final raw = await _tokenStore.read(_secureSessionKey);
@@ -160,7 +195,8 @@ class CloudSyncService {
       final parsed = CloudAuthSession.tryFromJson(jsonDecode(raw));
       _cachedUserId = parsed?.userId;
       return parsed;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] loadSession failed: $e\n$st');
       return null;
     }
   }
@@ -206,7 +242,7 @@ class CloudSyncService {
               headers: <String, String>{
                 // Dart HttpHeaders enforces 7-bit US-ASCII header field values;
                 // non-ASCII characters throw FormatException before any network I/O.
-                'X-Device-Name': 'MELO Android',
+                'X-Device-Name': deviceHeaderName,
                 'Accept': 'application/json',
                 if (body != null) 'Content-Type': 'application/json',
                 if (accessToken != null && accessToken.isNotEmpty)
@@ -222,7 +258,9 @@ class CloudSyncService {
       if (rawQuotaHeader != null && rawQuotaHeader.trim().isNotEmpty) {
         try {
           headerQuota = SyncQuotaStatus.tryFromJson(jsonDecode(rawQuotaHeader));
-        } catch (_) {}
+        } catch (e, st) {
+          debugPrint('[CloudSync] parse x-sync-quota header failed: $e\n$st');
+        }
       }
       if (code == 304) {
         return CloudApiResult(
@@ -235,11 +273,11 @@ class CloudSyncService {
       if (decodedData is String && decodedData.trim().isNotEmpty) {
         try {
           decodedData = jsonDecode(decodedData);
-        } catch (_) {}
+        } catch (e, st) {
+          debugPrint('[CloudSync] jsonDecode response failed ($path): $e\n$st');
+        }
       }
-      final map = decodedData is Map
-          ? decodedData.cast<String, dynamic>()
-          : <String, dynamic>{};
+      final map = syncSafeMap(decodedData);
       final parsedQuota =
           SyncQuotaStatus.tryFromJson(map['quota']) ?? headerQuota;
       if (code >= 200 && code < 300) {
@@ -250,7 +288,7 @@ class CloudSyncService {
           quota: parsedQuota,
         );
       }
-      final retrySec = (map['retryAfterSec'] as num?)?.toInt();
+      final retrySec = syncAsNullableInt(map['retryAfterSec']);
       return CloudApiResult(
         ok: false,
         statusCode: code,
@@ -287,7 +325,8 @@ class CloudSyncService {
         statusCode: 0,
         error: 'Taking longer than expected. Please try again in a moment.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] _rawRequest($method $path) failed: $e\n$st');
       return const CloudApiResult(
         ok: false,
         statusCode: 0,
@@ -312,7 +351,7 @@ class CloudSyncService {
     }
     final access = (res.data!['accessToken'] ?? '').toString();
     final refresh = (res.data!['refreshToken'] ?? '').toString();
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     if (access.isEmpty || refresh.isEmpty) return null;
     final updated = CloudAuthSession(
       accessToken: access,
@@ -378,7 +417,7 @@ class CloudSyncService {
         retryAfterSec: res.retryAfterSec,
       );
     }
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     final session = CloudAuthSession(
       accessToken: (res.data!['accessToken'] ?? '').toString(),
       refreshToken: (res.data!['refreshToken'] ?? '').toString(),
@@ -413,7 +452,7 @@ class CloudSyncService {
         retryAfterSec: res.retryAfterSec,
       );
     }
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     final session = CloudAuthSession(
       accessToken: (res.data!['accessToken'] ?? '').toString(),
       refreshToken: (res.data!['refreshToken'] ?? '').toString(),
@@ -460,7 +499,7 @@ class CloudSyncService {
         error: res.error,
       );
     }
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     final existing = await loadSession();
     final updated = CloudAuthSession(
       accessToken: (res.data!['accessToken'] ?? '').toString(),
@@ -515,7 +554,7 @@ class CloudSyncService {
         retryAfterSec: res.retryAfterSec,
       );
     }
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     final session = CloudAuthSession(
       accessToken: (res.data!['accessToken'] ?? '').toString(),
       refreshToken: (res.data!['refreshToken'] ?? '').toString(),
@@ -549,7 +588,7 @@ class CloudSyncService {
         retryAfterSec: res.retryAfterSec,
       );
     }
-    final user = (res.data!['user'] as Map?)?.cast<String, dynamic>() ?? const {};
+    final user = syncSafeMap(res.data!['user']);
     final session = CloudAuthSession(
       accessToken: (res.data!['accessToken'] ?? '').toString(),
       refreshToken: (res.data!['refreshToken'] ?? '').toString(),
@@ -591,7 +630,7 @@ class CloudSyncService {
 
   Track? _trackFromBucket(dynamic raw, String fallbackId) {
     if (raw is! Map) return null;
-    final map = raw.cast<String, dynamic>();
+    final map = syncSafeMap(raw);
     final rawSource = (map['source'] ?? map['provider'] ?? 'youtube')
         .toString()
         .trim();
@@ -604,8 +643,9 @@ class CloudSyncService {
     final title = (map['title'] ?? '').toString().trim();
     if (rawSourceId.isEmpty || title.isEmpty) return null;
     final canonicalId = canonicalSyncTrackKey(rawSourceId, source: cleanSource);
-    final durationMs = (map['durationMs'] as num?)?.toInt() ??
-        (((map['duration'] as num?)?.toDouble() ?? 0) * 1000).round();
+    final parsedDurationMs = syncAsNullableInt(map['durationMs']);
+    final durationMs = parsedDurationMs ??
+        (syncAsDouble(map['duration']) * 1000).round();
     return Track(
       id: canonicalId.isNotEmpty ? canonicalId : rawSourceId,
       title: title,
@@ -639,150 +679,173 @@ class CloudSyncService {
     final nowMs = _now().millisecondsSinceEpoch;
 
     // 1. Favorites (canonicalized keys)
-    final favorites = await _libraryDao.getFavoritesList();
     final favMap = <String, CloudBucketItem>{};
-    for (final track in favorites) {
-      if (track.source == 'local') continue;
-      final canonKey = canonicalSyncTrackKey(
-        track.id,
-        source: track.source,
-      );
-      if (canonKey.isEmpty) continue;
-      final ts = meta.itemTimestamps['favorites']![canonKey] ??
-          meta.itemTimestamps['favorites']![track.id] ??
-          nowMs;
-      favMap[canonKey] = CloudBucketItem(
-        data: _trackToJson(track),
-        updatedAtMs: ts,
-      );
-    }
-    for (final e in meta.tombstones['favorites']!.entries) {
-      final canonKey = canonicalSyncTrackKey(e.key);
-      if (canonKey.isEmpty) continue;
-      final cur = favMap[canonKey];
-      if (cur == null || e.value > cur.updatedAtMs) {
-        favMap[canonKey] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+    try {
+      final favorites = await _libraryDao.getFavoritesList();
+      final favTs = meta.timestampsFor('favorites');
+      for (final track in favorites) {
+        if (track.source == 'local') continue;
+        final canonKey = canonicalSyncTrackKey(
+          track.id,
+          source: track.source,
+        );
+        if (canonKey.isEmpty) continue;
+        final ts = favTs[canonKey] ?? favTs[track.id] ?? nowMs;
+        favMap[canonKey] = CloudBucketItem(
+          data: _trackToJson(track),
+          updatedAtMs: ts,
+        );
       }
+      for (final e in meta.tombstonesFor('favorites').entries) {
+        final canonKey = canonicalSyncTrackKey(e.key);
+        if (canonKey.isEmpty) continue;
+        final cur = favMap[canonKey];
+        if (cur == null || e.value > cur.updatedAtMs) {
+          favMap[canonKey] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+        }
+      }
+    } catch (e, st) {
+      debugPrint('[CloudSync] export favorites failed: $e\n$st');
     }
 
     // 2. Playlists (preserve active collab_id / collab_role metadata; keep collab_tracks authoritative on /api/collab/:id)
-    final playlists = await _libraryDao.watchPlaylists().first;
-    final collabMetaById = await _libraryDao.getAllPlaylistCollabMeta();
     final plMap = <String, CloudBucketItem>{};
-    for (final pl in playlists) {
-      final plTracks = await _libraryDao.getPlaylistTracks(pl.id);
-      final collabMeta = collabMetaById[pl.id];
-      final activeCollabId = collabMeta?.collabId?.trim();
-      final isActiveCollab =
-          collabMeta?.hasActiveCollab ??
-          (activeCollabId != null && activeCollabId.isNotEmpty);
-      final plUpdated = math.max(
-        meta.itemTimestamps['playlists']![pl.id] ?? 0,
-        math.max(
-          collabMeta?.updatedAtMs ?? 0,
-          pl.updatedAt.millisecondsSinceEpoch,
-        ),
-      );
-      final trackTsMap = meta.playlistTrackTimestamps[pl.id] ?? const {};
-      final removedMap = meta.playlistRemovedTracks[pl.id] ?? const {};
-      plMap[pl.id] = CloudBucketItem(
-        data: <String, dynamic>{
-          'id': pl.id,
-          'name': pl.name,
-          'description': pl.description,
-          'artworkUrl': pl.artworkUrl,
-          'collabId': isActiveCollab ? activeCollabId : null,
-          'collabRole': isActiveCollab ? collabMeta?.collabRole : null,
-          'collabMetadataOnly': isActiveCollab,
-          'createdAtMs': pl.createdAt.millisecondsSinceEpoch,
-          'updatedAtMs': plUpdated,
-          'removedTrackTombstones': removedMap,
-          'tracks': isActiveCollab
-              ? const <Map<String, dynamic>>[]
-              : [
-                  for (final t in plTracks)
-                    if (t.source != 'local')
-                      _trackToJson(
-                        t,
-                        addedAtMs:
-                            trackTsMap[canonicalSyncTrackKey(t.id, source: t.source)] ??
-                            plUpdated,
-                      ),
-                ],
-        },
-        updatedAtMs: plUpdated,
-      );
-    }
-    for (final e in meta.tombstones['playlists']!.entries) {
-      final cur = plMap[e.key];
-      if (cur == null || e.value > cur.updatedAtMs) {
-        plMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+    try {
+      final playlists = await _libraryDao.watchPlaylists().first;
+      final collabMetaById = await _libraryDao.getAllPlaylistCollabMeta();
+      final plTs = meta.timestampsFor('playlists');
+      for (final pl in playlists) {
+        final plTracks = await _libraryDao.getPlaylistTracks(pl.id);
+        final collabMeta = collabMetaById[pl.id];
+        final activeCollabId = collabMeta?.collabId?.trim();
+        final isActiveCollab =
+            collabMeta?.hasActiveCollab ??
+            (activeCollabId != null && activeCollabId.isNotEmpty);
+        final plUpdated = math.max(
+          plTs[pl.id] ?? 0,
+          math.max(
+            collabMeta?.updatedAtMs ?? 0,
+            pl.updatedAt.millisecondsSinceEpoch,
+          ),
+        );
+        final trackTsMap = meta.playlistTrackTimestamps[pl.id] ?? const {};
+        final removedMap = meta.playlistRemovedTracks[pl.id] ?? const {};
+        plMap[pl.id] = CloudBucketItem(
+          data: <String, dynamic>{
+            'id': pl.id,
+            'name': pl.name,
+            'description': pl.description,
+            'artworkUrl': pl.artworkUrl,
+            'collabId': isActiveCollab ? activeCollabId : null,
+            'collabRole': isActiveCollab ? collabMeta?.collabRole : null,
+            'collabMetadataOnly': isActiveCollab,
+            'createdAtMs': pl.createdAt.millisecondsSinceEpoch,
+            'updatedAtMs': plUpdated,
+            'removedTrackTombstones': removedMap,
+            'tracks': isActiveCollab
+                ? const <Map<String, dynamic>>[]
+                : [
+                    for (final t in plTracks)
+                      if (t.source != 'local')
+                        _trackToJson(
+                          t,
+                          addedAtMs:
+                              trackTsMap[canonicalSyncTrackKey(t.id, source: t.source)] ??
+                              plUpdated,
+                        ),
+                  ],
+          },
+          updatedAtMs: plUpdated,
+        );
       }
+      for (final e in meta.tombstonesFor('playlists').entries) {
+        final cur = plMap[e.key];
+        if (cur == null || e.value > cur.updatedAtMs) {
+          plMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+        }
+      }
+    } catch (e, st) {
+      debugPrint('[CloudSync] export playlists failed: $e\n$st');
     }
 
     // 3. Followed Artists
-    final likedArtists = await _libraryDao.getFavoriteArtists();
     final artistMap = <String, CloudBucketItem>{};
-    for (final a in likedArtists) {
-      final aKey = canonicalSyncArtistKey(a.artistName);
-      if (aKey.isEmpty) continue;
-      final ts = meta.itemTimestamps['artists']![aKey] ?? a.createdAtMs;
-      artistMap[aKey] = CloudBucketItem(
-        data: <String, dynamic>{
-          'id': a.artistId,
-          'name': a.artistName,
-          'artworkUrl': a.artworkUrl,
-          'addedAtMs': a.createdAtMs,
-        },
-        updatedAtMs: math.max(ts, a.createdAtMs),
-      );
-    }
-    for (final e in meta.tombstones['artists']!.entries) {
-      final cur = artistMap[e.key];
-      if (cur == null || e.value > cur.updatedAtMs) {
-        artistMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+    try {
+      final likedArtists = await _libraryDao.getFavoriteArtists();
+      final artistTs = meta.timestampsFor('artists');
+      for (final a in likedArtists) {
+        final aKey = canonicalSyncArtistKey(a.artistName);
+        if (aKey.isEmpty) continue;
+        final ts = artistTs[aKey] ?? a.createdAtMs;
+        artistMap[aKey] = CloudBucketItem(
+          data: <String, dynamic>{
+            'id': a.artistId,
+            'name': a.artistName,
+            'artworkUrl': a.artworkUrl,
+            'addedAtMs': a.createdAtMs,
+          },
+          updatedAtMs: math.max(ts, a.createdAtMs),
+        );
       }
+      for (final e in meta.tombstonesFor('artists').entries) {
+        final cur = artistMap[e.key];
+        if (cur == null || e.value > cur.updatedAtMs) {
+          artistMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+        }
+      }
+    } catch (e, st) {
+      debugPrint('[CloudSync] export artists failed: $e\n$st');
     }
 
     // 4. Pinned Lyric Styles
-    final pinRows = await _db
-        .customSelect(
-          'SELECT track_id, pinned_lyric_style, updated_at FROM track_preferences WHERE pinned_lyric_style IS NOT NULL',
-        )
-        .get();
     final pinnedMap = <String, CloudBucketItem>{};
-    for (final row in pinRows) {
-      final tid = row.read<String>('track_id');
-      final style = row.readNullable<String>('pinned_lyric_style');
-      if (tid.isEmpty || style == null || style.isEmpty) continue;
-      pinnedMap[tid] = CloudBucketItem(
-        data: style,
-        updatedAtMs: meta.itemTimestamps['pinned_styles']![tid] ?? nowMs,
-      );
-    }
-    for (final e in meta.tombstones['pinned_styles']!.entries) {
-      final cur = pinnedMap[e.key];
-      if (cur == null || e.value > cur.updatedAtMs) {
-        pinnedMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+    try {
+      final pinRows = await _db
+          .customSelect(
+            'SELECT track_id, pinned_lyric_style FROM track_preferences WHERE pinned_lyric_style IS NOT NULL',
+          )
+          .get();
+      final pinTs = meta.timestampsFor('pinned_styles');
+      for (final row in pinRows) {
+        final tid = row.read<String>('track_id');
+        final style = row.readNullable<String>('pinned_lyric_style');
+        if (tid.isEmpty || style == null || style.isEmpty) continue;
+        pinnedMap[tid] = CloudBucketItem(
+          data: style,
+          updatedAtMs: pinTs[tid] ?? nowMs,
+        );
       }
+      for (final e in meta.tombstonesFor('pinned_styles').entries) {
+        final cur = pinnedMap[e.key];
+        if (cur == null || e.value > cur.updatedAtMs) {
+          pinnedMap[e.key] = CloudBucketItem(updatedAtMs: e.value, deleted: true);
+        }
+      }
+    } catch (e, st) {
+      debugPrint('[CloudSync] export pinned_styles failed: $e\n$st');
     }
 
     // 5. Settings
     final settingsMap = <String, CloudBucketItem>{};
-    for (final entry in syncedSettingKeyMap.entries) {
-      final val = await _settingsDao.getSetting(entry.key);
-      if (val != null && val.isNotEmpty) {
-        settingsMap[entry.value] = CloudBucketItem(
-          data: val,
-          updatedAtMs: meta.itemTimestamps['settings']![entry.value] ?? 1,
-        );
+    try {
+      final settingsTs = meta.timestampsFor('settings');
+      for (final entry in syncedSettingKeyMap.entries) {
+        final val = await _settingsDao.getSetting(entry.key);
+        if (val != null && val.isNotEmpty) {
+          settingsMap[entry.value] = CloudBucketItem(
+            data: val,
+            updatedAtMs: settingsTs[entry.value] ?? 1,
+          );
+        }
       }
+    } catch (e, st) {
+      debugPrint('[CloudSync] export settings failed: $e\n$st');
     }
 
     // 6. Taste Profile
     var languages = const <String>[];
     var seedArtists = const <String>[];
-    var tasteUpdatedAt = meta.itemTimestamps['taste_profile']!['profile'] ?? 1;
+    var tasteUpdatedAt = meta.timestampsFor('taste_profile')['profile'] ?? 1;
     try {
       final row = await _db
           .customSelect(
@@ -793,11 +856,13 @@ class CloudSyncService {
         final rawLang = row.read<String>('languages_json');
         final rawArt = row.read<String>('seed_artists_json');
         final dbTs = row.read<int>('updated_at');
-        languages = (jsonDecode(rawLang) as List).map((e) => '$e').toList();
-        seedArtists = (jsonDecode(rawArt) as List).map((e) => '$e').toList();
+        languages = syncAsStringList(rawLang);
+        seedArtists = syncAsStringList(rawArt);
         tasteUpdatedAt = math.max(tasteUpdatedAt, dbTs);
       }
-    } catch (_) {}
+    } catch (e, st) {
+      debugPrint('[CloudSync] export taste_profile failed: $e\n$st');
+    }
 
     final tasteMap = <String, CloudBucketItem>{
       'profile': CloudBucketItem(
@@ -854,283 +919,332 @@ class CloudSyncService {
     _isApplyingRemoteChanges = true;
     CloudSyncDirtyTracker.instance.beginApplyingRemote();
     try {
-      // 1. Favorites (canonicalized key lookup + batch upsert)
-      final rawFavBucket = buckets['favorites'] ?? const {};
-      final favBucket = mergeCloudBucketMaps(
-        const <String, CloudBucketItem>{},
-        rawFavBucket,
-        bucketKey: 'favorites',
-      );
-      if (favBucket.isNotEmpty) {
-        final existingFavs = await _libraryDao.getFavoritesList();
-        final existingByCanon = <String, Track>{
-          for (final f in existingFavs)
-            canonicalSyncTrackKey(f.id, source: f.source): f,
-        };
-        final tracksToUpsert = <Track>[];
-        final favIdsToAdd = <String>[];
-        final favIdsToRemove = <String>[];
-        for (final entry in favBucket.entries) {
-          final env = entry.value;
-          meta.itemTimestamps['favorites']![entry.key] = math.max(
-            meta.itemTimestamps['favorites']![entry.key] ?? 0,
-            env.updatedAtMs,
-          );
-          if (env.deleted) {
-            meta.tombstones['favorites']![entry.key] = env.updatedAtMs;
-            final existing = existingByCanon[entry.key];
-            if (existing != null) {
-              favIdsToRemove.add(existing.id);
-            }
-          } else {
-            meta.tombstones['favorites']!.remove(entry.key);
-            if (!existingByCanon.containsKey(entry.key)) {
-              final track = _trackFromBucket(env.data, entry.key);
-              if (track != null) {
-                tracksToUpsert.add(track);
-                favIdsToAdd.add(track.id);
+      // 1. Favorites (canonicalized key lookup + batch upsert + idempotent writes)
+      try {
+        final rawFavBucket = buckets['favorites'] ?? const {};
+        final favBucket = mergeCloudBucketMaps(
+          const <String, CloudBucketItem>{},
+          rawFavBucket,
+          bucketKey: 'favorites',
+        );
+        if (favBucket.isNotEmpty) {
+          final favTs = meta.timestampsFor('favorites');
+          final favTomb = meta.tombstonesFor('favorites');
+          final existingFavs = await _libraryDao.getFavoritesList();
+          final existingByCanon = <String, Track>{
+            for (final f in existingFavs)
+              canonicalSyncTrackKey(f.id, source: f.source): f,
+          };
+          final tracksToUpsert = <Track>[];
+          final favIdsToAdd = <String>{};
+          final favIdsToRemove = <String>{};
+          for (final entry in favBucket.entries) {
+            final env = entry.value;
+            favTs[entry.key] = math.max(
+              favTs[entry.key] ?? 0,
+              env.updatedAtMs,
+            );
+            if (env.deleted) {
+              favTomb[entry.key] = env.updatedAtMs;
+              final existing = existingByCanon[entry.key];
+              if (existing != null) {
+                favIdsToRemove.add(existing.id);
               }
-            }
-          }
-        }
-        if (tracksToUpsert.isNotEmpty) {
-          await _tracksDao.upsertTracks(tracksToUpsert);
-        }
-        for (final id in favIdsToRemove) {
-          await _libraryDao.toggleFavorite(id);
-          favoritesUpdated = true;
-        }
-        for (final id in favIdsToAdd) {
-          await _libraryDao.toggleFavorite(id);
-          favoritesUpdated = true;
-        }
-      }
-
-      // 2. Playlists
-      final plBucket = buckets['playlists'] ?? const {};
-      if (plBucket.isNotEmpty) {
-        final existingPlaylists = await _libraryDao.watchPlaylists().first;
-        final byPlId = {for (final p in existingPlaylists) p.id: p};
-        for (final entry in plBucket.entries) {
-          final env = entry.value;
-          meta.itemTimestamps['playlists']![entry.key] = math.max(
-            meta.itemTimestamps['playlists']![entry.key] ?? 0,
-            env.updatedAtMs,
-          );
-          if (env.deleted) {
-            meta.tombstones['playlists']![entry.key] = env.updatedAtMs;
-            if (byPlId.containsKey(entry.key)) {
-              await _libraryDao.deletePlaylist(entry.key);
-              playlistsUpdated = true;
-            }
-            continue;
-          }
-          meta.tombstones['playlists']!.remove(entry.key);
-          if (env.data is! Map) continue;
-          final pData = (env.data as Map).cast<String, dynamic>();
-          final existingMeta = await _libraryDao.getPlaylistCollabMeta(entry.key);
-          final incomingCollabId = pData['collabId']?.toString().trim();
-          final incomingCollabRole = pData['collabRole']?.toString().trim();
-          final metadataOnly = pData['collabMetadataOnly'] == true ||
-              (incomingCollabId != null && incomingCollabId.isNotEmpty);
-
-          await _libraryDao.upsertPlaylist(
-            id: entry.key,
-            name: (pData['name'] ?? 'Playlist').toString(),
-            description: pData['description']?.toString(),
-            artworkUrl: pData['artworkUrl']?.toString(),
-          );
-          if (incomingCollabId != null && incomingCollabId.isNotEmpty) {
-            await _libraryDao.setPlaylistCollabMeta(
-              entry.key,
-              collabId: incomingCollabId,
-              collabRole: incomingCollabRole?.isNotEmpty == true
-                  ? incomingCollabRole
-                  : 'editor',
-              collabStatus: 'active',
-              updatedAtMs: env.updatedAtMs,
-              markPersonalSyncDirty: false,
-            );
-          } else if (existingMeta.collabId != null &&
-              existingMeta.collabId!.isNotEmpty &&
-              env.updatedAtMs >= existingMeta.updatedAtMs) {
-            await _libraryDao.setPlaylistCollabMeta(
-              entry.key,
-              collabId: null,
-              collabRole: null,
-              collabStatus: null,
-              inviteCode: null,
-              ownerId: null,
-              updatedAtMs: env.updatedAtMs,
-              markPersonalSyncDirty: false,
-            );
-          }
-          final rawTracks = pData['tracks'];
-          if (rawTracks is List && (!metadataOnly || rawTracks.isNotEmpty)) {
-            final parsedTracks = <Track>[];
-            final trackTs = meta.playlistTrackTimestamps.putIfAbsent(
-              entry.key,
-              () => <String, int>{},
-            );
-            for (var i = 0; i < rawTracks.length; i++) {
-              final tr = _trackFromBucket(rawTracks[i], '${entry.key}_$i');
-              if (tr != null) {
-                parsedTracks.add(tr);
-                if (rawTracks[i] is Map) {
-                  final added =
-                      ((rawTracks[i] as Map)['addedAtMs'] as num?)?.toInt() ??
-                      env.updatedAtMs;
-                  trackTs[tr.id] = math.max(trackTs[tr.id] ?? 0, added);
+            } else {
+              favTomb.remove(entry.key);
+              if (!existingByCanon.containsKey(entry.key)) {
+                final track = _trackFromBucket(env.data, entry.key);
+                if (track != null) {
+                  tracksToUpsert.add(track);
+                  favIdsToAdd.add(track.id);
                 }
               }
             }
-            if (parsedTracks.isNotEmpty) {
-              await _tracksDao.upsertTracks(parsedTracks);
-            }
-            await _libraryDao.replacePlaylistTracks(
-              playlistId: entry.key,
-              trackIds: parsedTracks.map((t) => t.id).toList(growable: false),
-            );
           }
-          if (pData['removedTrackTombstones'] is Map) {
-            final rem = meta.playlistRemovedTracks.putIfAbsent(
-              entry.key,
-              () => <String, int>{},
+          if (tracksToUpsert.isNotEmpty) {
+            await _tracksDao.upsertTracks(tracksToUpsert);
+          }
+          for (final id in favIdsToRemove) {
+            if (await _libraryDao.isFavorite(id)) {
+              await _libraryDao.toggleFavorite(id);
+              favoritesUpdated = true;
+            }
+          }
+          for (final id in favIdsToAdd) {
+            if (!await _libraryDao.isFavorite(id)) {
+              await _libraryDao.toggleFavorite(id);
+              favoritesUpdated = true;
+            }
+          }
+        }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply favorites failed: $e\n$st');
+      }
+
+      // 2. Playlists
+      try {
+        final plBucket = buckets['playlists'] ?? const {};
+        if (plBucket.isNotEmpty) {
+          final plTs = meta.timestampsFor('playlists');
+          final plTomb = meta.tombstonesFor('playlists');
+          final existingPlaylists = await _libraryDao.watchPlaylists().first;
+          final byPlId = {for (final p in existingPlaylists) p.id: p};
+          for (final entry in plBucket.entries) {
+            final env = entry.value;
+            plTs[entry.key] = math.max(
+              plTs[entry.key] ?? 0,
+              env.updatedAtMs,
             );
-            for (final re in (pData['removedTrackTombstones'] as Map).entries) {
-              final k = canonicalSyncTrackKey(re.key.toString());
-              final ts = (re.value as num?)?.toInt() ?? 0;
-              if (k.isNotEmpty && ts > (rem[k] ?? 0)) {
-                rem[k] = ts;
+            if (env.deleted) {
+              plTomb[entry.key] = env.updatedAtMs;
+              if (byPlId.containsKey(entry.key)) {
+                await _libraryDao.deletePlaylist(entry.key);
+                playlistsUpdated = true;
+              }
+              continue;
+            }
+            plTomb.remove(entry.key);
+            if (env.data is! Map) continue;
+            final pData = syncSafeMap(env.data);
+            final existingMeta = await _libraryDao.getPlaylistCollabMeta(entry.key);
+            final incomingCollabId = pData['collabId']?.toString().trim();
+            final incomingCollabRole = pData['collabRole']?.toString().trim();
+            final metadataOnly = pData['collabMetadataOnly'] == true ||
+                (incomingCollabId != null && incomingCollabId.isNotEmpty);
+
+            await _libraryDao.upsertPlaylist(
+              id: entry.key,
+              name: (pData['name'] ?? 'Playlist').toString(),
+              description: pData['description']?.toString(),
+              artworkUrl: pData['artworkUrl']?.toString(),
+            );
+            if (incomingCollabId != null && incomingCollabId.isNotEmpty) {
+              await _libraryDao.setPlaylistCollabMeta(
+                entry.key,
+                collabId: incomingCollabId,
+                collabRole: incomingCollabRole?.isNotEmpty == true
+                    ? incomingCollabRole
+                    : 'editor',
+                collabStatus: 'active',
+                updatedAtMs: env.updatedAtMs,
+                markPersonalSyncDirty: false,
+              );
+            } else if (existingMeta.collabId != null &&
+                existingMeta.collabId!.isNotEmpty &&
+                env.updatedAtMs >= existingMeta.updatedAtMs) {
+              await _libraryDao.setPlaylistCollabMeta(
+                entry.key,
+                collabId: null,
+                collabRole: null,
+                collabStatus: null,
+                inviteCode: null,
+                ownerId: null,
+                updatedAtMs: env.updatedAtMs,
+                markPersonalSyncDirty: false,
+              );
+            }
+            final rawTracks = pData['tracks'];
+            if (rawTracks is List && (!metadataOnly || rawTracks.isNotEmpty)) {
+              final parsedTracks = <Track>[];
+              final trackTs = meta.playlistTrackTimestamps.putIfAbsent(
+                entry.key,
+                () => <String, int>{},
+              );
+              for (var i = 0; i < rawTracks.length; i++) {
+                final tr = _trackFromBucket(rawTracks[i], '${entry.key}_$i');
+                if (tr != null) {
+                  parsedTracks.add(tr);
+                  if (rawTracks[i] is Map) {
+                    final added = syncAsInt(
+                      syncSafeMap(rawTracks[i])['addedAtMs'],
+                      fallback: env.updatedAtMs,
+                    );
+                    trackTs[tr.id] = math.max(trackTs[tr.id] ?? 0, added);
+                  }
+                }
+              }
+              if (parsedTracks.isNotEmpty) {
+                await _tracksDao.upsertTracks(parsedTracks);
+              }
+              await _libraryDao.replacePlaylistTracks(
+                playlistId: entry.key,
+                trackIds: parsedTracks.map((t) => t.id).toList(growable: false),
+              );
+            }
+            if (pData['removedTrackTombstones'] is Map) {
+              final rem = meta.playlistRemovedTracks.putIfAbsent(
+                entry.key,
+                () => <String, int>{},
+              );
+              for (final re in (pData['removedTrackTombstones'] as Map).entries) {
+                final k = canonicalSyncTrackKey(re.key.toString());
+                final ts = syncAsInt(re.value);
+                if (k.isNotEmpty && ts > (rem[k] ?? 0)) {
+                  rem[k] = ts;
+                }
               }
             }
+            playlistsUpdated = true;
           }
-          playlistsUpdated = true;
         }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply playlists failed: $e\n$st');
       }
 
       // 3. Followed Artists
-      final rawArtists = buckets['artists'] ?? const {};
-      final artistBucket = mergeCloudBucketMaps(
-        const <String, CloudBucketItem>{},
-        rawArtists,
-        bucketKey: 'artists',
-      );
-      if (artistBucket.isNotEmpty) {
-        for (final entry in artistBucket.entries) {
-          final env = entry.value;
-          meta.itemTimestamps['artists']![entry.key] = math.max(
-            meta.itemTimestamps['artists']![entry.key] ?? 0,
-            env.updatedAtMs,
-          );
-          if (env.deleted) {
-            meta.tombstones['artists']![entry.key] = env.updatedAtMs;
-            await _db.customStatement(
-              'DELETE FROM liked_artists WHERE canonical_key = ?',
-              [entry.key],
+      try {
+        final rawArtists = buckets['artists'] ?? const {};
+        final artistBucket = mergeCloudBucketMaps(
+          const <String, CloudBucketItem>{},
+          rawArtists,
+          bucketKey: 'artists',
+        );
+        if (artistBucket.isNotEmpty) {
+          final artistTs = meta.timestampsFor('artists');
+          final artistTomb = meta.tombstonesFor('artists');
+          for (final entry in artistBucket.entries) {
+            final env = entry.value;
+            artistTs[entry.key] = math.max(
+              artistTs[entry.key] ?? 0,
+              env.updatedAtMs,
             );
-            artistsUpdated = true;
-          } else if (env.data is Map) {
-            meta.tombstones['artists']!.remove(entry.key);
-            final aData = (env.data as Map).cast<String, dynamic>();
-            final aName = (aData['name'] ?? '').toString().trim();
-            if (aName.isNotEmpty) {
-              final aId = (aData['id'] ?? entry.key).toString().trim();
-              final art = aData['artworkUrl']?.toString();
-              final addedAt =
-                  (aData['addedAtMs'] as num?)?.toInt() ?? env.updatedAtMs;
+            if (env.deleted) {
+              artistTomb[entry.key] = env.updatedAtMs;
               await _db.customStatement(
-                '''
-                INSERT OR REPLACE INTO liked_artists
-                  (canonical_key, artist_id, artist_name, artwork_url, created_at)
-                VALUES (?, ?, ?, ?, ?)
-                ''',
-                [
-                  entry.key,
-                  aId.isNotEmpty ? aId : entry.key,
-                  aName,
-                  art,
-                  addedAt > 0 ? addedAt : _now().millisecondsSinceEpoch,
-                ],
+                'DELETE FROM liked_artists WHERE canonical_key = ?',
+                [entry.key],
               );
               artistsUpdated = true;
+            } else if (env.data is Map) {
+              artistTomb.remove(entry.key);
+              final aData = syncSafeMap(env.data);
+              final aName = (aData['name'] ?? '').toString().trim();
+              if (aName.isNotEmpty) {
+                final aId = (aData['id'] ?? entry.key).toString().trim();
+                final art = aData['artworkUrl']?.toString();
+                final addedAt = syncAsInt(
+                  aData['addedAtMs'],
+                  fallback: env.updatedAtMs,
+                );
+                await _db.customStatement(
+                  '''
+                  INSERT OR REPLACE INTO liked_artists
+                    (canonical_key, artist_id, artist_name, artwork_url, created_at)
+                  VALUES (?, ?, ?, ?, ?)
+                  ''',
+                  [
+                    entry.key,
+                    aId.isNotEmpty ? aId : entry.key,
+                    aName,
+                    art,
+                    addedAt > 0 ? addedAt : _now().millisecondsSinceEpoch,
+                  ],
+                );
+                artistsUpdated = true;
+              }
             }
           }
+          if (artistsUpdated) {
+            _libraryDao.notifyLikedArtistsChangedForSync();
+          }
         }
-        if (artistsUpdated) {
-          _libraryDao.notifyLikedArtistsChangedForSync();
-        }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply artists failed: $e\n$st');
       }
 
       // 4. Taste Profile
-      final tasteEnv = buckets['taste_profile']?['profile'];
-      if (tasteEnv != null && !tasteEnv.deleted && tasteEnv.data is Map) {
-        final tData = (tasteEnv.data as Map).cast<String, dynamic>();
-        final localTs = meta.itemTimestamps['taste_profile']!['profile'] ?? 0;
-        if (tasteEnv.updatedAtMs >= localTs) {
-          final rawSeed = tData['seedArtists'] as List?;
-          final rawLang = tData['languages'] as List?;
-          final nextSeeds =
-              rawSeed?.map((e) => '$e').where((s) => s.isNotEmpty).toList() ??
-              const <String>[];
-          final nextLangs =
-              rawLang?.map((e) => '$e').where((s) => s.isNotEmpty).toList() ??
-              const <String>[];
-          await _db.customStatement(
-            '''
-            INSERT OR REPLACE INTO user_taste_profile
-              (id, languages_json, seed_artists_json, updated_at)
-            VALUES (1, ?, ?, ?)
-            ''',
-            [jsonEncode(nextLangs), jsonEncode(nextSeeds), tasteEnv.updatedAtMs],
-          );
-          meta.itemTimestamps['taste_profile']!['profile'] = tasteEnv.updatedAtMs;
-          tasteUpdated = true;
-        }
-      }
-
-      // 5. Pinned Lyric Styles
-      final pinBucket = buckets['pinned_styles'] ?? const {};
-      if (pinBucket.isNotEmpty) {
-        for (final entry in pinBucket.entries) {
-          final env = entry.value;
-          meta.itemTimestamps['pinned_styles']![entry.key] = math.max(
-            meta.itemTimestamps['pinned_styles']![entry.key] ?? 0,
-            env.updatedAtMs,
-          );
-          if (env.deleted) {
-            meta.tombstones['pinned_styles']![entry.key] = env.updatedAtMs;
-            await _lyricsDao.setPinnedLyricStyle(
-              trackId: entry.key,
-              styleId: null,
+      try {
+        final tasteEnv = buckets['taste_profile']?['profile'];
+        if (tasteEnv != null && !tasteEnv.deleted && tasteEnv.data is Map) {
+          final tData = syncSafeMap(tasteEnv.data);
+          final tasteTs = meta.timestampsFor('taste_profile');
+          final localTs = tasteTs['profile'] ?? 0;
+          if (tasteEnv.updatedAtMs >= localTs) {
+            final nextSeeds = syncAsStringList(tData['seedArtists']);
+            final nextLangs = syncAsStringList(tData['languages']);
+            await _db.customStatement(
+              '''
+              INSERT OR REPLACE INTO user_taste_profile
+                (id, languages_json, seed_artists_json, updated_at)
+              VALUES (1, ?, ?, ?)
+              ''',
+              [jsonEncode(nextLangs), jsonEncode(nextSeeds), tasteEnv.updatedAtMs],
             );
-            lyricsUpdated = true;
-          } else if (env.data is String && (env.data as String).isNotEmpty) {
-            meta.tombstones['pinned_styles']!.remove(entry.key);
-            await _lyricsDao.setPinnedLyricStyle(
-              trackId: entry.key,
-              styleId: env.data as String,
-            );
-            lyricsUpdated = true;
+            tasteTs['profile'] = tasteEnv.updatedAtMs;
+            tasteUpdated = true;
           }
         }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply taste_profile failed: $e\n$st');
+      }
+
+      // 5. Pinned Lyric Styles (guard FK against tracks missing locally)
+      try {
+        final pinBucket = buckets['pinned_styles'] ?? const {};
+        if (pinBucket.isNotEmpty) {
+          final pinTs = meta.timestampsFor('pinned_styles');
+          final pinTomb = meta.tombstonesFor('pinned_styles');
+          for (final entry in pinBucket.entries) {
+            final env = entry.value;
+            pinTs[entry.key] = math.max(
+              pinTs[entry.key] ?? 0,
+              env.updatedAtMs,
+            );
+            final trackExists = await _db
+                .customSelect(
+                  'SELECT 1 FROM tracks WHERE id = ? LIMIT 1',
+                  variables: [Variable.withString(entry.key)],
+                )
+                .getSingleOrNull();
+            if (env.deleted) {
+              pinTomb[entry.key] = env.updatedAtMs;
+              if (trackExists != null) {
+                await _lyricsDao.setPinnedLyricStyle(
+                  trackId: entry.key,
+                  styleId: null,
+                );
+                lyricsUpdated = true;
+              }
+            } else if (env.data is String && (env.data as String).isNotEmpty) {
+              pinTomb.remove(entry.key);
+              if (trackExists != null) {
+                await _lyricsDao.setPinnedLyricStyle(
+                  trackId: entry.key,
+                  styleId: env.data as String,
+                );
+                lyricsUpdated = true;
+              } else {
+                debugPrint(
+                  '[CloudSync] skip pinned_style FK missing track: ${entry.key}',
+                );
+              }
+            }
+          }
+        }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply pinned_styles failed: $e\n$st');
       }
 
       // 6. Settings
-      final sBucket = buckets['settings'] ?? const {};
-      final reverseMap = {
-        for (final e in syncedSettingKeyMap.entries) e.value: e.key,
-      };
-      for (final entry in sBucket.entries) {
-        final dbKey = reverseMap[entry.key];
-        final env = entry.value;
-        if (dbKey == null || env.deleted || env.data is! String) continue;
-        final localTs = meta.itemTimestamps['settings']![entry.key] ?? 0;
-        if (env.updatedAtMs >= localTs) {
-          meta.itemTimestamps['settings']![entry.key] = env.updatedAtMs;
-          await _settingsDao.setSetting(dbKey, env.data as String);
-          settingsUpdated = true;
+      try {
+        final sBucket = buckets['settings'] ?? const {};
+        final settingsTs = meta.timestampsFor('settings');
+        final reverseMap = {
+          for (final e in syncedSettingKeyMap.entries) e.value: e.key,
+        };
+        for (final entry in sBucket.entries) {
+          final dbKey = reverseMap[entry.key];
+          final env = entry.value;
+          if (dbKey == null || env.deleted || env.data is! String) continue;
+          final localTs = settingsTs[entry.key] ?? 0;
+          if (env.updatedAtMs >= localTs) {
+            settingsTs[entry.key] = env.updatedAtMs;
+            await _settingsDao.setSetting(dbKey, env.data as String);
+            settingsUpdated = true;
+          }
         }
+      } catch (e, st) {
+        debugPrint('[CloudSync] apply settings failed: $e\n$st');
       }
 
       meta.syncVersion = math.max(meta.syncVersion, syncVersion);
@@ -1190,98 +1304,11 @@ class CloudSyncService {
         );
       }
 
-      if (firstSignIn) {
-        final pullRes = await _authedRequest(
-          '/api/sync?sinceVersion=${meta.syncVersion}&trigger=auto_open',
-        );
-        if (pullRes.quota != null) {
-          meta.quota = pullRes.quota;
-        }
-        if (!pullRes.ok) {
-          return CloudApiResult(
-            ok: false,
-            statusCode: pullRes.statusCode,
-            error: pullRes.error,
-            retryAfterSec: pullRes.retryAfterSec,
-            quota: pullRes.quota,
-            reason: pullRes.reason,
-          );
-        }
-
-        final localBuckets = await exportLocalBuckets(meta);
-        final hasLocalData = syncBucketKeys.any(
-          (k) => (localBuckets[k]?.isNotEmpty ?? false),
-        );
-        if (pullRes.statusCode == 304 && !hasLocalData) {
-          meta.lastManualSyncAtMs = nowMs;
-          meta.lastSyncedAtMs = nowMs;
-          await writeMeta(meta);
-          return CloudApiResult(
-            ok: true,
-            statusCode: 304,
-            quota: meta.quota,
-            data: CloudSyncApplyReport(syncVersion: meta.syncVersion),
-          );
-        }
-
-        final remoteBuckets = pullRes.statusCode == 304
-            ? <String, Map<String, CloudBucketItem>>{
-                for (final k in syncBucketKeys) k: <String, CloudBucketItem>{},
-              }
-            : _parseBucketsPayload(pullRes.data?['buckets']);
-        final remoteVersion =
-            (pullRes.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
-        final merged = <String, Map<String, CloudBucketItem>>{};
-        for (final k in syncBucketKeys) {
-          merged[k] = mergeCloudBucketMaps(
-            localBuckets[k] ?? const {},
-            remoteBuckets[k] ?? const {},
-            bucketKey: k,
-          );
-        }
-        var report = await applyMergedBucketsLocally(
-          merged,
-          remoteVersion,
-          meta,
-          quota: pullRes.quota,
-        );
-
-        final pushRes = await _authedRequest(
-          '/api/sync',
-          method: 'POST',
-          body: <String, dynamic>{
-            'baseVersion': remoteVersion,
-            'mode': 'auto',
-            'trigger': 'auto_open',
-            'buckets': {
-              for (final k in syncBucketKeys)
-                k: {
-                  for (final e in (merged[k] ?? const {}).entries)
-                    e.key: e.value.toJson(),
-                },
-            },
-          },
-        );
-        if (pushRes.ok && pushRes.data != null) {
-          final nextVer =
-              (pushRes.data!['syncVersion'] as num?)?.toInt() ?? remoteVersion;
-          report = await applyMergedBucketsLocally(
-            _parseBucketsPayload(pushRes.data!['mergedBuckets']),
-            nextVer,
-            meta,
-            quota: pushRes.quota ?? meta.quota,
-          );
-        }
-
-        meta.lastManualSyncAtMs = nowMs;
-        await writeMeta(meta);
-        return CloudApiResult(
-          ok: true,
-          statusCode: 200,
-          data: report,
-          quota: meta.quota,
-        );
-      }
+      final effectiveMode = firstSignIn || trigger != SyncTrigger.manual
+          ? 'auto'
+          : 'manual';
+      final effectiveTrigger =
+          firstSignIn ? SyncTrigger.autoOpen : trigger;
 
       final localBuckets = await exportLocalBuckets(meta);
       final pushRes = await _authedRequest(
@@ -1289,8 +1316,8 @@ class CloudSyncService {
         method: 'POST',
         body: <String, dynamic>{
           'baseVersion': meta.syncVersion,
-          'mode': trigger == SyncTrigger.manual ? 'manual' : 'auto',
-          'trigger': trigger.wireValue,
+          'mode': effectiveMode,
+          'trigger': effectiveTrigger.wireValue,
           'buckets': {
             for (final k in syncBucketKeys)
               k: {
@@ -1330,8 +1357,10 @@ class CloudSyncService {
         );
       }
 
-      final nextVer =
-          (pushRes.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      final nextVer = syncAsInt(
+        pushRes.data!['syncVersion'],
+        fallback: meta.syncVersion,
+      );
       final report = await applyMergedBucketsLocally(
         _parseBucketsPayload(pushRes.data!['mergedBuckets']),
         nextVer,
@@ -1346,13 +1375,15 @@ class CloudSyncService {
         data: report,
         quota: meta.quota,
       );
-    } on TimeoutException {
+    } on TimeoutException catch (e, st) {
+      debugPrint('[CloudSync] syncLibraryNow timed out: $e\n$st');
       return const CloudApiResult(
         ok: false,
         statusCode: 0,
         error: 'Taking longer than expected. Please try again in a moment.',
       );
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] syncLibraryNow failed: $e\n$st');
       return const CloudApiResult(
         ok: false,
         statusCode: 0,
@@ -1400,15 +1431,18 @@ class CloudSyncService {
         await writeMeta(meta);
         return CloudSyncApplyReport(syncVersion: meta.syncVersion);
       }
-      final nextVer =
-          (res.data?['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      final nextVer = syncAsInt(
+        res.data?['syncVersion'],
+        fallback: meta.syncVersion,
+      );
       return await applyMergedBucketsLocally(
         _parseBucketsPayload(res.data?['buckets']),
         nextVer,
         meta,
         quota: res.quota,
       );
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] autoSyncOnAppOpen failed: $e\n$st');
       return null;
     } finally {
       _inFlightSync = false;
@@ -1461,8 +1495,10 @@ class CloudSyncService {
         await writeMeta(meta);
       }
       if (!res.ok || res.data == null) return false;
-      final nextVer =
-          (res.data!['syncVersion'] as num?)?.toInt() ?? meta.syncVersion;
+      final nextVer = syncAsInt(
+        res.data!['syncVersion'],
+        fallback: meta.syncVersion,
+      );
       await applyMergedBucketsLocally(
         _parseBucketsPayload(res.data!['mergedBuckets']),
         nextVer,
@@ -1470,7 +1506,8 @@ class CloudSyncService {
         quota: res.quota,
       );
       return true;
-    } catch (_) {
+    } catch (e, st) {
+      debugPrint('[CloudSync] flushDirtySyncOnClose failed: $e\n$st');
       return false;
     } finally {
       _inFlightSync = false;

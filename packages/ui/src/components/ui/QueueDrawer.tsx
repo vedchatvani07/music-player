@@ -26,6 +26,8 @@ import {
 } from 'lucide-react';
 import { usePlayerStore, getTrackId, getTrackArt, Track } from '../../store/usePlayerStore';
 import { useUIStore, SavedQueueSession } from '../../store/useUIStore';
+import { MarqueeText } from './MarqueeText';
+import { WINDOW_AHEAD } from '../../lib/queueWindow';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { listenTogetherRelay } from '../../lib/listenTogetherRelay';
 import { getCurrentAudioTime } from '../../hooks/useAudioPlayer';
@@ -35,6 +37,8 @@ import {
   VIBE_STEERING_QUICK_SUGGESTIONS,
 } from '../../lib/recEngine/vibeSteerer';
 import { EqualizerBars } from './EqualizerBars';
+import { useSolsticeStore } from '../../store/useSolsticeStore';
+import { resolveSolsticeQueueMixBridge } from '../../lib/solsticeMixTelemetry';
 import { toast } from 'sonner';
 
 function formatDuration(seconds?: number): string {
@@ -62,6 +66,8 @@ export interface UpcomingQueueTrackRowProps {
   onDragOver?: (e: React.DragEvent) => void;
   onDrop?: (e: React.DragEvent) => void;
   onDragEnd?: () => void;
+  /** True only when this row is the currently playing track (enables marquee). */
+  isActive?: boolean;
 }
 
 /**
@@ -84,6 +90,7 @@ export const UpcomingQueueTrackRow: React.FC<UpcomingQueueTrackRowProps> = ({
   onDragOver,
   onDrop,
   onDragEnd,
+  isActive = false,
 }) => {
   return (
     <div
@@ -156,9 +163,11 @@ export const UpcomingQueueTrackRow: React.FC<UpcomingQueueTrackRowProps> = ({
         )}
 
         <div className="min-w-0 flex-1">
-          <h5 className="text-xs font-semibold text-white truncate group-hover:text-primary transition-colors">
-            {track.title}
-          </h5>
+          <MarqueeText
+            text={track.title}
+            active={isActive}
+            className="text-xs font-semibold text-white group-hover:text-primary transition-colors"
+          />
           <p className="text-[11px] text-zinc-400 truncate">{track.artist}</p>
         </div>
       </div>
@@ -245,6 +254,8 @@ export const QueueDrawer: React.FC = () => {
     playNext,
     reorderQueue,
     setQueue,
+    queueWindowEnd,
+    ensureQueueWindow,
   } = usePlayerStore();
 
   const {
@@ -259,6 +270,7 @@ export const QueueDrawer: React.FC = () => {
     savedSessions,
     saveQueueSession,
     deleteQueueSession,
+    setQueuePanelOpen,
   } = useUIStore();
 
   const [activeTab, setActiveTab] = useState<'queue' | 'sessions'>('queue');
@@ -269,6 +281,21 @@ export const QueueDrawer: React.FC = () => {
   const [showVibeBar, setShowVibeBar] = useState(false);
   const [vibePrompt, setVibePrompt] = useState('');
   const [isSteeringVibe, setIsSteeringVibe] = useState(false);
+  const [extraWindow, setExtraWindow] = useState(0);
+
+  // Pause expensive CSS blur/ambient canvas effects while the queue drawer is open
+  useEffect(() => {
+    setQueuePanelOpen(isQueueOpen);
+    return () => setQueuePanelOpen(false);
+  }, [isQueueOpen, setQueuePanelOpen]);
+
+  useEffect(() => {
+    setExtraWindow(0);
+  }, [currentIndex]);
+
+  useEffect(() => {
+    if (isQueueOpen) ensureQueueWindow();
+  }, [isQueueOpen, currentIndex, queue.length, queueWindowEnd, ensureQueueWindow]);
 
   const handleSubmitVibe = async (rawPrompt: string) => {
     const clean = rawPrompt.trim();
@@ -316,13 +343,29 @@ export const QueueDrawer: React.FC = () => {
     setSelectedIndices(new Set());
   }, [queue.length]);
 
-  // Segregate upcoming queue into User Queue and Autoplay
-  const upcomingWithIndex = queue
+  // Segregate upcoming queue into User Queue and Autoplay within the bounded active window (WINDOW_AHEAD = 25)
+  const allUpcoming = queue
     .map((track, idx) => ({ track, actualIndex: idx }))
     .slice(currentIndex + 1);
+  const effectiveWindowEnd =
+    queueWindowEnd < 0
+      ? Math.min(queue.length - 1, currentIndex + WINDOW_AHEAD)
+      : Math.min(queue.length - 1, queueWindowEnd);
+  const baseVisibleAhead = Math.max(0, effectiveWindowEnd - currentIndex);
+  const visibleAhead = Math.min(allUpcoming.length, baseVisibleAhead + extraWindow);
+  const upcomingWithIndex = allUpcoming.slice(0, visibleAhead);
+  const hiddenUpcomingCount = Math.max(0, allUpcoming.length - upcomingWithIndex.length);
 
   const userQueueItems = upcomingWithIndex.filter(({ track }) => !track.isAutoplay);
   const autoplayItems = upcomingWithIndex.filter(({ track }) => !!track.isAutoplay);
+  const totalUserCount = allUpcoming.filter(({ track }) => !track.isAutoplay).length;
+  const totalAutoplayCount = allUpcoming.filter(({ track }) => !!track.isAutoplay).length;
+  const activeSolsticeMixTelemetry = useSolsticeStore((s) => s.activeSolsticeMixTelemetry);
+  const solsticeQueueBridge = resolveSolsticeQueueMixBridge(
+    activeSolsticeMixTelemetry,
+    currentTrack,
+    queue[currentIndex + 1] || null
+  );
 
   // Batch Selection Handlers
   const toggleSelectIndex = (idx: number, e?: React.MouseEvent) => {
@@ -478,7 +521,7 @@ export const QueueDrawer: React.FC = () => {
             animate={{ x: 0, opacity: 1 }}
             exit={{ x: '100%', opacity: 0.6 }}
             transition={{ type: 'spring', stiffness: 440, damping: 36, mass: 0.75 }}
-            className="fixed inset-y-0 right-0 z-50 w-full sm:w-[450px] liquid-glass-panel border-l border-white/10 shadow-[0_0_50px_rgba(0,0,0,0.85)] flex flex-col select-none transform-gpu will-change-transform"
+            className="melo-queue-panel fixed inset-y-0 right-0 z-50 w-full sm:w-[450px] liquid-glass-panel border-l border-white/10 shadow-[0_0_50px_rgba(0,0,0,0.85)] flex flex-col select-none transform-gpu will-change-transform"
             style={{
               WebkitBackdropFilter: 'blur(28px) saturate(135%)',
               backdropFilter: 'blur(28px) saturate(135%)',
@@ -774,6 +817,20 @@ export const QueueDrawer: React.FC = () => {
                   )}
                 </div>
 
+                {/* Solstice mix bridge pill — strictly between current track and next track */}
+                {solsticeQueueBridge && (
+                  <div className="flex items-center justify-center -my-2">
+                    <span
+                      data-testid="queue-solstice-mix-bridge"
+                      title={solsticeQueueBridge.label}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.06] border border-white/15 text-[10px] font-semibold uppercase tracking-wider text-zinc-200"
+                    >
+                      <span className="w-1 h-1 rounded-full bg-white/80" />
+                      {solsticeQueueBridge.label}
+                    </span>
+                  </div>
+                )}
+
                 {/* WAVELENGTH COLLABORATIVE QUEUE (ACTIVE SESSION) */}
                 {isJamInRoom && (
                   <div className="space-y-3">
@@ -868,7 +925,7 @@ export const QueueDrawer: React.FC = () => {
                 {!isJamInRoom && userQueueItems.length > 0 && (
                   <div>
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
-                      <span>Up Next ({userQueueItems.length})</span>
+                      <span>Up Next ({totalUserCount})</span>
                       {isShuffle && <span className="text-primary font-semibold">Shuffled</span>}
                     </div>
 
@@ -886,7 +943,7 @@ export const QueueDrawer: React.FC = () => {
                     <div className="flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-muted-foreground mb-3">
                       <div className="flex items-center gap-1.5 text-cyan-400">
                         <Radio className="w-3.5 h-3.5 animate-pulse" />
-                        <span>Infinite DJ • Autoplay ({autoplayItems.length})</span>
+                        <span>Infinite DJ • Autoplay ({totalAutoplayCount})</span>
                       </div>
                       <span className="text-[10px] text-muted-foreground lowercase">similar to current</span>
                     </div>
@@ -897,6 +954,20 @@ export const QueueDrawer: React.FC = () => {
                       )}
                     </div>
                   </div>
+                )}
+
+                {/* Bounded queue window: reveal more upcoming tracks on demand */}
+                {!isJamInRoom && hiddenUpcomingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      ensureQueueWindow();
+                      setExtraWindow((v) => v + WINDOW_AHEAD);
+                    }}
+                    className="w-full py-2.5 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-semibold text-zinc-300 hover:text-white transition-colors cursor-pointer"
+                  >
+                    Show {Math.min(WINDOW_AHEAD, hiddenUpcomingCount)} more ({hiddenUpcomingCount} in queue)
+                  </button>
                 )}
 
                 {/* EMPTY QUEUE STATE */}

@@ -4,7 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/widgets/smoked_glass_container.dart';
 import '../theme/oled_theme.dart';
 
-/// Floating zero-blur smoked acrylic 3-tab navigation pill with a `0.75px`
+/// Floating zero-blur smoked acrylic 4-tab navigation pill with a `0.75px`
 /// top-lit specular hairline border for stutter-free 120fps scrolling.
 class GlassNavBar extends StatelessWidget {
   const GlassNavBar({
@@ -22,6 +22,11 @@ class GlassNavBar extends StatelessWidget {
       label: 'Home',
       icon: Icons.home_outlined,
       activeIcon: Icons.home_rounded,
+    ),
+    (
+      label: 'Dig',
+      icon: Icons.explore_outlined,
+      activeIcon: Icons.explore_rounded,
     ),
     (
       label: 'Search',

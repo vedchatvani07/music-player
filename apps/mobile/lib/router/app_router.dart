@@ -3,6 +3,8 @@ import 'package:go_router/go_router.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../audio/audio_providers.dart';
+import '../features/discovery/dig_reels_screen.dart';
+import '../features/insights/listening_insights_screen.dart';
 import '../features/legal/privacy_policy_screen.dart';
 import '../features/onboarding/onboarding_screen.dart';
 import '../features/settings/settings_screen.dart';
@@ -15,12 +17,13 @@ import '../screens/playlist_screen.dart';
 import '../screens/search_screen.dart';
 import '../widgets/melo_shell.dart';
 
-/// Global 3-tab indexed shell router preserving scroll and search state across
-/// Home (`/home`), Search (`/search`), Library (`/library`), and nested
-/// Artist (`/artist/:id`) + Album (`/album/:id`) views inside the shell.
+/// Global 4-tab indexed shell router preserving scroll and search state across
+/// Home (`/home`), Dig (`/dig`), Search (`/search`), Library (`/library`), and
+/// nested Artist (`/artist/:id`) + Album (`/album/:id`) views inside the shell.
 final appRouterProvider = Provider<GoRouter>((ref) {
   final rootKey = GlobalKey<NavigatorState>(debugLabel: 'melo_root');
   final homeKey = GlobalKey<NavigatorState>(debugLabel: 'melo_home');
+  final digKey = GlobalKey<NavigatorState>(debugLabel: 'melo_dig');
   final searchKey = GlobalKey<NavigatorState>(debugLabel: 'melo_search');
   final libraryKey = GlobalKey<NavigatorState>(debugLabel: 'melo_library');
 
@@ -103,6 +106,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         parentNavigatorKey: rootKey,
         builder: (context, state) => const StatsAndWrappedScreen(),
       ),
+      GoRoute(
+        path: '/insights',
+        parentNavigatorKey: rootKey,
+        builder: (context, state) => const ListeningInsightsScreen(),
+      ),
       StatefulShellRoute.indexedStack(
         builder: (context, state, navigationShell) {
           return MeloShell(navigationShell: navigationShell);
@@ -118,6 +126,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               buildArtistRoute(),
               buildAlbumRoute(),
               buildPlaylistRoute(),
+            ],
+          ),
+          StatefulShellBranch(
+            navigatorKey: digKey,
+            routes: [
+              GoRoute(
+                path: '/dig',
+                builder: (context, state) => const DigReelsScreen(),
+              ),
             ],
           ),
           StatefulShellBranch(

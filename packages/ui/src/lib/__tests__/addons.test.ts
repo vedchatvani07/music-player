@@ -48,9 +48,7 @@ describe('externalLosslessAddon helpers', () => {
   });
 
   it('preconfigures the default external lossless extension URL for fresh installs', () => {
-    expect(DEFAULT_EXTERNAL_LOSSLESS_URL).toBe(
-      'https://lossless-extension-azure-mu.vercel.app'
-    );
+    expect(DEFAULT_EXTERNAL_LOSSLESS_URL).toBe('');
   });
 
   it('normalizes valid http/https server URLs (including subpaths) and rejects invalid ones', () => {
@@ -96,14 +94,15 @@ describe('externalLosslessAddon helpers', () => {
     };
 
     const hit1 = await resolveExternalLosslessStream(track);
-    expect(hit1).toEqual({
+    expect(hit1).toMatchObject({
       streamUrl: 'https://cdn.example.com/audio.m4a',
       label: 'Lossless Server',
       quality: 'HIGH',
     });
+    expect(hit1?.addonUrl).toBe('https://lossless.example.com/a');
     expect(fetchSpy).toHaveBeenCalledTimes(2);
     expect(String(fetchSpy.mock.calls[0][0])).toBe(
-      'https://lossless.example.com/a/search?q=Starboy%20The%20Weeknd&quality=HIGH'
+      'https://lossless.example.com/a/search?q=Starboy+The+Weeknd&quality=HIGH'
     );
 
     const hit2 = await resolveExternalLosslessStream(track);

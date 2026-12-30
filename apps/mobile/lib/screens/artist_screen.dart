@@ -16,6 +16,7 @@ import '../data/models/track.dart';
 import '../data/services/artist_album_service.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
+import '../widgets/melo_shell.dart';
 import '../widgets/mini_equalizer.dart';
 import '../widgets/tactile_scale.dart';
 import '../widgets/downloaded_badge.dart';
@@ -78,6 +79,48 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
     _cancelToken.cancel('Artist screen closed');
     _songsPageController.dispose();
     super.dispose();
+  }
+
+  bool _diggingUnheard = false;
+
+  Future<void> _digUnheard({
+    required String artistName,
+    String? artistBrowseId,
+    required List<Track> knownTopSongs,
+  }) async {
+    if (_diggingUnheard) return;
+    HapticFeedback.mediumImpact();
+    setState(() => _diggingUnheard = true);
+    try {
+      final cuts = await ref
+          .read(discoveryParadiseServiceProvider)
+          .digUnheardForArtist(
+            artistName: artistName,
+            artistBrowseId: artistBrowseId,
+            knownTopSongs: knownTopSongs,
+            cancelToken: _cancelToken,
+          );
+      if (!mounted) return;
+      if (cuts.isEmpty) {
+        showMeloNotice(
+          ScaffoldMessenger.maybeOf(context),
+          'No unheard deep cuts found yet',
+        );
+        return;
+      }
+      await ref.read(audioHandlerProvider).playQueueFromSource(
+        cuts.map((c) => c.track).toList(growable: false),
+        initialIndex: 0,
+        playSource: 'dig_unheard',
+      );
+      if (!mounted) return;
+      showMeloNotice(
+        ScaffoldMessenger.maybeOf(context),
+        'Playing ${cuts.length} unheard deep cuts',
+      );
+    } finally {
+      if (mounted) setState(() => _diggingUnheard = false);
+    }
   }
 
   Future<void> _playTracks(List<Track> tracks, {bool shuffle = false}) async {
@@ -267,6 +310,52 @@ class _ArtistScreenState extends ConsumerState<ArtistScreen> {
                                   ),
                                   label: const Text(
                                     'Shuffle',
+                                    style: TextStyle(fontWeight: FontWeight.w600),
+                                  ),
+                                ),
+                                OutlinedButton.icon(
+                                  key: const Key('artist_dig_unheard_button'),
+                                  onPressed: _diggingUnheard
+                                      ? null
+                                      : () => unawaited(
+                                          _digUnheard(
+                                            artistName: displayName,
+                                            artistBrowseId: resolvedArtistId,
+                                            knownTopSongs: songs,
+                                          ),
+                                        ),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.white,
+                                    backgroundColor:
+                                        Colors.white.withValues(alpha: 0.08),
+                                    side: BorderSide(
+                                      color: OledTheme.hairlineColor,
+                                    ),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 18,
+                                      vertical: 11,
+                                    ),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(
+                                        OledTokens.radiusPill,
+                                      ),
+                                    ),
+                                  ),
+                                  icon: _diggingUnheard
+                                      ? const SizedBox(
+                                          width: 15,
+                                          height: 15,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: Colors.white,
+                                          ),
+                                        )
+                                      : const Icon(
+                                          Icons.explore_outlined,
+                                          size: 18,
+                                        ),
+                                  label: const Text(
+                                    'Dig Unheard',
                                     style: TextStyle(fontWeight: FontWeight.w600),
                                   ),
                                 ),
@@ -639,8 +728,13 @@ class _ArtistSongRow extends StatelessWidget {
                   ),
                   if (track.source == 'local' ||
                       download?.status == DownloadStatus.completed) ...[
-                    const SizedBox(width: 6),
-                    const DownloadedBadge(size: 13),
+                    const SizedBox(width: 2),
+                    DownloadedBadge(
+                      size: 14,
+                      track: track,
+                      interactive:
+                          download?.status == DownloadStatus.completed,
+                    ),
                   ],
                 ],
               ),

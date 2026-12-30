@@ -1,7 +1,19 @@
 import { create } from 'zustand';
 import { Track } from './usePlayerStore';
 import type { MoodDial } from '../lib/recEngine';
+import type { LosslessOutputPolicy } from '../lib/audioOutputPolicy';
 import { setPrivateSessionActive } from '../lib/privateSession';
+
+export interface LosslessAddonEntry {
+  id: string;
+  url: string;
+  name?: string;
+  enabled: boolean;
+  healthStatus?: 'unknown' | 'healthy' | 'auth_required' | 'unreachable';
+  healthMessage?: string;
+  isBitchordAuth?: boolean;
+  lastCheckedAt?: number;
+}
 
 export type ThemePalette = 'amber' | 'cyberpunk' | 'tokyo' | 'nordic' | 'emerald' | 'oled' | 'chameleon' | 'minimal';
 export type BackgroundStyle = 'ambient' | 'matte';
@@ -60,6 +72,8 @@ interface UIState {
   sponsorBlockEnabled: boolean;
   externalLosslessUrl: string;
   externalLosslessQuality: 'HIGH' | 'LOSSLESS';
+  losslessAddons: LosslessAddonEntry[];
+  losslessOutputPolicy: LosslessOutputPolicy;
   flacDownloadPath: string | null;
   jamServerUrl: string;
   moodDial: MoodDial;
@@ -67,6 +81,9 @@ interface UIState {
   idleScreensaverMinutes: 0 | 2 | 5;
   isIdleScreensaverActive: boolean;
   isPrivateSession: boolean;
+  /** Queue drawer/panel open state: used to pause expensive blur/canvas effects. */
+  isQueuePanelOpen: boolean;
+  solsticeMeteredDataPolicy: 'always' | 'wifi_only';
 
   // Pinned Quick-Access & Saved Queue Snapshots
   pinnedItems: PinnedSidebarItem[];
@@ -97,6 +114,17 @@ interface UIState {
   setSponsorBlockEnabled: (enabled: boolean) => void;
   setExternalLosslessUrl: (url: string) => void;
   setExternalLosslessQuality: (quality: 'HIGH' | 'LOSSLESS') => void;
+  addLosslessAddon: (url: string, name?: string) => LosslessAddonEntry | null;
+  updateLosslessAddonUrl: (id: string, url: string) => void;
+  removeLosslessAddon: (id: string) => void;
+  toggleLosslessAddon: (id: string) => void;
+  reorderLosslessAddon: (fromIndex: number, toIndex: number) => void;
+  setLosslessAddonHealth: (
+    id: string,
+    patch: Partial<Pick<LosslessAddonEntry, 'name' | 'healthStatus' | 'healthMessage' | 'isBitchordAuth' | 'lastCheckedAt'>>
+  ) => void;
+  setLosslessAddons: (addons: LosslessAddonEntry[]) => void;
+  setLosslessOutputPolicy: (policy: LosslessOutputPolicy) => void;
   setFlacDownloadPath: (path: string | null) => void;
   setJamServerUrl: (url: string) => void;
   setMoodDial: (mood: MoodDial) => void;
@@ -105,6 +133,8 @@ interface UIState {
   setIsIdleScreensaverActive: (active: boolean) => void;
   setPrivateSession: (enabled: boolean) => void;
   togglePrivateSession: () => boolean;
+  setQueuePanelOpen: (open: boolean) => void;
+  setSolsticeMeteredDataPolicy: (policy: 'always' | 'wifi_only') => void;
   togglePinItem: (item: PinnedSidebarItem) => void;
   isItemPinned: (id: string) => boolean;
   saveQueueSession: (name: string, tracks: any[], currentIndex: number, progressSeconds: number) => void;
@@ -165,17 +195,63 @@ const getInitialSponsorBlockEnabled = (): boolean => {
   return false; // Default OFF
 };
 
+const LOSSLESS_ADDONS_STORAGE_KEY = 'melo_lossless_addons_v1';
+
 const getInitialExternalLosslessUrl = (): string => {
-  const fallback =
-    (typeof import.meta !== 'undefined' && (import.meta as any).env?.VITE_LOSSLESS_ADDON_URL) ||
-    'https://lossless-extension-azure-mu.vercel.app';
-  const cleanFallback = fallback.trim().replace(/\/+$/, '');
   if (typeof window !== 'undefined') {
     const saved = localStorage.getItem('melo_external_lossless_url');
-    if (saved !== null) return saved;
+    if (saved && saved.trim() && !saved.includes('lossless-extension-azure-mu.vercel.app')) {
+      return saved.trim().replace(/\/+$/, '');
+    }
   }
-  return cleanFallback;
+  return '';
 };
+
+const getInitialLosslessAddons = (): LosslessAddonEntry[] => {
+  if (typeof window !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(LOSSLESS_ADDONS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter(
+            (a: any) =>
+              a &&
+              typeof a.url === 'string' &&
+              a.url.trim().length > 0 &&
+              !a.url.includes('lossless-extension-azure-mu.vercel.app')
+          );
+        }
+      }
+      const legacy = getInitialExternalLosslessUrl();
+      if (legacy) {
+        return [{ id: 'addon_migrated_1', url: legacy, enabled: true, healthStatus: 'unknown' }];
+      }
+    } catch {}
+  }
+  return [];
+};
+
+const getInitialLosslessOutputPolicy = (): LosslessOutputPolicy => {
+  if (typeof window !== 'undefined') {
+    const saved = localStorage.getItem('melo_lossless_output_policy');
+    if (saved === 'auto' || saved === 'always' || saved === 'off') {
+      return saved;
+    }
+  }
+  return 'auto';
+};
+
+function persistAddonsAndPrimaryUrl(addons: LosslessAddonEntry[]): string {
+  const firstEnabled = addons.find((a) => a.enabled)?.url || '';
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(LOSSLESS_ADDONS_STORAGE_KEY, JSON.stringify(addons));
+      localStorage.setItem('melo_external_lossless_url', firstEnabled);
+    } catch {}
+  }
+  return firstEnabled;
+}
 
 const getInitialExternalLosslessQuality = (): 'HIGH' | 'LOSSLESS' => {
   if (typeof window !== 'undefined') {
@@ -250,6 +326,16 @@ const getInitialSavedAlbums = (): SavedAlbumItem[] => {
   return [];
 };
 
+const getInitialSolsticeMeteredDataPolicy = (): 'always' | 'wifi_only' => {
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = localStorage.getItem('melo_solstice_metered_policy');
+      if (saved === 'wifi_only') return 'wifi_only';
+    } catch {}
+  }
+  return 'always';
+};
+
 const getInitialCinemaClockEnabled = (): boolean => {
   if (typeof window !== 'undefined') {
     const saved = localStorage.getItem('melo_cinema_clock_enabled');
@@ -283,6 +369,8 @@ export const useUIStore = create<UIState>((set, get) => ({
   sponsorBlockEnabled: getInitialSponsorBlockEnabled(),
   externalLosslessUrl: getInitialExternalLosslessUrl(),
   externalLosslessQuality: getInitialExternalLosslessQuality(),
+  losslessAddons: getInitialLosslessAddons(),
+  losslessOutputPolicy: getInitialLosslessOutputPolicy(),
   flacDownloadPath: getInitialFlacDownloadPath(),
   jamServerUrl: getInitialJamServerUrl(),
   moodDial: getInitialMoodDial(),
@@ -290,6 +378,8 @@ export const useUIStore = create<UIState>((set, get) => ({
   idleScreensaverMinutes: getInitialIdleScreensaverMinutes(),
   isIdleScreensaverActive: false,
   isPrivateSession: false,
+  isQueuePanelOpen: false,
+  solsticeMeteredDataPolicy: getInitialSolsticeMeteredDataPolicy(),
 
   pinnedItems: getInitialPinnedItems(),
   savedSessions: getInitialSavedSessions(),
@@ -316,6 +406,16 @@ export const useUIStore = create<UIState>((set, get) => ({
     setPrivateSessionActive(next);
     set({ isPrivateSession: next });
     return next;
+  },
+  setQueuePanelOpen: (open) => set({ isQueuePanelOpen: Boolean(open) }),
+  setSolsticeMeteredDataPolicy: (policy) => {
+    const next = policy === 'wifi_only' ? 'wifi_only' : 'always';
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('melo_solstice_metered_policy', next);
+      } catch {}
+    }
+    set({ solsticeMeteredDataPolicy: next });
   },
   toggleSidebar: () => set((state) => ({ isSidebarCollapsed: !state.isSidebarCollapsed })),
   setSidebarCollapsed: (collapsed) => set({ isSidebarCollapsed: collapsed }),
@@ -375,10 +475,30 @@ export const useUIStore = create<UIState>((set, get) => ({
 
   setExternalLosslessUrl: (url: string) => {
     const trimmed = url.trim().replace(/\/+$/, '');
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('melo_external_lossless_url', trimmed);
+    if (!trimmed) {
+      const nextAddons = get().losslessAddons.map((a, idx) => (idx === 0 ? { ...a, enabled: false } : a));
+      persistAddonsAndPrimaryUrl(nextAddons);
+      set({ externalLosslessUrl: '', losslessAddons: nextAddons });
+      return;
     }
-    set({ externalLosslessUrl: trimmed });
+    const existing = get().losslessAddons;
+    const matchIdx = existing.findIndex((a) => a.url === trimmed);
+    let nextAddons: LosslessAddonEntry[];
+    if (matchIdx >= 0) {
+      nextAddons = existing.map((a, idx) => (idx === matchIdx ? { ...a, enabled: true } : a));
+    } else {
+      nextAddons = [
+        {
+          id: `addon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          url: trimmed,
+          enabled: true,
+          healthStatus: 'unknown',
+        },
+        ...existing,
+      ];
+    }
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ externalLosslessUrl: primary, losslessAddons: nextAddons });
   },
 
   setExternalLosslessQuality: (quality: 'HIGH' | 'LOSSLESS') => {
@@ -386,6 +506,87 @@ export const useUIStore = create<UIState>((set, get) => ({
       localStorage.setItem('melo_external_lossless_quality', quality);
     }
     set({ externalLosslessQuality: quality });
+  },
+
+  addLosslessAddon: (url: string, name?: string) => {
+    const trimmed = url.trim();
+    if (!trimmed) return null;
+    const existing = get().losslessAddons;
+    if (existing.some((a) => a.url === trimmed)) {
+      return existing.find((a) => a.url === trimmed) || null;
+    }
+    const entry: LosslessAddonEntry = {
+      id: `addon_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      url: trimmed,
+      name: name?.trim() || undefined,
+      enabled: true,
+      healthStatus: 'unknown',
+    };
+    const nextAddons = [...existing, entry];
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ losslessAddons: nextAddons, externalLosslessUrl: primary });
+    return entry;
+  },
+
+  updateLosslessAddonUrl: (id: string, url: string) => {
+    const trimmed = url.trim();
+    if (!trimmed) return;
+    const nextAddons = get().losslessAddons.map((a) =>
+      a.id === id ? { ...a, url: trimmed, healthStatus: 'unknown' as const, healthMessage: undefined } : a
+    );
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ losslessAddons: nextAddons, externalLosslessUrl: primary });
+  },
+
+  removeLosslessAddon: (id: string) => {
+    const nextAddons = get().losslessAddons.filter((a) => a.id !== id);
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ losslessAddons: nextAddons, externalLosslessUrl: primary });
+  },
+
+  toggleLosslessAddon: (id: string) => {
+    const nextAddons = get().losslessAddons.map((a) =>
+      a.id === id ? { ...a, enabled: !a.enabled } : a
+    );
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ losslessAddons: nextAddons, externalLosslessUrl: primary });
+  },
+
+  reorderLosslessAddon: (fromIndex: number, toIndex: number) => {
+    const current = [...get().losslessAddons];
+    if (
+      fromIndex < 0 ||
+      toIndex < 0 ||
+      fromIndex >= current.length ||
+      toIndex >= current.length ||
+      fromIndex === toIndex
+    ) {
+      return;
+    }
+    const [moved] = current.splice(fromIndex, 1);
+    current.splice(toIndex, 0, moved);
+    const primary = persistAddonsAndPrimaryUrl(current);
+    set({ losslessAddons: current, externalLosslessUrl: primary });
+  },
+
+  setLosslessAddonHealth: (id, patch) => {
+    const nextAddons = get().losslessAddons.map((a) =>
+      a.id === id ? { ...a, ...patch } : a
+    );
+    const primary = persistAddonsAndPrimaryUrl(nextAddons);
+    set({ losslessAddons: nextAddons, externalLosslessUrl: primary });
+  },
+
+  setLosslessAddons: (addons: LosslessAddonEntry[]) => {
+    const primary = persistAddonsAndPrimaryUrl(addons);
+    set({ losslessAddons: addons, externalLosslessUrl: primary });
+  },
+
+  setLosslessOutputPolicy: (policy: LosslessOutputPolicy) => {
+    if (typeof window !== 'undefined') {
+      localStorage.setItem('melo_lossless_output_policy', policy);
+    }
+    set({ losslessOutputPolicy: policy });
   },
 
   setFlacDownloadPath: (path: string | null) => {

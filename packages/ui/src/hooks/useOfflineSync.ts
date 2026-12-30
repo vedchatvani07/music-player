@@ -4,6 +4,8 @@ import { toast } from 'sonner';
 import { useDownloadProgressStore } from '../store/useDownloadProgressStore';
 import { encryptBlob, decryptBlob, generateOrLoadKey } from '../lib/crypto';
 import { useAuthStore } from '../store/useAuthStore';
+import { useOfflineModeStore } from '../store/useOfflineModeStore';
+import { registerDownloadedAudioKey } from '../lib/audioCache';
 import { create } from 'zustand';
 
 export interface OfflineTrackMetadata {
@@ -278,6 +280,7 @@ function ensureOfflineMetadataLoaded() {
       const stored: Record<string, OfflineTrackMetadata> = {};
       await metadataStore.iterate<OfflineTrackMetadata, void>((value, key) => {
         stored[key] = value;
+        void registerDownloadedAudioKey(key, { title: value?.title, artist: value?.artist });
       });
       useOfflineSyncStore.getState().setDownloadedTracks(stored);
 
@@ -292,6 +295,10 @@ function ensureOfflineMetadataLoaded() {
       console.warn('Failed to init offline metadata:', e);
     }
   })();
+}
+
+export function getDownloadedTracksSnapshot(): Record<string, OfflineTrackMetadata> {
+  return useOfflineSyncStore.getState().downloadedTracks;
 }
 
 export const useOfflineSync = () => {
@@ -309,6 +316,11 @@ export const useOfflineSync = () => {
   const downloadTrack = async (track: any, collectionName?: string) => {
     const trackId = track.providerTrackId || track.id;
     if (!trackId) return;
+
+    if (useOfflineModeStore.getState().effectiveOfflineMode) {
+      toast.info('Downloads are paused in Offline Mode');
+      return;
+    }
 
     if (downloadedTracks[trackId] || downloadingIds.has(trackId)) return;
 
@@ -333,9 +345,26 @@ export const useOfflineSync = () => {
     const toastId = toast.loading(`Downloading ${track.title}...`);
 
     try {
-      // 1. Resolve Audio Stream URL across Direct CDN, yt-dlp sidecar, and backend
+      // 1. Resolve Audio Stream URL across OpenSubsonic raw, Direct CDN, yt-dlp sidecar, and backend
       let streamUrl: string | null = null;
-      if (track.audioUrl && track.audioUrl.startsWith('http') && !track.audioUrl.includes('localhost:3001')) {
+      if (track.provider === 'opensubsonic' || String(trackId).startsWith('os:')) {
+        try {
+          const [{ useOpenSubsonicStore }, { resolveOpenSubsonicStreamUrl }] = await Promise.all([
+            import('../store/useOpenSubsonicStore'),
+            import('../lib/opensubsonic'),
+          ]);
+          const creds = useOpenSubsonicStore.getState().getCredentials();
+          if (creds) {
+            // Raw Download Guard: always enforce format=raw for OpenSubsonic downloads
+            streamUrl = await resolveOpenSubsonicStreamUrl(creds, String(trackId), {
+              rawDownload: true,
+              preferRaw: true,
+            });
+          }
+        } catch {}
+      }
+
+      if (!streamUrl && track.audioUrl && track.audioUrl.startsWith('http') && !track.audioUrl.includes('localhost:3001')) {
         streamUrl = track.audioUrl;
       }
 
@@ -507,6 +536,7 @@ export const useOfflineSync = () => {
       await blobStore.setItem(trackId, encryptedBlob);
       await metadataStore.setItem(trackId, metadata);
 
+      await registerDownloadedAudioKey(trackId, { title: metadata.title, artist: metadata.artist });
       setDownloadedTracks((prev) => ({ ...prev, [trackId]: metadata }));
       toast.success(`${track.title} downloaded`, { id: toastId });
     } catch (error: any) {

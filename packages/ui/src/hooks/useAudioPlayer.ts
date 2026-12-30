@@ -27,11 +27,35 @@ import {
   normalizeExternalAddonBaseUrl,
   resolveExternalLosslessStream,
   prefetchExternalLosslessStream,
+  isLosslessAllowedByOutputPolicy,
 } from '../lib/externalLosslessAddon';
 import {
   useDownloadProgressStore,
   matchLocalFlacEntry,
 } from '../store/useDownloadProgressStore';
+import {
+  ConsecutiveFailureBreaker,
+  PLAYBACK_INTERRUPTED_MESSAGE,
+  networkTransportRegistry,
+  isRecoverableMediaStatus,
+} from '../lib/playbackResilience';
+import { useOfflineModeStore } from '../store/useOfflineModeStore';
+import { useOpenSubsonicStore } from '../store/useOpenSubsonicStore';
+import { resolveOpenSubsonicStreamUrl } from '../lib/opensubsonic';
+import {
+  inspectVerifiedAudioTelemetry,
+} from '../lib/audioOutputPolicy';
+import { mintContentPoToken } from '../lib/poTokenClient';
+import { useSolsticeStore, type SolsticePlanResponse } from '../store/useSolsticeStore';
+import {
+  evaluateSolsticeGuardrailSync,
+  getCachedSystemPowerState,
+  solsticeRequiresNetworkBytes,
+} from '../lib/solsticeGuardrails';
+import {
+  registerSleepTimerAudioHooks,
+  shouldSuppressTransitionForSleep,
+} from '../store/useSleepTimerStore';
 
 // ── Persistent Dual-Audio Nodes & Web Audio Engine ────────────────────────
 let audioA: HTMLAudioElement | null = null;
@@ -120,7 +144,6 @@ export function meloLog(tag: string, detail: any) {
     if (!isDev && !isTauri) return;
     const text = typeof detail === 'string' ? detail : JSON.stringify(detail);
     const line = `[${tag}] ${text}`;
-    if (isDev) console.log(`[MELO_DEBUG] ${line}`);
     if (isTauri) {
       import('@tauri-apps/api/core').then(({ invoke }) => {
         invoke('append_debug_log', { msg: line }).catch(() => {});
@@ -377,6 +400,26 @@ async function checkAndPreloadNextTrack() {
 let listenersAttached = false;
 let consecutiveErrorSkips = 0;
 let lastErrorSkipTime = 0;
+const playbackFailureBreaker = new ConsecutiveFailureBreaker();
+const resolveInFlight = new Map<string, Promise<string | null>>();
+
+function showPlaybackInterruptedRetryBanner() {
+  import('sonner').then(({ toast }) => {
+    toast.error(PLAYBACK_INTERRUPTED_MESSAGE, {
+      duration: 12000,
+      action: {
+        label: 'Retry',
+          onClick: () => {
+          playbackFailureBreaker.reset();
+          networkTransportRegistry.resetNetworkTransport();
+          const st = usePlayerStore.getState();
+          st.setIsPlaying(true);
+          if (st.currentTrack) fetchAndPlayStream(st.currentTrack);
+        },
+      },
+    });
+  }).catch(() => {});
+}
 
 // ── Shared Audio Progress Store (Singleton across all hook consumers) ─────
 interface AudioState {
@@ -487,7 +530,9 @@ export async function ensurePlayableTauriUrl(url: string | null | undefined): Pr
 
 // ── Multi-Source Stream Resolution Helpers ─────────────────────────────────
 export async function tryResolveYoutube(cleanTrack: Track, timeoutMs = 3500): Promise<string | null> {
+  if (useOfflineModeStore.getState().effectiveOfflineMode) return null;
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
+  const policy = usePlayerStore.getState().preferredAudioProfile || 'studio_hd';
   if (isTauri) {
     try {
       const { invoke } = await import('@tauri-apps/api/core');
@@ -498,9 +543,11 @@ export async function tryResolveYoutube(cleanTrack: Track, timeoutMs = 3500): Pr
         cleanTrack.provider === 'itunes' ||
         cleanTrack.provider === 'jiosaavn' ||
         cleanTrack.provider === 'deezer' ||
+        cleanTrack.provider === 'opensubsonic' ||
         rawId.startsWith('itunes-') ||
         rawPid.startsWith('itunes-') ||
         rawId.startsWith('jio-') ||
+        rawId.startsWith('os:') ||
         rawId.startsWith('deezer-') ||
         rawId.startsWith('dz-');
       const hasValidYtVideoId =
@@ -509,13 +556,19 @@ export async function tryResolveYoutube(cleanTrack: Track, timeoutMs = 3500): Pr
         /^[a-zA-Z0-9_-]{11}$/.test(candidateYt);
       const cleanTitle = (cleanTrack.title || '').replace(/\s*\(From\s+[^)]+\)/i, '').replace(/\s*\[[^\]]*\]/g, '').trim();
       const primaryArtist = (cleanTrack.artist || '').split(/[,&/]/)[0].trim();
+      if (hasValidYtVideoId) {
+        void mintContentPoToken(candidateYt).catch(() => {});
+      }
       const q = hasValidYtVideoId
         ? candidateYt
         : cleanTitle
           ? `ytsearch1:${cleanTitle} ${primaryArtist} official audio`.trim()
           : null;
       if (q) {
-        const ytdlpResPromise = invoke<any>('resolve_ytdlp_stream', { idOrUrl: q });
+        const ytdlpResPromise = invoke<any>('resolve_ytdlp_stream', {
+          idOrUrl: q,
+          qualityPolicy: policy,
+        });
         const ytdlpRes = await Promise.race([
           ytdlpResPromise,
           new Promise<null>((r) => setTimeout(() => r(null), timeoutMs)),
@@ -548,6 +601,7 @@ export async function tryResolveYoutube(cleanTrack: Track, timeoutMs = 3500): Pr
 }
 
 export async function tryResolveJioSaavn(cleanTrack: Track, timeoutMs = 3000): Promise<string | null> {
+  if (useOfflineModeStore.getState().effectiveOfflineMode) return null;
   try {
     const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
     const directUrl = await Promise.race([
@@ -566,10 +620,18 @@ export async function tryResolveJioSaavn(cleanTrack: Track, timeoutMs = 3000): P
 const sourceProbeCache = new Map<string, any[]>();
 
 function syncLosslessOptionInSources(sources: any[]) {
-  const { externalLosslessUrl, externalLosslessQuality } = useUIStore.getState();
-  const base = normalizeExternalAddonBaseUrl(externalLosslessUrl);
+  const { losslessAddons, externalLosslessUrl, externalLosslessQuality, losslessOutputPolicy } =
+    useUIStore.getState();
+  const hasAnyEnabledAddon =
+    (Array.isArray(losslessAddons) &&
+      losslessAddons.some((a) => a.enabled && normalizeExternalAddonBaseUrl(a.url))) ||
+    Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
   const idx = sources.findIndex((s) => s.id === 'lossless_addon');
-  if (base) {
+  if (
+    hasAnyEnabledAddon &&
+    losslessOutputPolicy !== 'off' &&
+    !useOfflineModeStore.getState().effectiveOfflineMode
+  ) {
     const entry = {
       id: 'lossless_addon',
       name: 'Lossless Server',
@@ -587,7 +649,8 @@ function syncLosslessOptionInSources(sources: any[]) {
 export async function probeAvailableSources(track: Track): Promise<any[]> {
   const trackId = getTrackId(track);
   if (!trackId) return [];
-  if (sourceProbeCache.has(trackId)) {
+  const isOffline = useOfflineModeStore.getState().effectiveOfflineMode;
+  if (!isOffline && sourceProbeCache.has(trackId)) {
     const cached = [...sourceProbeCache.get(trackId)!];
     syncLosslessOptionInSources(cached);
     sourceProbeCache.set(trackId, cached);
@@ -613,7 +676,56 @@ export async function probeAvailableSources(track: Track): Promise<any[]> {
   const sources: any[] = [];
   const isTauri = typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__);
 
-  // 1. YouTube Studio HD
+  if (isOffline) {
+    // Offline Mode: probe ONLY local disk & offline vault sources, zero remote network requests
+    if (isTauri) {
+      try {
+        const flacState = useDownloadProgressStore.getState();
+        const entries = flacState.flacIndexLoaded
+          ? flacState.downloadedFlacs
+          : await flacState.refreshFlacIndex();
+        const matchedFlac = matchLocalFlacEntry(track, entries);
+        if (matchedFlac?.local_path) {
+          sources.push({
+            id: 'local_flac',
+            name: 'Local FLAC',
+            quality: 'Lossless • Disk',
+            isAvailable: true,
+            latencyMs: 2,
+          });
+        }
+        const { invoke } = await import('@tauri-apps/api/core');
+        const rawId = track.id || track.providerTrackId || '';
+        const cleanId = track.providerTrackId || (rawId.startsWith('yt-') ? rawId.slice(3) : rawId);
+        const diskPath = await invoke<string | null>('get_cached_audio_path', { trackId: cleanId });
+        if (diskPath) {
+          sources.push({
+            id: 'offline',
+            name: 'Saved Offline',
+            quality: 'Device Storage',
+            isAvailable: true,
+            latencyMs: 5,
+          });
+        }
+      } catch {}
+    }
+    usePlayerStore.getState().setAvailableSourcesForCurrentTrack(sources);
+    return sources;
+  }
+
+  // 1. OpenSubsonic (when track originates from personal OpenSubsonic server)
+  const osCreds = useOpenSubsonicStore.getState().getCredentials();
+  if (osCreds && (track.provider === 'opensubsonic' || trackId.startsWith('os:'))) {
+    sources.push({
+      id: 'opensubsonic',
+      name: 'OpenSubsonic',
+      quality: 'Personal Server',
+      isAvailable: true,
+      latencyMs: 80,
+    });
+  }
+
+  // 2. YouTube Studio HD
   sources.push({
     id: 'studio_hd',
     name: 'YouTube Music',
@@ -779,8 +891,18 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
   const currentTrackId = getTrackId(currentTrack) || currentTrack.id || '';
 
   try {
-    if (sourceId === 'lossless_addon') {
-      const hit = await resolveExternalLosslessStream(currentTrack);
+    if (sourceId === 'opensubsonic') {
+      const creds = useOpenSubsonicStore.getState().getCredentials();
+      if (creds && (currentTrack.provider === 'opensubsonic' || currentTrackId.startsWith('os:'))) {
+        const preferRaw = await isLosslessAllowedByOutputPolicy();
+        newUrl = await resolveOpenSubsonicStreamUrl(creds, currentTrackId, { preferRaw });
+      }
+      label = 'OpenSubsonic';
+      losslessAddonSelected = false;
+    } else if (sourceId === 'lossless_addon') {
+      const hit = await resolveExternalLosslessStream(currentTrack, undefined, {
+        ignoreOutputGate: true,
+      });
       newUrl = hit?.streamUrl || null;
       if (newUrl && currentTrackId) {
         rawExternalLosslessUrls.set(currentTrackId, newUrl);
@@ -882,6 +1004,7 @@ export async function switchCurrentTrackSource(sourceId: string): Promise<boolea
     active.addEventListener('loadedmetadata', onMetadata, { once: true });
 
     usePlayerStore.getState().lockActiveStreamSource(currentTrackId, sourceId, label);
+    void verifyCurrentTrackTelemetry(currentTrack, playable, sourceId, newUrl);
     toast.success(`Switched audio to ${label} at ${curTime.toFixed(0)}s`, { id: toastId });
     return true;
   } catch (err: any) {
@@ -917,7 +1040,55 @@ function syncActiveStreamSourceIfCurrent(
   });
 }
 
+async function verifyCurrentTrackTelemetry(
+  track: Track,
+  playableUrl: string,
+  sourceId?: string,
+  rawInspectUrl?: string
+): Promise<void> {
+  const trackId = getTrackId(track);
+  if (!trackId) return;
+  const activeIdentity = usePlayerStore.getState().activeStreamIdentity;
+  const effSourceId =
+    sourceId ||
+    (activeIdentity?.trackId === trackId ? activeIdentity.sourceId : undefined) ||
+    'studio_hd';
+
+  const telemetry = await inspectVerifiedAudioTelemetry(playableUrl, {
+    durationSec: track.duration,
+    sourceId: effSourceId,
+    contextSampleRate: audioCtx?.sampleRate,
+    rawInspectUrl: rawInspectUrl || playableUrl,
+  });
+
+  const latest = usePlayerStore.getState().currentTrack;
+  if (!latest || getTrackId(latest) !== trackId) return;
+  usePlayerStore.getState().setVerifiedAudioTelemetry(telemetry);
+}
+
+function getStreamQualityPolicyKey(track: Track): string {
+  const ui = useUIStore.getState();
+  const ps = usePlayerStore.getState();
+  const isOffline = useOfflineModeStore.getState().effectiveOfflineMode;
+  return `${ps.preferredAudioProfile || 'studio_hd'}:${ui.losslessOutputPolicy || 'auto'}:${
+    ui.externalLosslessQuality || 'HIGH'
+  }:${losslessAddonSelected ? 'addon' : 'std'}:${isOffline ? 'off' : 'on'}`;
+}
+
 async function resolveStreamUrl(track: Track): Promise<string | null> {
+  const trackId = getTrackId(track);
+  if (!trackId) return null;
+  const coalesceKey = `${trackId}::${getStreamQualityPolicyKey(track)}`;
+  const existing = resolveInFlight.get(coalesceKey);
+  if (existing) return existing;
+  const task = resolveStreamUrlUncached(track).finally(() => {
+    resolveInFlight.delete(coalesceKey);
+  });
+  resolveInFlight.set(coalesceKey, task);
+  return task;
+}
+
+async function resolveStreamUrlUncached(track: Track): Promise<string | null> {
   const trackId = getTrackId(track);
   if (!trackId) return null;
 
@@ -1053,8 +1224,46 @@ async function resolveStreamUrl(track: Track): Promise<string | null> {
     offlineMs = Math.round(performance.now() - offlineStart);
   }
 
-  // Optional External Lossless Server: ONLY resolve when user explicitly selected Lossless Server in Audio Sources
-  if (losslessAddonSelected && normalizeExternalAddonBaseUrl(useUIStore.getState().externalLosslessUrl)) {
+  // STRICT OFFLINE MODE SUPPRESSION: never fire remote HTTP probes/streams while offline
+  if (useOfflineModeStore.getState().effectiveOfflineMode) {
+    return null;
+  }
+
+  // OpenSubsonic Personal Server tracks (`os:...`) resolve with primary -> alternate failover
+  if (cleanTrack.provider === 'opensubsonic' || trackId.startsWith('os:')) {
+    const osCreds = useOpenSubsonicStore.getState().getCredentials();
+    if (osCreds) {
+      try {
+        const preferRaw = await isLosslessAllowedByOutputPolicy();
+        const osUrl = await resolveOpenSubsonicStreamUrl(osCreds, trackId, {
+          preferRaw,
+          rawDownload: false,
+        });
+        if (osUrl) {
+          const playableUrl = await ensurePlayableTauriUrl(osUrl);
+          syncActiveStreamSourceIfCurrent(
+            cleanTrack,
+            'opensubsonic',
+            'OpenSubsonic',
+            preferRaw ? 'Raw' : 'Stream'
+          );
+          return playableUrl || osUrl;
+        }
+      } catch {}
+    }
+  }
+
+  // Optional Lossless Addon Server (Multi-URL waterfall + Output-Aware Lossless Gating)
+  const { losslessAddons, externalLosslessUrl, losslessOutputPolicy } = useUIStore.getState();
+  const hasAnyEnabledAddon =
+    (Array.isArray(losslessAddons) &&
+      losslessAddons.some((a) => a.enabled && normalizeExternalAddonBaseUrl(a.url))) ||
+    Boolean(normalizeExternalAddonBaseUrl(externalLosslessUrl));
+  if (
+    hasAnyEnabledAddon &&
+    losslessOutputPolicy !== 'off' &&
+    (losslessAddonSelected || losslessOutputPolicy === 'always')
+  ) {
     try {
       const externalHit = await resolveExternalLosslessStream(cleanTrack);
       if (externalHit?.streamUrl) {
@@ -1666,7 +1875,6 @@ function logCrossfadeDiagnostic(
     ctxState: audioCtx?.state,
   };
   meloLog('CROSSFADE', payload);
-  console.log('[CROSSFADE]', payload);
 }
 
 /** Studio-Grade Web Audio Crossfade with Uniform Linear Ramps */
@@ -1874,6 +2082,575 @@ const startEqualPowerCrossfade = async (
   }, fadeDuration * 1000 + 50);
 };
 
+// ── Solstice Engine (Pass 3: ONNX Beat-Lock / Phase-Mix Early Handoff) ─────
+export interface SolsticeGuardrailContext {
+  trackAId: string;
+  trackBId: string;
+  remainingSecs: number;
+  elapsedSec: number;
+  transitionMode: string;
+  requiresNetworkBytes?: boolean;
+}
+export type SolsticeGuardrailEvaluator = (
+  ctx: SolsticeGuardrailContext
+) => boolean | { allow: boolean; reason?: string };
+
+let solsticePrepGeneration = 0;
+let solsticePlanCache: { key: string; plan: SolsticePlanResponse } | null = null;
+let solsticePlanInflightKey: string | null = null;
+let solsticePlanWatchdog: any = null;
+let solsticeActiveTransitionGen: number | null = null;
+let solsticeGuardrailEvaluator: SolsticeGuardrailEvaluator | null = null;
+let solsticeMasterSleepAttenuationProvider: (() => number) | null = null;
+const solsticeFailedPairs = new Set<string>();
+const solsticeTimedOutKeys = new Set<string>();
+
+async function invokeSolstice<T = any>(cmd: string, args?: Record<string, any>): Promise<T | null> {
+  if (typeof window === 'undefined' || !('__TAURI_INTERNALS__' in window || '__TAURI__' in window)) return null;
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    return await invoke<T>(cmd, args);
+  } catch {
+    return null;
+  }
+}
+
+function applyPreservedPlaybackRate(el: HTMLAudioElement | null, rate: number) {
+  if (!el) return;
+  try {
+    (el as any).preservesPitch = true;
+    (el as any).mozPreservesPitch = true;
+    (el as any).webkitPreservesPitch = true;
+  } catch {}
+  try {
+    el.playbackRate = Math.max(0.92, Math.min(1.10, Number.isFinite(rate) ? rate : 1));
+  } catch {}
+}
+
+function resetAllDeckRates() {
+  for (const el of [audioA, audioB]) {
+    if (!el) continue;
+    applyPreservedPlaybackRate(el, 1.0);
+  }
+}
+
+function rampDeckRateToUnity(el: HTMLAudioElement | null, durationMs = 800) {
+  if (!el) return;
+  try {
+    (el as any).preservesPitch = true;
+  } catch {}
+  const startRate = el.playbackRate || 1;
+  if (Math.abs(startRate - 1) < 0.002 || typeof requestAnimationFrame !== 'function') {
+    try { el.playbackRate = 1.0; } catch {}
+    return;
+  }
+  const startedAt = performance.now();
+  const tick = () => {
+    const t = Math.min(1, (performance.now() - startedAt) / Math.max(1, durationMs));
+    try { el.playbackRate = startRate + (1 - startRate) * t; } catch {}
+    if (t < 1) requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+function buildSolsticeTrackInput(track: Track, resolvedUrl?: string | null) {
+  const anyT = track as any;
+  const rawLocal = [anyT.localPath, anyT.filePath, anyT.localFilePath, anyT.offlinePath, anyT.cachePath].find(
+    (v: any) => typeof v === 'string' && v.trim().length > 0
+  ) as string | undefined;
+  let url: string | null = resolvedUrl || anyT.streamUrl || anyT.audioUrl || anyT.url || null;
+  if (
+    typeof url === 'string' &&
+    (url.startsWith('blob:') ||
+      url.startsWith('asset:') ||
+      url.includes('localhost') ||
+      url.includes('127.0.0.1') ||
+      url.includes('melostream'))
+  ) {
+    url = null;
+  }
+  return {
+    trackId: getTrackId(track),
+    title: track.title || '',
+    artist: track.artist || '',
+    album: track.album || '',
+    durationMs: Math.round((Number(track.duration) || 0) * 1000),
+    localPath: rawLocal || null,
+    url: url || null,
+  };
+}
+
+function buildLocalSmoothPlan(
+  generation: number,
+  trackA: Track,
+  trackB: Track,
+  fallbackSecs: number,
+  code: string
+): SolsticePlanResponse {
+  const secs = Math.max(1, Math.min(15, Math.round(fallbackSecs || 5)));
+  const durA = Math.round((Number(trackA.duration) || 0) * 1000);
+  const overlapMs = secs * 1000;
+  return {
+    mode: 'smoothFade',
+    usedSolsticeAi: false,
+    fallbackCode: code,
+    overlapDurationMs: overlapMs,
+    triggerPositionMs: Math.max(0, durA - overlapMs),
+    entryPositionMs: 0,
+    startOffsetBeforeEndMs: overlapMs,
+    targetSpeedRatio: 1.0,
+    bpmA: null,
+    bpmB: null,
+    harmonicRatio: null,
+    compactBadgeLabel: `Smooth Fade \u00b7 ${secs}s`,
+    statusLabel: 'SOLSTICE \u00b7 SMOOTH FADE',
+    reason: code,
+    generation,
+    trackAId: getTrackId(trackA),
+    trackBId: getTrackId(trackB),
+    cancelled: false,
+  };
+}
+
+function lockSolsticePlan(key: string, plan: SolsticePlanResponse, trace?: string) {
+  solsticePlanCache = { key, plan };
+  const store = useSolsticeStore.getState();
+  if (trace) store.setLastSolsticeDiagnosticTrace(trace);
+  if (plan.mode === 'beatLock' || plan.mode === 'phaseMix') {
+    store.setSolsticeConsumerStatus(plan.mode === 'beatLock' ? 'SOLSTICE \u00b7 BEAT LOCK' : 'SOLSTICE \u00b7 PHASE MIX');
+  } else {
+    store.setSolsticeConsumerStatus('SOLSTICE \u00b7 SMOOTH FADE');
+    store.setActiveSolsticeMixTelemetry(null);
+  }
+}
+
+function armSolsticePlanForCurrentState(
+  trackA: Track | null,
+  trackB: Track | null,
+  remainingSecs?: number
+) {
+  if (!trackA || !trackB) return;
+  const pState = usePlayerStore.getState();
+  if (pState.transitionMode !== 'solstice') return;
+  if (pState.repeatMode === 'one') return;
+  const idA = getTrackId(trackA);
+  const idB = getTrackId(trackB);
+  if (!idA || !idB || idA === idB) return;
+  const pairKey = `${idA}::${idB}`;
+  if (solsticeFailedPairs.has(pairKey)) return;
+  const gen = solsticePrepGeneration;
+  const key = `${pairKey}::${gen}`;
+  if (solsticePlanCache?.key === key || solsticePlanInflightKey === key) return;
+
+  const currentIdx = pState.currentIndex;
+  const elapsedSec = getCurrentAudioTime();
+  const durSec = getAudioDuration() || Number(trackA.duration) || 0;
+  const remSec = Math.max(0, Math.round(remainingSecs ?? Math.max(0, durSec - elapsedSec)));
+  const fallbackSecs = Math.max(1, Math.min(15, pState.crossfadeDuration || 5));
+
+  const store = useSolsticeStore.getState();
+  store.setSolsticeConsumerStatus('SOLSTICE \u00b7 ANALYZING');
+  store.setLastSolsticeDiagnosticTrace(
+    `gen=${gen} | stage=REQUEST | rem=${remSec}s | t=0ms | A=${idA} | B=${idB} | result=PENDING`
+  );
+
+  void getCachedSystemPowerState();
+  if (solsticeGuardrailEvaluator) {
+    let allowed = true;
+    let reason = 'guardrail';
+    try {
+      const verdict = solsticeGuardrailEvaluator({
+        trackAId: idA,
+        trackBId: idB,
+        remainingSecs: remSec,
+        elapsedSec,
+        transitionMode: 'solstice',
+        requiresNetworkBytes: solsticeRequiresNetworkBytes(trackA, trackB),
+      });
+      if (typeof verdict === 'boolean') allowed = verdict;
+      else if (verdict && typeof verdict === 'object') {
+        allowed = verdict.allow !== false;
+        reason = verdict.reason || reason;
+      }
+    } catch {
+      allowed = true;
+    }
+    if (!allowed) {
+      const fb = buildLocalSmoothPlan(gen, trackA, trackB, fallbackSecs, `GUARDRAIL(${reason})`);
+      lockSolsticePlan(
+        key,
+        fb,
+        `gen=${gen} | stage=GUARDRAIL | rem=${remSec}s | t=0ms | A=${idA} | B=${idB} | result=SMOOTH_FADE(${reason})`
+      );
+      return;
+    }
+  }
+
+  const isJamActive = useListenTogetherStore.getState().isInRoom;
+  if (isJamActive) {
+    const fb = buildLocalSmoothPlan(gen, trackA, trackB, fallbackSecs, 'JAM_ACTIVE');
+    lockSolsticePlan(key, fb);
+    return;
+  }
+
+  const offline = useOfflineModeStore.getState().effectiveOfflineMode;
+  const activeEl = getActiveAudio();
+  const standbyEl = getStandbyAudio();
+  const urlA = preloadedNext?.trackId === idA ? preloadedNext.url : activeEl?.src || null;
+  const urlB = preloadedNext?.trackId === idB ? preloadedNext.url : standbyEl?.src || null;
+  const request = {
+    generation: gen,
+    trackA: buildSolsticeTrackInput(trackA, urlA),
+    trackB: buildSolsticeTrackInput(trackB, urlB),
+    fallbackCrossfadeSecs: fallbackSecs,
+    offline,
+    remainingSecs: remSec,
+  };
+
+  solsticePlanInflightKey = key;
+  if (solsticePlanWatchdog) {
+    clearTimeout(solsticePlanWatchdog);
+    solsticePlanWatchdog = null;
+  }
+  const startedAt = Date.now();
+  const timeoutMs = Math.max(4000, remSec * 1000 - 2500);
+  solsticePlanWatchdog = setTimeout(() => {
+    solsticePlanWatchdog = null;
+    if (solsticePlanInflightKey !== key || gen !== solsticePrepGeneration) return;
+    solsticePlanInflightKey = null;
+    solsticeFailedPairs.add(pairKey);
+    solsticeTimedOutKeys.add(key);
+    const fb = buildLocalSmoothPlan(gen, trackA, trackB, fallbackSecs, 'TIMEOUT');
+    lockSolsticePlan(
+      key,
+      fb,
+      `gen=${gen} | stage=TIMEOUT | rem=${remSec}s | t=${Date.now() - startedAt}ms | A=${idA} | B=${idB} | result=SMOOTH_FADE(TIMEOUT)`
+    );
+  }, timeoutMs);
+
+  void invokeSolstice<SolsticePlanResponse>('solstice_plan_transition', { request }).then((resp) => {
+    if (solsticePlanInflightKey === key) solsticePlanInflightKey = null;
+    if (solsticePlanWatchdog) {
+      clearTimeout(solsticePlanWatchdog);
+      solsticePlanWatchdog = null;
+    }
+    if (!resp || gen !== solsticePrepGeneration) return;
+    if (solsticeTimedOutKeys.has(key)) return;
+    if (usePlayerStore.getState().transitionMode !== 'solstice') return;
+    if (getTrackId(usePlayerStore.getState().currentTrack) !== idA) return;
+    if (getTrackId(usePlayerStore.getState().queue[currentIdx + 1] || null) !== idB) return;
+    if (resp.cancelled) return;
+    const plan: SolsticePlanResponse = {
+      ...resp,
+      generation: resp.generation ?? gen,
+      trackAId: resp.trackAId ?? idA,
+      trackBId: resp.trackBId ?? idB,
+    };
+    if (plan.mode !== 'beatLock' && plan.mode !== 'phaseMix') {
+      solsticeFailedPairs.add(pairKey);
+    }
+    lockSolsticePlan(key, plan, resp.diagnostic || undefined);
+  }).catch(() => {
+    if (solsticePlanInflightKey === key) solsticePlanInflightKey = null;
+    if (solsticePlanWatchdog) {
+      clearTimeout(solsticePlanWatchdog);
+      solsticePlanWatchdog = null;
+    }
+    if (gen !== solsticePrepGeneration) return;
+    solsticeFailedPairs.add(pairKey);
+    const fb = buildLocalSmoothPlan(gen, trackA, trackB, fallbackSecs, 'REQUEST_FAILED');
+    lockSolsticePlan(
+      key,
+      fb,
+      `gen=${gen} | stage=ERROR | rem=${remSec}s | t=${Date.now() - startedAt}ms | A=${idA} | B=${idB} | result=SMOOTH_FADE(REQUEST_FAILED)`
+    );
+  });
+}
+
+export function cancelSolsticeAndStandbyDeck(reason = 'manual') {
+  solsticePrepGeneration += 1;
+  solsticePlanCache = null;
+  solsticePlanInflightKey = null;
+  solsticeActiveTransitionGen = null;
+  solsticeFailedPairs.clear();
+  solsticeTimedOutKeys.clear();
+  if (solsticePlanWatchdog) {
+    clearTimeout(solsticePlanWatchdog);
+    solsticePlanWatchdog = null;
+  }
+  resetAllDeckRates();
+  void invokeSolstice('engine_reset_playback_rate');
+  void invokeSolstice('solstice_cancel_generation', { generation: solsticePrepGeneration });
+  const mode = usePlayerStore.getState().transitionMode;
+  if (mode !== 'solstice') {
+    void invokeSolstice('solstice_sweep_scratchpad');
+    void invokeSolstice('solstice_set_playback_active', { active: false });
+  }
+  const store = useSolsticeStore.getState();
+  store.clearSolsticeState();
+  store.setLastSolsticeDiagnosticTrace(
+    `gen=${solsticePrepGeneration} | stage=CANCEL | rem=?s | t=0ms | A=- | B=- | result=CANCELLED(${reason})`
+  );
+  if (!isCrossfading && !isStartingCrossfade) {
+    const standby = getStandbyAudio();
+    if (standby && standby !== getActiveAudio()) {
+      try {
+        standby.pause();
+        standby.removeAttribute('src');
+        standby.volume = 0;
+        standby.load();
+      } catch {}
+    }
+    preloadedNext = null;
+    warmedUpTrackId = null;
+    standbyPrimedTrackId = null;
+    standbyPrimedTimestamp = 0;
+  }
+}
+
+export function setSolsticeGuardrailEvaluator(evaluator: SolsticeGuardrailEvaluator | null) {
+  solsticeGuardrailEvaluator = evaluator;
+}
+
+export function getMasterSleepAttenuation(): number {
+  if (!solsticeMasterSleepAttenuationProvider) return 1;
+  try {
+    const value = Number(solsticeMasterSleepAttenuationProvider());
+    return Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function applyMasterAttenuation() {
+  const att = getMasterSleepAttenuation();
+  if (masterOutputGain && audioCtx) {
+    const now = audioCtx.currentTime;
+    masterOutputGain.gain.cancelScheduledValues(now);
+    masterOutputGain.gain.setValueAtTime(att, now);
+  }
+  void invokeSolstice('engine_set_master_attenuation', { attenuation: att });
+}
+
+export function setMasterSleepAttenuationProvider(provider: (() => number) | null) {
+  solsticeMasterSleepAttenuationProvider = provider;
+  applyMasterAttenuation();
+}
+
+async function performSolsticeTransition(nextTrack: Track, plan: SolsticePlanResponse) {
+  const currentTrack = usePlayerStore.getState().currentTrack;
+  const currentTrackId = currentTrack ? getTrackId(currentTrack) : null;
+  const nextTrackId = getTrackId(nextTrack);
+  if (!nextTrackId || nextTrackId === currentTrackId) return;
+  if (isCrossfading || isStartingCrossfade || isChangingTrack) return;
+  if (isJamFollowerLocked()) return;
+  if (currentTrackId && crossfadeTriggeredForTrackIdRef.current === currentTrackId) return;
+
+  const playerState = usePlayerStore.getState();
+  const overlapSec = Math.max(
+    1,
+    (Number(plan.overlapDurationMs) || 0) / 1000 || playerState.crossfadeDuration || 5
+  );
+
+  if (plan.mode === 'smoothFade') {
+    const fbXfade = Math.max(1, playerState.crossfadeDuration || overlapSec);
+    await performCrossfade(nextTrack, fbXfade);
+    return;
+  }
+
+  const prevActive = getActiveAudio();
+  const standby = getStandbyAudio();
+  if (!prevActive || !standby) {
+    usePlayerStore.getState().nextTrack();
+    return;
+  }
+  if (standby.src && prevActive.src && standby.src === prevActive.src) return;
+
+  const isStandbyPrimed =
+    (preloadedNext?.trackId === nextTrackId || standbyPrimedTrackId === nextTrackId) &&
+    Boolean(standby.src) &&
+    !standby.error &&
+    standby.readyState >= 2;
+  if (!isStandbyPrimed) {
+    warmupStandbyTrack(nextTrack, { isSoleStandby: true });
+    return;
+  }
+
+  if (currentTrackId) {
+    crossfadeTriggeredForTrackIdRef.current = currentTrackId;
+  }
+  isStartingCrossfade = true;
+  const myGen = ++playbackGenRef.current;
+  const outgoingTag = currentActive;
+  const incomingTag: 'A' | 'B' = currentActive === 'A' ? 'B' : 'A';
+  const entrySec = Math.max(0, (Number(plan.entryPositionMs) || 0) / 1000);
+  const rate = Math.max(0.92, Math.min(1.10, Number(plan.targetSpeedRatio) || 1));
+  const masterVol = Math.max(0.001, usePlayerStore.getState().volume ?? 1);
+  const outGain = outgoingTag === 'A' ? gainA : gainB;
+  const inGain = incomingTag === 'A' ? gainA : gainB;
+
+  try {
+    ensureAudioNodes();
+    if (!audioCtx) initAudioContext();
+    connectNodesToAudioContext();
+    if (audioCtx && audioCtx.state === 'suspended') {
+      try { await audioCtx.resume(); } catch {}
+    }
+    if (myGen !== playbackGenRef.current) {
+      isStartingCrossfade = false;
+      return;
+    }
+    if (standby.readyState < 2) {
+      await waitForAudioCanPlay(standby, 4000);
+    }
+    if (myGen !== playbackGenRef.current) {
+      isStartingCrossfade = false;
+      return;
+    }
+    if (standby.readyState < 2 || standby.error) {
+      isStartingCrossfade = false;
+      return;
+    }
+
+    const applyEntry = () => {
+      applyPreservedPlaybackRate(standby, rate);
+      try {
+        if (Math.abs((standby.currentTime || 0) - entrySec) > 0.15) {
+          standby.currentTime = entrySec;
+        }
+      } catch {}
+    };
+    standby.muted = false;
+    standby.volume = 1.0;
+    applyEntry();
+
+    if (audioCtx && inGain) {
+      const now = audioCtx.currentTime;
+      inGain.gain.cancelScheduledValues(now);
+      inGain.gain.setValueAtTime(0.0001, now);
+    }
+
+    void invokeSolstice('engine_solstice_handoff', {
+      nextUrl: standby.src || preloadedNext?.url || '',
+      nextTrackId,
+      entryPositionSecs: entrySec,
+      overlapSecs: overlapSec,
+      playbackRate: rate,
+      targetDeck: incomingTag === 'A' ? 0 : 1,
+    });
+
+    try {
+      await standby.play();
+    } catch {}
+    if (myGen !== playbackGenRef.current) {
+      isStartingCrossfade = false;
+      return;
+    }
+    if (standby.paused) {
+      isStartingCrossfade = false;
+      return;
+    }
+
+    isCrossfading = true;
+    isStartingCrossfade = false;
+    if (crossfadeTimeout) {
+      clearTimeout(crossfadeTimeout);
+      crossfadeTimeout = null;
+    }
+    if (crossfadeRaf) {
+      cancelAnimationFrame(crossfadeRaf);
+      crossfadeRaf = null;
+    }
+    currentActive = incomingTag;
+    activeDeckRef.current = incomingTag;
+    lastTransitionTimestamp = Date.now();
+    applyEntry();
+
+    if (audioCtx && outGain && inGain) {
+      const now = audioCtx.currentTime;
+      outGain.gain.cancelScheduledValues(now);
+      outGain.gain.setValueAtTime(masterVol, now);
+      outGain.gain.linearRampToValueAtTime(0.0001, now + overlapSec);
+      inGain.gain.cancelScheduledValues(now);
+      inGain.gain.setValueAtTime(0.0001, now);
+      inGain.gain.linearRampToValueAtTime(masterVol, now + overlapSec);
+    }
+
+    // Promote Track B in UI/Queue without reloading or resetting its intro position.
+    currentLoadedTrackId = nextTrackId;
+    isAdvancingViaCrossfade = true;
+    usePlayerStore.getState().advanceToPreloadedTrack(nextTrack);
+    isAdvancingViaCrossfade = false;
+    solsticeActiveTransitionGen = plan.generation ?? solsticePrepGeneration;
+    useSolsticeStore.getState().setActiveSolsticeMixTelemetry({
+      trackAId: currentTrackId || plan.trackAId || '',
+      trackBId: nextTrackId,
+      generation: plan.generation ?? solsticePrepGeneration,
+      mode: plan.mode === 'phaseMix' ? 'phaseMix' : 'beatLock',
+      triggerPositionMs: Number(plan.triggerPositionMs) || 0,
+      overlapDurationSec: overlapSec,
+      compactBadgeLabel: plan.compactBadgeLabel || 'Solstice Mix',
+    });
+    void invokeSolstice('solstice_touch_activity');
+
+    crossfadeTimeout = setTimeout(() => {
+      crossfadeTimeout = null;
+      if (audioCtx && inGain && outGain) {
+        const t = audioCtx.currentTime;
+        inGain.gain.cancelScheduledValues(t);
+        inGain.gain.setValueAtTime(masterVol, t);
+        outGain.gain.cancelScheduledValues(t);
+        outGain.gain.setValueAtTime(0.0001, t);
+      }
+      standby.volume = 1.0;
+      standby.muted = false;
+      rampDeckRateToUnity(standby, 900);
+      void invokeSolstice('engine_reset_playback_rate');
+      try {
+        prevActive.pause();
+        prevActive.currentTime = 0;
+        applyPreservedPlaybackRate(prevActive, 1.0);
+        prevActive.removeAttribute('src');
+        prevActive.load();
+      } catch {}
+      isCrossfading = false;
+      solsticeActiveTransitionGen = null;
+      preloadedNext = null;
+      warmedUpTrackId = null;
+      standbyPrimedTrackId = null;
+      standbyPrimedTimestamp = 0;
+      skipNextFetchForTrackId = nextTrackId;
+      const store = useSolsticeStore.getState();
+      store.setActiveSolsticeMixTelemetry(null);
+
+      if (usePlayerStore.getState().transitionMode === 'solstice') {
+        solsticePrepGeneration += 1;
+        solsticePlanCache = null;
+        solsticePlanInflightKey = null;
+        solsticeFailedPairs.clear();
+        solsticeTimedOutKeys.clear();
+        const latest = usePlayerStore.getState();
+        const upcoming = latest.queue[latest.currentIndex + 1];
+        if (upcoming && !useListenTogetherStore.getState().isInRoom && getTrackId(upcoming) !== nextTrackId) {
+          store.setSolsticeConsumerStatus('SOLSTICE \u00b7 ANALYZING');
+          warmupStandbyTrack(upcoming, { isSoleStandby: true });
+          checkAndPreloadNextTrack();
+          armSolsticePlanForCurrentState(latest.currentTrack, upcoming);
+        } else {
+          store.setSolsticeConsumerStatus(null);
+        }
+      } else {
+        store.clearSolsticeState();
+      }
+      void invokeSolstice('solstice_touch_activity');
+    }, overlapSec * 1000 + 60);
+  } catch {
+    isStartingCrossfade = false;
+    isCrossfading = false;
+    resetAllDeckRates();
+  }
+}
+
 /** Perform Seamless Crossfade to Next Track */
 async function performCrossfade(nextTrack: Track, xfadeSec: number) {
   const currentTrack = usePlayerStore.getState().currentTrack;
@@ -1952,14 +2729,42 @@ function ensureGlobalListeners() {
   listenersAttached = true;
   ensureStoreSubscriptions();
 
+  // Pass 4: Solstice power/network guardrail evaluator + Sleep Timer audio hooks
+  void getCachedSystemPowerState();
+  setSolsticeGuardrailEvaluator((ctx) => {
+    const policy = useUIStore.getState().solsticeMeteredDataPolicy || 'always';
+    const requiresNetworkBytes = ctx.requiresNetworkBytes !== false;
+    const verdict = evaluateSolsticeGuardrailSync({ policy, requiresNetworkBytes });
+    return verdict.allow ? true : { allow: false, reason: verdict.reason || 'GUARDRAIL' };
+  });
+  setMasterSleepAttenuationProvider(() => useSleepTimerStore.getState().fadeMultiplier);
+  registerSleepTimerAudioHooks({
+    cancelSolsticeAndStandbyDeck: (reason) => cancelSolsticeAndStandbyDeck(reason || 'sleep_timer'),
+    applyMasterAttenuation: () => applyMasterAttenuation(),
+  });
+  if (typeof window !== 'undefined' && !(window as any).__meloSolsticePowerPoll) {
+    (window as any).__meloSolsticePowerPoll = true;
+    setInterval(() => {
+      if (usePlayerStore.getState().transitionMode === 'solstice') {
+        void getCachedSystemPowerState({ forceRefresh: true });
+      }
+    }, 20000);
+  }
+
   // Continuous Playback Watchdog (Guarantees song progression and crossfade on chunked/yt-dlp streams)
   if (!(window as any).__meloWatchdogActive) {
     (window as any).__meloWatchdogActive = true;
     setInterval(() => {
-      const { currentTrack, isPlaying, queue, currentIndex, repeatMode, crossfadeDuration, queueSource } = usePlayerStore.getState();
+      const { currentTrack, isPlaying, queue, currentIndex, repeatMode, crossfadeDuration, queueSource, transitionMode } = usePlayerStore.getState();
       if (!isPlaying || !currentTrack) return;
       if (isChangingTrack) return;
       const xfadeSec = Math.max(0, crossfadeDuration || 0);
+      const sleepWatchTimer = useSleepTimerStore.getState();
+      const sleepWatchBlock = shouldSuppressTransitionForSleep(
+        sleepWatchTimer,
+        Math.max(0, ((usePlayerStore.getState().currentTrack?.duration || 0) - (getActiveAudio()?.currentTime || 0)) * 1000),
+        Math.max(xfadeSec * 1000, 8000)
+      );
 
       // Auto-recover stuck crossfade if it exceeds the crossfade duration plus safety margin
       if (isCrossfading || isStartingCrossfade) {
@@ -2009,6 +2814,8 @@ function ensureGlobalListeners() {
       const isInJamRoom = useListenTogetherStore.getState().isInRoom;
       const isSeeking = active.seeking || (Date.now() - lastSeekAtRef.current < 800);
       const canTriggerWatchdogXfade =
+        transitionMode !== 'solstice' &&
+        !sleepWatchBlock &&
         !isInJamRoom &&
         !isSeeking &&
         repeatMode !== 'one' &&
@@ -2117,14 +2924,21 @@ function ensureGlobalListeners() {
         return;
       }
 
-      if (now - stallState.lastMovedAt < 7000) {
+      const isMidTrackStall = cur > 2;
+      const stallThresholdMs = isMidTrackStall ? 8000 : 6000;
+      if (now - stallState.lastMovedAt < stallThresholdMs) {
         return;
       }
 
       if (stallState.recoveries >= 2) {
-        console.warn('[PlaybackWatchdog] Frozen after 2 recovery attempts. Advancing to next track.');
         stallState = null;
-        if (!isJamFollowerLocked()) {
+        const failState = playbackFailureBreaker.recordFailure();
+        if (failState.tripped) {
+          usePlayerStore.getState().setIsPlaying(false);
+          useAudioStateStore.setState({ isLoading: false });
+          showPlaybackInterruptedRetryBanner();
+        } else if (!isJamFollowerLocked()) {
+          console.warn('[PlaybackWatchdog] Frozen after 2 recovery attempts. Advancing to next track.');
           usePlayerStore.getState().nextTrack();
         }
         return;
@@ -2134,13 +2948,17 @@ function ensureGlobalListeners() {
       stallState.isRecovering = true;
       stallState.lastMovedAt = now;
 
+      if (stallState.recoveries >= 2) {
+        networkTransportRegistry.resetNetworkTransport();
+      }
+
       const frozenTime = cur;
       const myGen = playbackGenRef.current;
       const targetTrack = currentTrack;
       const currentTracker = stallState;
 
       console.warn(
-        `[PlaybackWatchdog] Playback frozen at ${frozenTime.toFixed(1)}s for >=7s (attempt ${currentTracker.recoveries}/2). Re-resolving stream...`
+        `[PlaybackWatchdog] Playback frozen at ${frozenTime.toFixed(1)}s for >=${stallThresholdMs}ms (attempt ${currentTracker.recoveries}/2). Re-resolving stream...`
       );
 
       YoutubeStreamProvider.invalidateCachedStream(targetTrack);
@@ -2314,7 +3132,7 @@ function ensureGlobalListeners() {
         return;
       }
 
-      const { queue, currentIndex, crossfadeDuration, volume, repeatMode, queueSource } = usePlayerStore.getState();
+      const { queue, currentIndex, crossfadeDuration, volume, repeatMode, queueSource, transitionMode } = usePlayerStore.getState();
       const xfadeSec = Math.max(0, crossfadeDuration || 0);
 
       // ── 0. Log Play History (after 30s or 50% of song) & Taste Completion (>80%) ──
@@ -2381,15 +3199,66 @@ function ensureGlobalListeners() {
       }
 
       // ── 2. Osmosis Seamless Overlapping Crossfade (at duration - crossfadeDuration) ──
-      // Skip crossfade if sleep timer "end-of-song" is active — let the song end naturally
+      // Transition-aware Sleep Timer: suppress Solstice/Crossfade/Osmosis and disarm Deck B.
       const sleepTimerState = useSleepTimerStore.getState();
-      const blockCrossfadeForSleep = sleepTimerState.isActive && sleepTimerState.mode === 'end-of-song';
+      const remainingTrackMsForSleep = elDur > 0 ? Math.max(0, (elDur - cur) * 1000) : 999000;
+      const blockCrossfadeForSleep = shouldSuppressTransitionForSleep(
+        sleepTimerState,
+        remainingTrackMsForSleep,
+        Math.max(xfadeSec * 1000, 8000)
+      );
+      if (blockCrossfadeForSleep) {
+        const solState = useSolsticeStore.getState();
+        if (solState.activeSolsticeMixTelemetry || solState.solsticeConsumerStatus || solsticePlanCache) {
+          cancelSolsticeAndStandbyDeck('sleep_timer');
+        }
+      }
 
       const isQueueLoopable = repeatMode === 'all' || queueSource?.type === 'favorites' || queueSource?.type === 'playlist';
       const nextTrack = queue[currentIndex + 1] || (isQueueLoopable && queue.length > 0 ? queue[0] : null);
 
+      // ── 2b. Solstice Early Planning & Early Handoff (at plan.triggerPositionMs) ──
+      if (
+        transitionMode === 'solstice' &&
+        nextTrack &&
+        repeatMode !== 'one' &&
+        !blockCrossfadeForSleep &&
+        !isCrossfading &&
+        !isStartingCrossfade
+      ) {
+        const remainingMs = Math.max(0, (elDur - cur) * 1000);
+        const curTrack = usePlayerStore.getState().currentTrack;
+        const curId = curTrack ? getTrackId(curTrack) : '';
+        const nextId = getTrackId(nextTrack);
+        if (curTrack && curId && nextId && curId !== nextId) {
+          if (cur >= 4 && remainingMs > 4000) {
+            armSolsticePlanForCurrentState(curTrack, nextTrack, Math.round(remainingMs / 1000));
+          }
+          const gen = solsticePrepGeneration;
+          const planKey = `${curId}::${nextId}::${gen}`;
+          const locked = solsticePlanCache && solsticePlanCache.key === planKey ? solsticePlanCache.plan : null;
+          if (locked) {
+            const triggerMs = Math.max(0, Number(locked.triggerPositionMs) || 0);
+            const overlapMs = Math.max(1000, Number(locked.overlapDurationMs) || xfadeSec * 1000);
+            const fallbackTriggerMs = elDur > 0 ? Math.max(0, elDur * 1000 - overlapMs) : triggerMs;
+            const effectiveTriggerMs = triggerMs > 0 ? triggerMs : fallbackTriggerMs;
+            if (cur * 1000 >= effectiveTriggerMs && solsticeActiveTransitionGen === null) {
+              void performSolsticeTransition(nextTrack, locked);
+            }
+          } else if (
+            elDur > 0 &&
+            xfadeSec > 0 &&
+            solsticeFailedPairs.has(`${curId}::${nextId}`) &&
+            cur >= Math.max(5, elDur - xfadeSec)
+          ) {
+            performCrossfade(nextTrack, xfadeSec);
+          }
+        }
+      }
+
       const isSeeking = el.seeking || (Date.now() - lastSeekAtRef.current < 800);
       const canTriggerOsmosis =
+        transitionMode !== 'solstice' &&
         !isSeeking &&
         repeatMode !== 'one' &&
         xfadeSec > 0 &&
@@ -2501,9 +3370,14 @@ function ensureGlobalListeners() {
       (el as any).__prematureRecoverAttempts = 0;
       (el as any).__prematureLastAttemptTime = 0;
 
-      // ── Sleep Timer: "End of Song" mode intercept ──
+      // ── Sleep Timer: transition-aware End of Track / imminent expiry intercept ──
       const sleepState = useSleepTimerStore.getState();
-      if (sleepState.isActive && sleepState.mode === 'end-of-song') {
+      if (
+        sleepState.isActive &&
+        shouldSuppressTransitionForSleep(sleepState, 0, 12000)
+      ) {
+        cancelSolsticeAndStandbyDeck('sleep_track_end');
+        useSolsticeStore.getState().setActiveSolsticeMixTelemetry(null);
         usePlayerStore.getState().setIsPlaying(false);
         sleepState.cancelTimer();
         return;
@@ -2642,6 +3516,13 @@ function ensureGlobalListeners() {
     };
 
     const onPlaying = () => {
+      const successTrackId = usePlayerStore.getState().currentTrack ? getTrackId(usePlayerStore.getState().currentTrack!) : '';
+      setTimeout(() => {
+        const latest = usePlayerStore.getState().currentTrack;
+        if (latest && getTrackId(latest) === successTrackId && !el.paused && (el.currentTime || 0) >= 1.5) {
+          playbackFailureBreaker.recordAudioProgress(2000);
+        }
+      }, 2000);
       meloLog('AUDIO_EVENT', {
         event: 'playing',
         deck: tag,
@@ -2912,6 +3793,16 @@ function ensureGlobalListeners() {
           (el as any).__errorRetried = false;
           (el as any).__losslessNoCorsRetried = false;
           (el as any).__staleStreamRecovered = false;
+
+          // Circuit breaker: stop auto-skip cascades after 2 consecutive playback failures.
+          const failState = playbackFailureBreaker.recordFailure();
+          if (failState.tripped) {
+            console.warn('[PlaybackBreaker] 2 consecutive failures. Pausing and showing Retry banner.');
+            setIsPlaying(false);
+            useAudioStateStore.setState({ isLoading: false });
+            showPlaybackInterruptedRetryBanner();
+            return;
+          }
 
           // If playing in a queue/playlist with multiple tracks, advance to keep listening uninterrupted
           if (queue.length > 1) {
@@ -3513,7 +4404,7 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         console.warn('[AudioPlayer] Refusing raw googlevideo.com stream in Tauri, triggering yt-dlp proxy resolution:', targetUrl.slice(0, 80));
         targetUrl = null;
       }
-      if (!targetUrl && isTauriEnv && currentTrack?.title) {
+      if (!targetUrl && isTauriEnv && currentTrack?.title && !useOfflineModeStore.getState().effectiveOfflineMode) {
         // Emergency Fallback 1: Try fast direct JioSaavn 320k before yt-dlp search
         try {
           const { DirectMusicProvider } = await import('../lib/providers/DirectMusicProvider');
@@ -3574,6 +4465,13 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
         YoutubeStreamProvider.isWarmupPaused = false;
         activeLoadingTrackId = null;
         usePlayerStore.getState().setIsPlaying(false);
+
+        if (useOfflineModeStore.getState().effectiveOfflineMode) {
+          import('sonner').then(({ toast }) => {
+            toast.info('Track not downloaded for Offline Mode', { duration: 4000 });
+          }).catch(() => {});
+          return;
+        }
 
         import('../lib/providers/YoutubeStreamProvider').then(({ YoutubeStreamProvider }) => {
           const reason = YoutubeStreamProvider.lastError || 'Resolution timed out or stream unavailable';
@@ -3719,6 +4617,9 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
             }).catch(() => {});
           }
 
+          // Decoder-Verified Audio Telemetry (FLAC header / proxy / AudioContext)
+          void verifyCurrentTrackTelemetry(currentTrack, targetUrl);
+
           currentLoadedTrackId = trackId;
           activeLoadingTrackId = null;
           isChangingTrack = false;
@@ -3861,6 +4762,9 @@ async function fetchAndPlayStream(currentTrack: Track | null) {
           }).catch(() => {});
         }
 
+        // Decoder-Verified Audio Telemetry (FLAC header / proxy / AudioContext)
+        void verifyCurrentTrackTelemetry(currentTrack, targetUrl);
+
         currentLoadedTrackId = trackId;
         activeLoadingTrackId = null;
       } catch (error) {
@@ -3905,6 +4809,22 @@ function ensureStoreSubscriptions() {
       updateSingletonVolume(state.volume);
     }
 
+    // 1b. Transition mode switch (Solstice lifecycle: cancel, sweep, re-plan)
+    if (state.transitionMode !== prevState.transitionMode) {
+      if (prevState.transitionMode === 'solstice' || state.transitionMode === 'solstice') {
+        cancelSolsticeAndStandbyDeck(state.transitionMode === 'solstice' ? 'mode_enter' : 'mode_switch');
+        if (state.transitionMode === 'solstice') {
+          const upcoming = state.queue[state.currentIndex + 1];
+          if (state.currentTrack && upcoming && state.isPlaying) {
+            armSolsticePlanForCurrentState(state.currentTrack, upcoming);
+          } else {
+            useSolsticeStore.getState().setSolsticeConsumerStatus('SOLSTICE \u00b7 ANALYZING');
+          }
+          void invokeSolstice('solstice_touch_activity');
+        }
+      }
+    }
+
     // 2. Queue warmup: Lookahead priming is delayed 1.5s AFTER active deck reaches playing in onPlaying.
     // If user clicked or skipped to a different track, cancel any pending tasks.
     if (state.currentIndex !== prevState.currentIndex || state.queue !== prevState.queue) {
@@ -3920,6 +4840,25 @@ function ensureStoreSubscriptions() {
       const prevNextId = prevNextTrack ? getTrackId(prevNextTrack) : '';
       const nextId = nextTrack ? getTrackId(nextTrack) : '';
       const nextChanged = nextId !== prevNextId;
+
+      // Solstice queue anti-break: next-track reorder/add/remove or queue clear cancels in-flight work.
+      const solsticeModeActive =
+        state.transitionMode === 'solstice' || prevState.transitionMode === 'solstice';
+      if (
+        solsticeModeActive &&
+        (nextChanged || state.queue !== prevState.queue || state.queue.length === 0) &&
+        state.currentIndex === prevState.currentIndex &&
+        !isAdvancingViaCrossfade &&
+        !isCrossfading &&
+        !isStartingCrossfade
+      ) {
+        cancelSolsticeAndStandbyDeck(nextChanged ? 'next_track_changed' : 'queue_changed');
+        if (state.transitionMode === 'solstice' && state.queue.length === 0) {
+          useSolsticeStore.getState().clearSolsticeState();
+        } else if (state.transitionMode === 'solstice' && state.currentTrack && state.queue[state.currentIndex + 1]) {
+          armSolsticePlanForCurrentState(state.currentTrack, state.queue[state.currentIndex + 1]);
+        }
+      }
 
       if (
         (nextChanged || (state.currentIndex === prevState.currentIndex && state.queue !== prevState.queue)) &&
@@ -4010,6 +4949,9 @@ function ensureStoreSubscriptions() {
         initActivePlayFeedback(state.currentTrack);
       }
 
+      if (nextId !== prevId) {
+        useSleepTimerStore.getState().restoreAttenuationNow();
+      }
       if (isAdvancingViaCrossfade) {
         // Natural crossfade/lookahead handoff is actively blending decks — updating the UI track state must NOT abort the crossfade
         syncSystemMediaSession(state.currentTrack, state.isPlaying);
@@ -4033,6 +4975,14 @@ function ensureStoreSubscriptions() {
       isCrossfading = false;
       isStartingCrossfade = false;
       crossfadeTriggeredForTrackIdRef.current = null;
+
+      // Solstice anti-break on manual track change (skip, previous, direct track click).
+      if (state.transitionMode === 'solstice') {
+        cancelSolsticeAndStandbyDeck('track_change');
+      } else {
+        resetAllDeckRates();
+        void invokeSolstice('engine_reset_playback_rate');
+      }
 
       // Manual Track Change (Next, Previous, Track Card Click) ALWAYS WINS:
       // Clear skipNextFetchForTrackId and reset load locks so manual Next/Previous NEVER gets skipped or swallowed!
@@ -4073,6 +5023,35 @@ function ensureStoreSubscriptions() {
   });
 }
 
+networkTransportRegistry.register(() => {
+  YoutubeStreamProvider.resetNetworkTransport();
+  resolveInFlight.clear();
+  import('../lib/externalLosslessAddon').then(({ resetExternalLosslessTransport }) => resetExternalLosslessTransport()).catch(() => {});
+});
+
+if (typeof window !== 'undefined' && !(window as any).__meloResilienceListenersAttached) {
+  (window as any).__meloResilienceListenersAttached = true;
+  window.addEventListener('online', () => {
+    networkTransportRegistry.resetNetworkTransport();
+    playbackFailureBreaker.reset();
+  });
+  window.addEventListener('melo_standby_invalidate', () => {
+    const standby = getStandbyAudio();
+    if (standby && !isCrossfading) {
+      try {
+        standby.pause();
+        standby.removeAttribute('src');
+        standby.volume = 0;
+        standby.load();
+      } catch {}
+    }
+    preloadedNext = null;
+    standbyPrimedTrackId = null;
+    standbyPrimedTimestamp = 0;
+    checkAndPreloadNextTrack().catch(() => {});
+  });
+}
+
 export function useAudioPlayer() {
   const isLoading = useAudioStateStore((s) => s.isLoading);
 
@@ -4091,6 +5070,9 @@ export function useAudioPlayer() {
     }
 
     const nextPlaying = !isPlaying;
+    if (nextPlaying) {
+      useSleepTimerStore.getState().restoreAttenuationNow();
+    }
     setIsPlaying(nextPlaying);
 
     // Instant Listen Together (Jam) PLAY/PAUSE broadcast (guarded by anti-echo lock)
@@ -4130,6 +5112,14 @@ export function useAudioPlayer() {
 
     lastSeekAtRef.current = Date.now();
     cancelDelayedPostPlayTasks();
+    useSleepTimerStore.getState().restoreAttenuationNow();
+    const modeNow = usePlayerStore.getState().transitionMode;
+    if (modeNow === 'solstice') {
+      cancelSolsticeAndStandbyDeck('seek');
+    } else {
+      resetAllDeckRates();
+      void invokeSolstice('engine_reset_playback_rate');
+    }
     if (crossfadeRaf) {
       cancelAnimationFrame(crossfadeRaf);
       crossfadeRaf = null;
@@ -4186,6 +5176,18 @@ export function useAudioPlayer() {
           warmupStandbyTrack(nextTrack, { isSoleStandby: true });
         }
       }
+
+      // Solstice anti-break: re-arm early planning from the new position when not near the tail.
+      if (modeNow === 'solstice' && playerState.currentTrack && dur > 0 && validTime >= 4 && validTime < dur - 1) {
+        const nextForSolstice = playerState.queue[playerState.currentIndex + 1];
+        if (nextForSolstice && getTrackId(nextForSolstice) !== getTrackId(playerState.currentTrack)) {
+          armSolsticePlanForCurrentState(
+            playerState.currentTrack,
+            nextForSolstice,
+            Math.round(dur - validTime)
+          );
+        }
+      }
     }
   }, []);
 
@@ -4195,5 +5197,8 @@ export function useAudioPlayer() {
     seek,
     switchSource: switchCurrentTrackSource,
     probeSources: probeAvailableSources,
+    cancelSolsticeAndStandbyDeck,
+    setSolsticeGuardrailEvaluator,
+    setMasterSleepAttenuationProvider,
   };
 }

@@ -282,8 +282,8 @@ Color _deriveHarmoniousCompanion(Color primary) {
 class PaletteExtractor {
   PaletteExtractor._();
 
-  static const int sampleDimension = 40;
-  static const int maxMemoryCacheEntries = 128;
+  static const int sampleDimension = 48;
+  static const int maxMemoryCacheEntries = 200;
 
   static final LinkedHashMap<String, ExtractedPalette> _cache =
       LinkedHashMap<String, ExtractedPalette>();
@@ -371,23 +371,36 @@ class PaletteExtractor {
     }
   }
 
-  /// Fetches and extracts a 40x40 palette for [artworkUrl], caching by both
-  /// [trackId] and [artworkUrl]. Never throws.
+  /// Fetches and extracts a 48x48 palette for [artworkUrl] (or [localPath]),
+  /// caching by both [trackId] and [artworkUrl]. Never throws.
   static Future<ExtractedPalette> extractForTrack({
     String? trackId,
     String? artworkUrl,
+    String? localPath,
     Dio? dio,
   }) async {
-    final existing = cachedPalette(trackId: trackId, artworkUrl: artworkUrl);
+    final preferredLocal = localPath?.trim() ?? '';
+    final existing = cachedPalette(
+      trackId: trackId,
+      artworkUrl: preferredLocal.isNotEmpty ? preferredLocal : artworkUrl,
+    );
     if (existing != null) return existing;
 
-    final source = artworkUrl?.trim() ?? '';
+    final source = preferredLocal.isNotEmpty
+        ? preferredLocal
+        : (artworkUrl?.trim() ?? '');
     if (source.isEmpty) {
       return ExtractedPalette.monochrome;
     }
 
     try {
-      final bytes = await _loadBytes(source, dio: dio);
+      var bytes = await _loadBytes(source, dio: dio);
+      if ((bytes == null || bytes.isEmpty) &&
+          preferredLocal.isNotEmpty &&
+          artworkUrl != null &&
+          artworkUrl.trim().isNotEmpty) {
+        bytes = await _loadBytes(artworkUrl.trim(), dio: dio);
+      }
       if (bytes == null || bytes.isEmpty) {
         return ExtractedPalette.monochrome;
       }
@@ -403,21 +416,35 @@ class PaletteExtractor {
 
   static Future<Uint8List?> _loadBytes(String source, {Dio? dio}) async {
     if (source.startsWith('http://') || source.startsWith('https://')) {
-      final client =
-          dio ??
-          Dio(
-            BaseOptions(
-              connectTimeout: const Duration(seconds: 4),
-              receiveTimeout: const Duration(seconds: 4),
-            ),
-          );
-      final resp = await client.get<List<int>>(
-        source,
-        options: Options(responseType: ResponseType.bytes),
+      Future<Uint8List?> fetchWith(Dio client) async {
+        final resp = await client.get<List<int>>(
+          source,
+          options: Options(responseType: ResponseType.bytes),
+        );
+        final data = resp.data;
+        if (data == null || data.isEmpty) return null;
+        return Uint8List.fromList(data);
+      }
+
+      if (dio != null) {
+        try {
+          return await fetchWith(dio);
+        } catch (_) {
+          // Fall back once to a fresh short-lived Dio if an injected client
+          // was closed or had a stale keep-alive socket.
+        }
+      }
+      final fresh = Dio(
+        BaseOptions(
+          connectTimeout: const Duration(seconds: 4),
+          receiveTimeout: const Duration(seconds: 4),
+        ),
       );
-      final data = resp.data;
-      if (data == null || data.isEmpty) return null;
-      return Uint8List.fromList(data);
+      try {
+        return await fetchWith(fresh);
+      } finally {
+        fresh.close(force: true);
+      }
     }
 
     final path = source.startsWith('file://')

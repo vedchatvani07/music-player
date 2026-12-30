@@ -137,6 +137,7 @@ export const FluidMeshBackground: React.FC = () => {
     
     const render = (t: number) => {
       requestRef = requestAnimationFrame(render);
+      if (typeof document !== 'undefined' && document.documentElement.dataset.queuePanel === 'open') return;
       
       program.uniforms.uTime.value = t * 0.001;
       

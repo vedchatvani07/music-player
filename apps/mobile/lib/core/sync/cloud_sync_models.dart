@@ -31,6 +31,82 @@ const List<String> syncBucketKeys = <String>[
   'taste_profile',
 ];
 
+Map<String, dynamic> syncSafeMap(dynamic raw) {
+  if (raw is! Map) return <String, dynamic>{};
+  final out = <String, dynamic>{};
+  for (final e in raw.entries) {
+    final k = e.key?.toString();
+    if (k != null && k.isNotEmpty) {
+      out[k] = e.value;
+    }
+  }
+  return out;
+}
+
+int? syncAsNullableInt(dynamic value) {
+  if (value == null) return null;
+  if (value is int) return value;
+  if (value is num) return value.isFinite ? value.toInt() : null;
+  if (value is String) {
+    final clean = value.trim();
+    if (clean.isEmpty) return null;
+    final asInt = int.tryParse(clean);
+    if (asInt != null) return asInt;
+    final asDouble = double.tryParse(clean);
+    if (asDouble != null && asDouble.isFinite) return asDouble.toInt();
+  }
+  return null;
+}
+
+int syncAsInt(dynamic value, {int fallback = 0}) =>
+    syncAsNullableInt(value) ?? fallback;
+
+double syncAsDouble(dynamic value, {double fallback = 0.0}) {
+  if (value == null) return fallback;
+  if (value is double) return value.isFinite ? value : fallback;
+  if (value is num) {
+    final d = value.toDouble();
+    return d.isFinite ? d : fallback;
+  }
+  if (value is String) {
+    final parsed = double.tryParse(value.trim());
+    if (parsed != null && parsed.isFinite) return parsed;
+  }
+  return fallback;
+}
+
+List<String> syncAsStringList(dynamic raw) {
+  dynamic list = raw;
+  if (list is String) {
+    final clean = list.trim();
+    if (clean.isEmpty) return const <String>[];
+    try {
+      list = jsonDecode(clean);
+    } catch (_) {
+      return const <String>[];
+    }
+  }
+  if (list is! List) return const <String>[];
+  final out = <String>[];
+  for (final item in list) {
+    String? text;
+    if (item is String) {
+      text = item.trim();
+    } else if (item is Map) {
+      final m = syncSafeMap(item);
+      text = (m['name'] ?? m['title'] ?? m['artist'] ?? m['label'] ?? m['id'])
+          ?.toString()
+          .trim();
+    } else if (item != null) {
+      text = item.toString().trim();
+    }
+    if (text != null && text.isNotEmpty) {
+      out.add(text);
+    }
+  }
+  return out;
+}
+
 String normalizeCloudSyncHttpUrl(String? rawUrl) {
   final clean = (rawUrl ?? defaultCloudSyncBaseUrl)
       .trim()
@@ -117,23 +193,26 @@ class SyncQuotaStatus {
 
   static SyncQuotaStatus? tryFromJson(dynamic raw) {
     if (raw is! Map) return null;
-    final map = raw.cast<String, dynamic>();
-    final limit = (map['manualLimit'] as num?)?.toInt() ?? 3;
-    final autoLimit = (map['autoLimit'] as num?)?.toInt() ?? 20;
-    final used = (map['manualUsed'] as num?)?.toInt() ?? 0;
-    final autoUsed = (map['autoUsed'] as num?)?.toInt() ?? 0;
+    final map = syncSafeMap(raw);
+    final limit = syncAsInt(map['manualLimit'], fallback: 3);
+    final autoLimit = syncAsInt(map['autoLimit'], fallback: 20);
+    final used = syncAsInt(map['manualUsed']);
+    final autoUsed = syncAsInt(map['autoUsed']);
     return SyncQuotaStatus(
       utcDate: (map['utcDate'] ?? '').toString(),
       manualUsed: used,
       manualLimit: limit,
-      manualRemaining:
-          (map['manualRemaining'] as num?)?.toInt() ?? math.max(0, limit - used),
+      manualRemaining: syncAsInt(
+        map['manualRemaining'],
+        fallback: math.max(0, limit - used),
+      ),
       autoUsed: autoUsed,
       autoLimit: autoLimit,
-      autoRemaining:
-          (map['autoRemaining'] as num?)?.toInt() ??
-          math.max(0, autoLimit - autoUsed),
-      resetAtMs: (map['resetAtMs'] as num?)?.toInt() ?? 0,
+      autoRemaining: syncAsInt(
+        map['autoRemaining'],
+        fallback: math.max(0, autoLimit - autoUsed),
+      ),
+      resetAtMs: syncAsInt(map['resetAtMs']),
     );
   }
 }
@@ -160,7 +239,7 @@ class CloudAuthSession {
 
   static CloudAuthSession? tryFromJson(dynamic raw) {
     if (raw is! Map) return null;
-    final map = raw.cast<String, dynamic>();
+    final map = syncSafeMap(raw);
     final access = (map['accessToken'] ?? '').toString().trim();
     final refresh = (map['refreshToken'] ?? '').toString().trim();
     final email = (map['email'] ?? '').toString().trim();
@@ -194,9 +273,9 @@ class CloudBucketItem {
 
   static CloudBucketItem? tryFromJson(dynamic raw) {
     if (raw is! Map) return null;
-    final map = raw.cast<String, dynamic>();
+    final map = syncSafeMap(raw);
     final deleted = map['deleted'] == true;
-    final ts = (map['updatedAtMs'] as num?)?.toInt() ?? 0;
+    final ts = syncAsInt(map['updatedAtMs']);
     return CloudBucketItem(
       data: deleted ? null : map['data'],
       updatedAtMs: ts,
@@ -215,9 +294,7 @@ Map<String, CloudBucketItem> _normalizeBucketKeysForMerge(
   final out = <String, CloudBucketItem>{};
   for (final e in input.entries) {
     if (e.key.isEmpty) continue;
-    final dataMap = e.value.data is Map
-        ? (e.value.data as Map).cast<String, dynamic>()
-        : null;
+    final dataMap = e.value.data is Map ? syncSafeMap(e.value.data) : null;
     final normKey = bucketKey == 'favorites'
         ? canonicalSyncTrackKey(
             e.key,
@@ -243,12 +320,8 @@ Map<String, dynamic> _mergePlaylistData(
   dynamic incRaw,
   int incUpdatedAt,
 ) {
-  final prev = prevRaw is Map
-      ? prevRaw.cast<String, dynamic>()
-      : const <String, dynamic>{};
-  final inc = incRaw is Map
-      ? incRaw.cast<String, dynamic>()
-      : const <String, dynamic>{};
+  final prev = prevRaw is Map ? syncSafeMap(prevRaw) : const <String, dynamic>{};
+  final inc = incRaw is Map ? syncSafeMap(incRaw) : const <String, dynamic>{};
   final pickLatest = incUpdatedAt >= prevUpdatedAt ? inc : prev;
   final pickFallback = incUpdatedAt >= prevUpdatedAt ? prev : inc;
 
@@ -260,7 +333,7 @@ Map<String, dynamic> _mergePlaylistData(
     if (mapRaw is Map) {
       for (final e in mapRaw.entries) {
         final key = canonicalSyncTrackKey(e.key.toString());
-        final ts = (e.value as num?)?.toInt() ?? 0;
+        final ts = syncAsInt(e.value);
         if (key.isNotEmpty && ts > (tombstones[key] ?? 0)) {
           tombstones[key] = ts;
         }
@@ -274,13 +347,13 @@ Map<String, dynamic> _mergePlaylistData(
     if (listRaw is! List) continue;
     for (final rawItem in listRaw) {
       if (rawItem is! Map) continue;
-      final trackObj = rawItem.cast<String, dynamic>();
+      final trackObj = syncSafeMap(rawItem);
       final key = canonicalSyncTrackKey(
         (trackObj['id'] ?? trackObj['sourceId'] ?? '').toString(),
         source: trackObj['source']?.toString() ?? trackObj['provider']?.toString(),
       );
       if (key.isEmpty) continue;
-      final addedAt = (trackObj['addedAtMs'] as num?)?.toInt() ?? 1;
+      final addedAt = syncAsInt(trackObj['addedAtMs'], fallback: 1);
       final existing = byKey[key];
       if (existing == null) {
         orderedKeys.add(key);
@@ -306,8 +379,8 @@ Map<String, dynamic> _mergePlaylistData(
   }
 
   final mergedUpdatedAt = math.max(prevUpdatedAt, incUpdatedAt);
-  final prevCreated = (prev['createdAtMs'] as num?)?.toInt() ?? mergedUpdatedAt;
-  final incCreated = (inc['createdAtMs'] as num?)?.toInt() ?? mergedUpdatedAt;
+  final prevCreated = syncAsInt(prev['createdAtMs'], fallback: mergedUpdatedAt);
+  final incCreated = syncAsInt(inc['createdAtMs'], fallback: mergedUpdatedAt);
   return <String, dynamic>{
     'id': (pickLatest['id'] ?? pickFallback['id'] ?? '').toString(),
     'name': (pickLatest['name'] ?? pickFallback['name'] ?? 'Playlist').toString(),
@@ -371,7 +444,7 @@ Map<String, CloudBucketItem> mergeCloudBucketMaps(
     for (final pid in merged.keys.toList(growable: false)) {
       final env = merged[pid];
       if (env == null || env.deleted || env.data is! Map) continue;
-      final pMap = (env.data as Map).cast<String, dynamic>();
+      final pMap = syncSafeMap(env.data);
       final normName = (pMap['name'] ?? '').toString().trim().toLowerCase();
       if (normName.isEmpty) continue;
       final primaryPid = byNormName[normName];
@@ -384,17 +457,23 @@ Map<String, CloudBucketItem> mergeCloudBucketMaps(
         byNormName[normName] = pid;
         continue;
       }
-      final primaryMap = (primaryEnv.data as Map).cast<String, dynamic>();
-      final primaryCreated =
-          (primaryMap['createdAtMs'] as num?)?.toInt() ?? primaryEnv.updatedAtMs;
-      final curCreated = (pMap['createdAtMs'] as num?)?.toInt() ?? env.updatedAtMs;
+      final primaryMap = syncSafeMap(primaryEnv.data);
+      final primaryCreated = syncAsInt(
+        primaryMap['createdAtMs'],
+        fallback: primaryEnv.updatedAtMs,
+      );
+      final curCreated = syncAsInt(
+        pMap['createdAtMs'],
+        fallback: env.updatedAtMs,
+      );
       final keepId =
           curCreated > 0 && (primaryCreated == 0 || curCreated < primaryCreated)
           ? pid
           : primaryPid;
       final dropId = keepId == pid ? primaryPid : pid;
-      final keepEnv = merged[keepId]!;
-      final dropEnv = merged[dropId]!;
+      final keepEnv = merged[keepId];
+      final dropEnv = merged[dropId];
+      if (keepEnv == null || dropEnv == null) continue;
       final mergedData = _mergePlaylistData(
         keepEnv.data,
         keepEnv.updatedAtMs,
@@ -458,16 +537,24 @@ class LocalSyncMeta {
   static Map<String, Map<String, int>> _emptyBucketMap() =>
       <String, Map<String, int>>{for (final k in syncBucketKeys) k: <String, int>{}};
 
+  Map<String, int> timestampsFor(String bucket) =>
+      itemTimestamps.putIfAbsent(bucket, () => <String, int>{});
+
+  Map<String, int> tombstonesFor(String bucket) =>
+      tombstones.putIfAbsent(bucket, () => <String, int>{});
+
   static Map<String, Map<String, int>> _parseBucketMap(dynamic raw) {
     final result = _emptyBucketMap();
     if (raw is! Map) return result;
     for (final k in syncBucketKeys) {
       final sub = raw[k];
+      final bucketOut = result.putIfAbsent(k, () => <String, int>{});
       if (sub is Map) {
         for (final e in sub.entries) {
-          final ts = (e.value as num?)?.toInt();
-          if (ts != null && e.key.toString().isNotEmpty) {
-            result[k]![e.key.toString()] = ts;
+          final ts = syncAsNullableInt(e.value);
+          final key = e.key?.toString() ?? '';
+          if (ts != null && key.isNotEmpty) {
+            bucketOut[key] = ts;
           }
         }
       }
@@ -479,13 +566,14 @@ class LocalSyncMeta {
     final result = <String, Map<String, int>>{};
     if (raw is! Map) return result;
     for (final entry in raw.entries) {
-      final outerKey = entry.key.toString();
+      final outerKey = entry.key?.toString() ?? '';
       if (outerKey.isEmpty || entry.value is! Map) continue;
       final inner = <String, int>{};
       for (final ie in (entry.value as Map).entries) {
-        final ts = (ie.value as num?)?.toInt();
-        if (ts != null && ie.key.toString().isNotEmpty) {
-          inner[ie.key.toString()] = ts;
+        final ts = syncAsNullableInt(ie.value);
+        final key = ie.key?.toString() ?? '';
+        if (ts != null && key.isNotEmpty) {
+          inner[key] = ts;
         }
       }
       result[outerKey] = inner;
@@ -513,15 +601,15 @@ class LocalSyncMeta {
     try {
       final decoded = jsonDecode(rawJson);
       if (decoded is! Map) return LocalSyncMeta();
-      final map = decoded.cast<String, dynamic>();
+      final map = syncSafeMap(decoded);
       return LocalSyncMeta(
-        syncVersion: math.max(0, (map['syncVersion'] as num?)?.toInt() ?? 0),
+        syncVersion: math.max(0, syncAsInt(map['syncVersion'])),
         syncDirty: map['syncDirty'] == true,
         autoSyncEnabled: map['autoSyncEnabled'] != false,
-        lastSyncedAtMs: (map['lastSyncedAtMs'] as num?)?.toInt(),
-        lastAutoPullAtMs: (map['lastAutoPullAtMs'] as num?)?.toInt() ?? 0,
-        lastAutoPushAtMs: (map['lastAutoPushAtMs'] as num?)?.toInt() ?? 0,
-        lastManualSyncAtMs: (map['lastManualSyncAtMs'] as num?)?.toInt() ?? 0,
+        lastSyncedAtMs: syncAsNullableInt(map['lastSyncedAtMs']),
+        lastAutoPullAtMs: syncAsInt(map['lastAutoPullAtMs']),
+        lastAutoPushAtMs: syncAsInt(map['lastAutoPushAtMs']),
+        lastManualSyncAtMs: syncAsInt(map['lastManualSyncAtMs']),
         quota: SyncQuotaStatus.tryFromJson(map['quota']),
         itemTimestamps: _parseBucketMap(map['itemTimestamps']),
         tombstones: _parseBucketMap(map['tombstones']),
@@ -660,11 +748,13 @@ class CloudSyncDirtyTracker {
     final meta = LocalSyncMeta.fromJsonString(raw);
     final nowMs = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
     meta.syncDirty = true;
-    meta.itemTimestamps[bucket]![cleanId] = nowMs;
+    final tsMap = meta.timestampsFor(bucket);
+    final tombMap = meta.tombstonesFor(bucket);
+    tsMap[cleanId] = nowMs;
     if (deleted) {
-      meta.tombstones[bucket]![cleanId] = nowMs;
+      tombMap[cleanId] = nowMs;
     } else {
-      meta.tombstones[bucket]!.remove(cleanId);
+      tombMap.remove(cleanId);
     }
     await settingsDao.setSetting(
       cloudSyncMetaSettingKey,
@@ -688,14 +778,16 @@ class CloudSyncDirtyTracker {
     final meta = LocalSyncMeta.fromJsonString(raw);
     final nowMs = timestampMs ?? DateTime.now().millisecondsSinceEpoch;
     meta.syncDirty = true;
-    meta.itemTimestamps['playlists']![pid] = nowMs;
-    meta.playlistTrackTimestamps.putIfAbsent(pid, () => <String, int>{});
-    meta.playlistRemovedTracks.putIfAbsent(pid, () => <String, int>{});
+    meta.timestampsFor('playlists')[pid] = nowMs;
+    final trackTs =
+        meta.playlistTrackTimestamps.putIfAbsent(pid, () => <String, int>{});
+    final removedTs =
+        meta.playlistRemovedTracks.putIfAbsent(pid, () => <String, int>{});
     if (deleted) {
-      meta.playlistRemovedTracks[pid]![tKey] = nowMs;
+      removedTs[tKey] = nowMs;
     } else {
-      meta.playlistTrackTimestamps[pid]![tKey] = nowMs;
-      meta.playlistRemovedTracks[pid]!.remove(tKey);
+      trackTs[tKey] = nowMs;
+      removedTs.remove(tKey);
     }
     await settingsDao.setSetting(
       cloudSyncMetaSettingKey,

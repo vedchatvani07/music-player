@@ -19,13 +19,13 @@ export function SleepTimerModal() {
   const {
     isActive,
     mode,
+    remainingMs,
     totalSeconds,
-    remainingSeconds,
     isFadingOut,
     isModalOpen,
-    startTimer,
-    startEndOfSongTimer,
-    addTime,
+    startTimed,
+    startEndOfTrack,
+    extendFiveMinutes,
     cancelTimer,
     setIsModalOpen,
   } = useSleepTimerStore();
@@ -43,12 +43,13 @@ export function SleepTimerModal() {
   }
 
   const remainingSongSec = Math.max(0, Math.round(duration - currentTime));
+  const remainingSeconds = Math.max(0, Math.ceil(remainingMs / 1000));
 
   const handleStartCustom = (e: React.FormEvent) => {
     e.preventDefault();
     const val = parseInt(customMins, 10);
     if (!isNaN(val) && val > 0) {
-      startTimer(val);
+      startTimed(val);
       setCustomMins('');
     }
   };
@@ -146,7 +147,7 @@ export function SleepTimerModal() {
                       {formatTime(remainingSeconds)}
                     </span>
                     <span className="text-[11px] font-medium text-zinc-400 mt-0.5">
-                      {mode === 'end-of-song' ? 'End of song' : 'remaining'}
+                      {mode === 'endOfTrack' ? 'End of Track' : 'remaining'}
                     </span>
                     {isFadingOut && (
                       <span className="text-[10px] font-bold text-amber-300 mt-1 animate-pulse flex items-center gap-1">
@@ -159,16 +160,10 @@ export function SleepTimerModal() {
                 {/* Quick Extend Buttons */}
                 <div className="flex items-center gap-2">
                   <button
-                    onClick={() => addTime(5)}
+                    onClick={() => extendFiveMinutes()}
                     className="flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white transition-all hover:scale-105 active:scale-95"
                   >
                     <Plus className="w-3.5 h-3.5" /> 5 min
-                  </button>
-                  <button
-                    onClick={() => addTime(15)}
-                    className="flex items-center gap-1 px-3.5 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-xs font-semibold text-white transition-all hover:scale-105 active:scale-95"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> 15 min
                   </button>
                   <button
                     onClick={cancelTimer}
@@ -179,7 +174,7 @@ export function SleepTimerModal() {
                 </div>
 
                 <p className="text-[11px] text-zinc-400">
-                  Audio gently ramps down to zero in the last 15 seconds to prevent jarring awakenings.
+                  Audio gently ramps down to zero in the last 25 seconds. Transitions are suppressed to prevent waking you.
                 </p>
               </div>
             ) : (
@@ -189,7 +184,7 @@ export function SleepTimerModal() {
                   {[15, 30, 45, 60].map((mins) => (
                     <button
                       key={mins}
-                      onClick={() => startTimer(mins)}
+                      onClick={() => startTimed(mins)}
                       className="p-3.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-left transition-all hover:scale-[1.02] active:scale-[0.98] group"
                     >
                       <div className="flex items-center justify-between">
@@ -208,7 +203,7 @@ export function SleepTimerModal() {
                 {/* End of Current Song Option */}
                 {currentTrack && remainingSongSec > 5 && (
                   <button
-                    onClick={() => startEndOfSongTimer(remainingSongSec)}
+                                          onClick={() => startEndOfTrack(remainingSongSec)}
                     className="w-full p-3.5 rounded-2xl bg-primary/10 hover:bg-primary/15 border border-primary/30 flex items-center justify-between text-left transition-all hover:scale-[1.01] active:scale-[0.99] group"
                   >
                     <div className="flex items-center gap-3">

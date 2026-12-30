@@ -40,6 +40,10 @@ import {
   sqliteSetPlaylistTracks,
   markLocalCollabEnded,
   recordActiveCollabPlaylist,
+  hasActiveCollab,
+  saveLocalCollabMeta,
+  markLocalCollabEndedMeta,
+  collabPillLabel,
   type CollabPlaylistDetails,
 } from '@melo/ui';
 import { useParams, useRouter } from '../../../../packages/ui/src/shims/navigation';
@@ -339,6 +343,14 @@ export function PlaylistDetailPage() {
       toast.error(res.error || 'Could not enable collaboration.');
       return;
     }
+    recordActiveCollabPlaylist(playlistId);
+    saveLocalCollabMeta({
+      playlistId,
+      status: (res.data.playlist.status as any) ?? 'active',
+      memberCount: Math.max(1, res.data.members?.length || 1),
+      name: res.data.playlist.name || playlist.name,
+      updatedAt: Date.now(),
+    });
     setCollabDetails(res.data);
     setIsCollabManageOpen(true);
     toast.success(`Collaborative invite ready: ${res.data.playlist.inviteCode}`);
@@ -453,11 +465,11 @@ export function PlaylistDetailPage() {
             <span className="text-xs font-bold uppercase tracking-widest text-primary">
               {isDynamic ? 'Smart Playlist' : collabDetails ? 'Collaborative Playlist' : 'Custom Playlist'}
             </span>
-            {collabDetails && (
-              <span className="px-2.5 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/30 text-cyan-200 text-[11px] font-bold inline-flex items-center gap-1">
+            {collabDetails && hasActiveCollab({ collabId: collabDetails.playlist.id, status: collabDetails.playlist.status }) && (
+              <span className="px-2.5 py-0.5 rounded-full bg-white/[0.06] border border-white/10 text-white/65 text-[11px] font-semibold inline-flex items-center gap-1">
                 <Users className="w-3 h-3" />
-                <span>Collab · {collabDetails.members.length}</span>
-                {collabDetails.playlist.isLocked && <Lock className="w-3 h-3 text-amber-300 ml-0.5" />}
+                <span>{collabPillLabel(collabDetails.members?.length || 1)}</span>
+                {collabDetails.playlist.isLocked && <Lock className="w-3 h-3 text-white/50 ml-0.5" />}
               </span>
             )}
           </div>
@@ -884,10 +896,23 @@ export function PlaylistDetailPage() {
         onClose={() => setIsCollabManageOpen(false)}
         details={collabDetails}
         currentUserId={currentAuthUser?.id}
-        onUpdated={(next) => setCollabDetails(next)}
+        onUpdated={(next) => {
+          setCollabDetails(next);
+          if (next) {
+            recordActiveCollabPlaylist(playlistId);
+            saveLocalCollabMeta({
+              playlistId,
+              status: (next.playlist.status as any) ?? 'active',
+              memberCount: Math.max(1, next.members?.length || 1),
+              name: next.playlist.name,
+              updatedAt: Date.now(),
+            });
+          }
+        }}
         onEnded={() => {
           setCollabDetails(null);
           markLocalCollabEnded(playlistId);
+          markLocalCollabEndedMeta(playlistId, playlist?.name);
           queryClient.invalidateQueries({ queryKey: ['playlist', playlistId] });
           queryClient.invalidateQueries({ queryKey: ['playlists'] });
         }}

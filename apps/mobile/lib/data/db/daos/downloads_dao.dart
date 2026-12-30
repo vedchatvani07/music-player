@@ -25,8 +25,8 @@ class DownloadsDao extends DatabaseAccessor<AppDatabase>
     with _$DownloadsDaoMixin {
   DownloadsDao(super.db);
 
-  Future<void> upsertDownload(DownloadItem item) {
-    return into(downloads).insertOnConflictUpdate(
+  Future<void> upsertDownload(DownloadItem item) async {
+    await into(downloads).insertOnConflictUpdate(
       DownloadsCompanion(
         trackId: Value(item.trackId),
         filePath: Value(item.filePath),
@@ -38,6 +38,53 @@ class DownloadsDao extends DatabaseAccessor<AppDatabase>
         downloadedAt: Value(item.downloadedAt),
       ),
     );
+    if (item.artworkPath != null && item.artworkPath!.isNotEmpty) {
+      await _syncLocalCoverColumn(item.trackId, item.artworkPath);
+    }
+  }
+
+  /// Inserts or updates a batch of download rows in ONE atomic SQLite
+  /// transaction so queuing 50–500 playlist tracks completes in milliseconds.
+  Future<void> upsertDownloadsBatch(List<DownloadItem> items) async {
+    if (items.isEmpty) return;
+    await batch((b) {
+      for (final item in items) {
+        b.insert(
+          downloads,
+          DownloadsCompanion(
+            trackId: Value(item.trackId),
+            filePath: Value(item.filePath),
+            artworkPath: Value(item.artworkPath),
+            format: Value(item.format),
+            sizeBytes: Value(item.sizeBytes),
+            status: Value(item.status.name),
+            progress: Value(item.progress),
+            downloadedAt: Value(item.downloadedAt),
+          ),
+          mode: InsertMode.insertOrReplace,
+        );
+      }
+    });
+  }
+
+  Future<void> _syncLocalCoverColumn(String trackId, String? coverPath) async {
+    try {
+      await attachedDatabase.customStatement(
+        'UPDATE downloads SET local_cover_path = ? WHERE track_id = ?;',
+        [coverPath, trackId],
+      );
+    } catch (_) {}
+  }
+
+  Future<void> updateLocalCoverPath(String trackId, String? coverPath) async {
+    await (update(downloads)..where((d) => d.trackId.equals(trackId))).write(
+      DownloadsCompanion(artworkPath: Value(coverPath)),
+    );
+    await _syncLocalCoverColumn(trackId, coverPath);
+  }
+
+  Future<int> deleteAllDownloads() {
+    return delete(downloads).go();
   }
 
   Future<void> updateProgress({

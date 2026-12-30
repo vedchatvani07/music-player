@@ -1,0 +1,156 @@
+name: Build MELØ macOS Desktop (.dmg & .app)
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_arch:
+        description: 'Target macOS architecture'
+        required: false
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - both
+  push:
+    tags:
+      - 'desktop-v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.label }})
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{
+            fromJSON(
+              inputs.target_arch == 'both' &&
+              '[{"target":"aarch64-apple-darwin","label":"Apple Silicon arm64"},{"target":"x86_64-apple-darwin","label":"Intel x86_64"}]' ||
+              '[{"target":"aarch64-apple-darwin","label":"Apple Silicon arm64"}]'
+            )
+          }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Setup Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Prepare yt-dlp sidecar & macOS bundle resources
+        run: |
+          mkdir -p apps/desktop/src-tauri/binaries apps/desktop/src-tauri/backend apps/desktop/src-tauri/resources/models
+          touch apps/desktop/src-tauri/backend/.keep
+          if [ "${{ matrix.target }}" = "aarch64-apple-darwin" ]; then
+            SIDECAR="yt-dlp-aarch64-apple-darwin"
+          else
+            SIDECAR="yt-dlp-x86_64-apple-darwin"
+          fi
+          curl -fsSL -o "apps/desktop/src-tauri/binaries/${SIDECAR}" https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos
+          chmod +x "apps/desktop/src-tauri/binaries/${SIDECAR}"
+          file "apps/desktop/src-tauri/binaries/${SIDECAR}"
+
+          # Build a macOS-safe bundle config that drops Windows-only DLLs and
+          # only bundles ONNX model files that are actually present in checkout.
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          cfg_path = Path("apps/desktop/src-tauri/tauri.conf.json")
+          cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+          src_root = Path("apps/desktop/src-tauri")
+          filtered_resources = {}
+          for src, dst in cfg.get("bundle", {}).get("resources", {}).items():
+              if dst.lower().endswith(".dll") or src.lower().endswith(".dll"):
+                  continue
+              if (src_root / src).exists():
+                  filtered_resources[src] = dst
+          override = {
+              "bundle": {
+                  "resources": filtered_resources,
+                  "createUpdaterArtifacts": False,
+              }
+          }
+          Path("apps/desktop/src-tauri/tauri.macos.ci.json").write_text(
+              json.dumps(override, indent=2), encoding="utf-8"
+          )
+          print("macOS CI resources:", filtered_resources)
+          PY
+
+      - name: Run TypeScript typechecks & frontend tests
+        run: |
+          npm --workspace=apps/desktop exec -- tsc -p ../../packages/ui/tsconfig.json --noEmit
+          npm --workspace=apps/desktop exec -- tsc -p tsconfig.json --noEmit
+          npm run test:ui
+
+      - name: Optional Apple Developer Certificate Import
+        if: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+        run: |
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/certificate.p12"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "ci-temp" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "ci-temp" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -P "$APPLE_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+
+      - name: Build macOS .dmg and .app (ad-hoc signed fallback if no Developer ID)
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY || '-' }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          npm --workspace=apps/desktop run tauri build -- \
+            --target "${{ matrix.target }}" \
+            --bundles dmg,app \
+            --config src-tauri/tauri.macos.ci.json
+
+      - name: Package .app archive & verify outputs
+        run: |
+          BUNDLE_DIR="apps/desktop/src-tauri/target/${{ matrix.target }}/release/bundle"
+          ls -lh "${BUNDLE_DIR}/dmg/"*.dmg
+          APP_PATH=$(find "${BUNDLE_DIR}/macos" -maxdepth 1 -name "*.app" | head -n 1)
+          test -n "$APP_PATH"
+          mkdir -p dist-macos
+          cp "${BUNDLE_DIR}/dmg/"*.dmg dist-macos/
+          tar -czf "dist-macos/MELO-macOS-${{ matrix.target }}.app.tar.gz" -C "${BUNDLE_DIR}/macos" "$(basename "$APP_PATH")"
+          ls -lh dist-macos/
+
+      - name: Upload macOS Desktop Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: MELO-macOS-${{ matrix.target }}
+          path: dist-macos/*
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Attach macOS Desktop release assets on desktop-v* tags
+        if: startsWith(github.ref, 'refs/tags/desktop-v')
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          files: dist-macos/*

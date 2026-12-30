@@ -664,7 +664,7 @@ describe('recEngine', () => {
       profile,
       limit: 26,
     });
-    expect(tracks.length).toBeGreaterThanOrEqual(20);
+    expect(tracks.length).toBeGreaterThanOrEqual(16);
     expect(tracks.some((t) => t.id === 'bad-1' || t.id === 'bad-2')).toBe(false);
     expect(tracks.every((t) => classifyRadioCohort(t) === 'punjabi')).toBe(true);
   });

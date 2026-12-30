@@ -1,6 +1,7 @@
 import { Track } from '../../store/usePlayerStore';
 import { getCachedAudioBlobUrl } from '../audioCache';
 import { hasUnwantedVersionWord } from './DirectMusicProvider';
+import { useOfflineModeStore } from '../../store/useOfflineModeStore';
 
 export interface StreamResolutionResult {
   streamUrl: string;
@@ -10,6 +11,7 @@ export interface StreamResolutionResult {
 }
 
 const directStreamCache = new Map<string, { url: string; timestamp: number }>();
+const GOOGLEVIDEO_URL_TTL_MS = 15 * 60 * 1000;
 
 export type ProviderTier = 'jiosaavn' | 'ytdlp' | 'soundcloud';
 
@@ -58,6 +60,12 @@ export class ProviderCircuitBreaker {
 
   public static recordSuccess(tier: ProviderTier): void {
     this.states[tier] = { failures: 0, cooldownUntil: 0, isHalfOpenProbe: false };
+  }
+
+  public static clearCooldowns(): void {
+    (Object.keys(this.states) as ProviderTier[]).forEach((tier) => {
+      this.states[tier] = { failures: 0, cooldownUntil: 0, isHalfOpenProbe: false };
+    });
   }
 
   public static recordFailure(tier: ProviderTier): void {
@@ -333,6 +341,19 @@ export class YoutubeStreamProvider {
     this.evictStream(track);
   }
 
+  /** Self-healing transport reset: evicts cached URLs/cooldowns and drops stale requests. */
+  public static resetNetworkTransport(): void {
+    this.memoryCache.clear();
+    directStreamCache.clear();
+    this.inFlightResolutions.clear();
+    ProviderCircuitBreaker.clearCooldowns();
+    if (typeof window !== 'undefined' && Boolean((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__)) {
+      import('@tauri-apps/api/core').then(({ invoke }) => {
+        invoke('evict_resolve_cache', { target: '*' }).catch(() => {});
+      }).catch(() => {});
+    }
+  }
+
   /**
    * Evicts a track from all memory caches and Rust resolution cache
    */
@@ -441,7 +462,7 @@ export class YoutubeStreamProvider {
       for (const cid of idCandidates) {
         if (this.memoryCache.has(cid)) {
           const cached = this.memoryCache.get(cid)!;
-          if (Date.now() - cached.timestamp < 30 * 60 * 1000) {
+          if (Date.now() - cached.timestamp < GOOGLEVIDEO_URL_TTL_MS) {
             if (!isTauri || !cached.url.includes('googlevideo.com')) {
               return {
                 streamUrl: cached.url,
@@ -781,7 +802,7 @@ export class YoutubeStreamProvider {
         for (const cid of idCandidates) {
           if (this.memoryCache.has(cid)) {
             const cached = this.memoryCache.get(cid)!;
-            if (Date.now() - cached.timestamp < 25 * 60 * 1000) {
+            if (Date.now() - cached.timestamp < GOOGLEVIDEO_URL_TTL_MS) {
               if (!isTauri || !cached.url.includes('googlevideo.com')) {
                 console.log('[MELO Stream] Returning memory cached stream in 0ms:', cached.url.slice(0, 60));
                 return {
@@ -872,7 +893,7 @@ export class YoutubeStreamProvider {
     // 0. High-speed In-Memory Cache (< 1ms instant stream return if fresh < 25 min)
     if (!options?.forceRefresh) {
       const memCached = this.memoryCache.get(trackId);
-      if (memCached && Date.now() - memCached.timestamp < 25 * 60 * 1000) {
+      if (memCached && Date.now() - memCached.timestamp < GOOGLEVIDEO_URL_TTL_MS) {
         return {
           streamUrl: memCached.url,
           source: 'local-daemon',
@@ -892,6 +913,10 @@ export class YoutubeStreamProvider {
     } catch {}
 
     // 2. Direct 320kbps CDN Resolution (Decentralized Serverless First - 100% Standalone)
+    if (useOfflineModeStore.getState().effectiveOfflineMode) {
+      return null;
+    }
+
     let direct: StreamResolutionResult | null = null;
     try {
       direct = await this.resolveDirectStream(track, options);

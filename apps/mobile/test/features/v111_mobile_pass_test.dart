@@ -244,8 +244,8 @@ void main() {
             sameAlbumConsecutive: true,
           ),
         );
-        expect(osmosisPlan.useCrossfade, isTrue);
-        expect(osmosisPlan.overlapMs, greaterThan(0));
+        expect(osmosisPlan.useCrossfade, isFalse);
+        expect(osmosisPlan.reason, OsmosisPlanReason.doNoHarmSameAlbum);
 
         final timedPlan = OsmosisTransitionEngine.analyze(
           const OsmosisAnalysisInput(
@@ -256,8 +256,8 @@ void main() {
             sameAlbumConsecutive: true,
           ),
         );
-        expect(timedPlan.useCrossfade, isTrue);
-        expect(timedPlan.overlapMs, 6000);
+        expect(timedPlan.useCrossfade, isFalse);
+        expect(timedPlan.reason, OsmosisPlanReason.doNoHarmSameAlbum);
       },
     );
 

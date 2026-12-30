@@ -174,7 +174,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 3;
+  int get schemaVersion => 4;
 
   Future<void> _ensureTableColumns(
     String table,
@@ -194,6 +194,9 @@ class AppDatabase extends _$AppDatabase {
   }
 
   Future<void> _ensureGuardedExtendedColumns() async {
+    await _ensureTableColumns('downloads', const <String, String>{
+      'local_cover_path': 'TEXT',
+    });
     await _ensureTableColumns('playlists', const <String, String>{
       'last_played_at': 'INTEGER',
       'collab_id': 'TEXT',
@@ -215,7 +218,114 @@ class AppDatabase extends _$AppDatabase {
       'was_skipped': 'INTEGER DEFAULT 0',
       'play_source': "TEXT DEFAULT 'library'",
       'is_offline': 'INTEGER DEFAULT 0',
+      'skip_position_ms': 'INTEGER',
+      'source_context': "TEXT DEFAULT 'other'",
+      'release_year': 'INTEGER',
     });
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS release_year_cache (
+        entity_key TEXT NOT NULL PRIMARY KEY,
+        release_year INTEGER,
+        checked_at_ms INTEGER NOT NULL
+      );
+    ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS offline_lyrics (
+        track_id TEXT PRIMARY KEY,
+        normalized_key TEXT,
+        synced_lrc TEXT,
+        plain_lyrics TEXT,
+        source TEXT,
+        updated_at INTEGER
+      );
+    ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS discovery_dismissed (
+        track_id TEXT PRIMARY KEY,
+        normalized_key TEXT NOT NULL,
+        artist_name TEXT,
+        reason TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+    ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS discovery_artist_languages (
+        artist_key TEXT PRIMARY KEY,
+        hindi_count INTEGER DEFAULT 0,
+        hinglish_count INTEGER DEFAULT 0,
+        english_count INTEGER DEFAULT 0,
+        punjabi_count INTEGER DEFAULT 0,
+        instrumental_count INTEGER DEFAULT 0,
+        is_bilingual INTEGER DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
+    ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS weekly_fresh_crate (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        profile_key TEXT NOT NULL,
+        track_json TEXT NOT NULL,
+        reason_tag TEXT NOT NULL,
+        position INTEGER NOT NULL,
+        generated_at INTEGER NOT NULL
+      );
+    ''');
+    await customStatement('''
+      CREATE TABLE IF NOT EXISTS solstice_profiles (
+        track_key TEXT PRIMARY KEY,
+        bpm REAL NOT NULL,
+        camelot_code TEXT,
+        profile_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+    ''');
+  }
+
+  /// Looks up a cached Solstice acoustic profile JSON payload by canonical track key.
+  Future<String?> getSolsticeProfileJson(String trackKey) async {
+    final clean = trackKey.trim();
+    if (clean.isEmpty) return null;
+    try {
+      final rows = await customSelect(
+        'SELECT profile_json FROM solstice_profiles WHERE track_key = ? LIMIT 1',
+        variables: <Variable<Object>>[Variable.withString(clean)],
+      ).get();
+      if (rows.isEmpty) return null;
+      return rows.first.read<String>('profile_json');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Persists a Solstice acoustic profile JSON payload and caps the table at
+  /// the [maxEntries] most recently updated tracks.
+  Future<void> upsertSolsticeProfile({
+    required String trackKey,
+    required double bpm,
+    String? camelotCode,
+    required String profileJson,
+    int maxEntries = 500,
+  }) async {
+    final clean = trackKey.trim();
+    if (clean.isEmpty || profileJson.isEmpty) return;
+    try {
+      final nowMs = DateTime.now().millisecondsSinceEpoch;
+      await customStatement(
+        'INSERT OR REPLACE INTO solstice_profiles '
+        '(track_key, bpm, camelot_code, profile_json, updated_at) '
+        'VALUES (?, ?, ?, ?, ?)',
+        <Object?>[clean, bpm, camelotCode, profileJson, nowMs],
+      );
+      if (maxEntries > 0) {
+        await customStatement(
+          'DELETE FROM solstice_profiles WHERE track_key NOT IN ('
+          'SELECT track_key FROM solstice_profiles '
+          'ORDER BY updated_at DESC LIMIT ?'
+          ')',
+          <Object?>[maxEntries],
+        );
+      }
+    } catch (_) {}
   }
 
   Future<void> _ensureNegativeFeedbackTables() async {

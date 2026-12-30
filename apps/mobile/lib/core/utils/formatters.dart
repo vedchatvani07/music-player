@@ -59,10 +59,13 @@ abstract final class MeloFormatters {
   }
 
   /// Builds a clean `<Sanitized Artist> - <Sanitized Title>.<ext>` filename.
+  /// When [videoId] is supplied the filename is portable across reinstalls:
+  /// `<Artist> - <Title> [<videoId>].<ext>`.
   static String buildHumanReadableAudioFileName({
     required String artist,
     required String title,
     required String ext,
+    String? videoId,
     int? duplicateIndex,
   }) {
     final cleanArtist = sanitizeHumanFileComponent(
@@ -76,8 +79,21 @@ abstract final class MeloFormatters {
       maxLength: 75,
     );
     var stem = '$cleanArtist - $cleanTitle';
-    if (stem.length > 140) {
-      stem = stem.substring(0, 140).trimRight();
+    final cleanVideoId = videoId?.trim() ?? '';
+    final hasVideoId = RegExp(
+      r'^[A-Za-z0-9_-]{6,32}$',
+    ).hasMatch(cleanVideoId);
+    if (hasVideoId) {
+      stem = '$stem [$cleanVideoId]';
+    }
+    if (stem.length > 160) {
+      if (hasVideoId) {
+        // Keep the trailing `[videoId]` intact while clamping the title part.
+        final suffix = ' [$cleanVideoId]';
+        stem = '${stem.substring(0, 160 - suffix.length).trimRight()}$suffix';
+      } else {
+        stem = stem.substring(0, 140).trimRight();
+      }
     }
     if (duplicateIndex != null && duplicateIndex > 1) {
       stem = '$stem ($duplicateIndex)';

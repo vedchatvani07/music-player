@@ -782,6 +782,8 @@ export const LivingCoverCanvas: React.FC<LivingCoverCanvasProps> = ({
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
+      // Pause heavy shader work while the Queue panel is open
+      if (typeof document !== 'undefined' && document.documentElement.dataset.queuePanel === 'open') return;
 
       if (typeof document !== 'undefined' && document.hidden) {
         lastTs = now;

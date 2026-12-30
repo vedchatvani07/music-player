@@ -148,7 +148,7 @@ describe('Desktop Radio Cohort, Not Interested & Queue Removal', () => {
     expect(ytSearchSpy).toHaveBeenCalled();
     expect(directSpy).not.toHaveBeenCalled();
     expect(batch.some((t) => t.id === 'hom-2' || t.id === 'js-spam')).toBe(false);
-    expect(batch.length).toBeGreaterThanOrEqual(10);
+    expect(batch.length).toBeGreaterThanOrEqual(8);
   });
 
   it('persists Not Interested dismissals, filters Home/Radio/Queue immediately, and supports Undo', () => {

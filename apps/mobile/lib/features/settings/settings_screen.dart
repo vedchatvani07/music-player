@@ -4,12 +4,21 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../../audio/audio_output_profiles.dart';
 import '../../audio/audio_providers.dart';
+import '../../audio/solstice_engine.dart';
+import '../../core/audio/audio_output_capabilities.dart';
+import '../../core/system/battery_optimization_controller.dart';
 import '../../core/audio/audio_source_preference.dart';
+import '../../core/audio/osmosis_transition_engine.dart';
 import '../../core/constants/app_constants.dart';
+import '../../data/providers/lossless_addon_provider.dart';
+import '../../data/providers/opensubsonic_provider.dart';
 import '../../core/services/app_update_service.dart';
 import '../../core/sync/cloud_sync_models.dart';
+import '../../core/system/device_health_monitor.dart';
 import '../../core/theme/oled_tokens.dart';
+import '../insights/listening_insights_screen.dart';
 import '../legal/privacy_policy_screen.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/username_formatter.dart';
@@ -20,6 +29,7 @@ import '../lyrics/lyric_style_id.dart';
 import '../lyrics/lyric_style_picker.dart';
 import '../onboarding/onboarding_screen.dart';
 import '../player/audio_effects_sheet.dart';
+import '../player/transition_mode_sheet.dart';
 import '../sync/cloud_sync_sheet.dart';
 import '../visualizer/living_cover/living_cover_backdrop_prefs.dart';
 import 'app_font_controller.dart';
@@ -51,21 +61,46 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _encryptEnabled = true;
   bool _sponsorSkipEnabled = true;
   bool _hasCustomSource = false;
+  bool _losslessCapableHardwareOnly = true;
+  AudioOutputCapabilities? _outputCapabilities;
   String _wifiQuality = 'High';
   String _cellularQuality = 'High';
   String _downloadQuality = 'High';
-  int _streamCacheMaxMb = 500;
+  int _streamCacheMaxMb = 200;
   int _downloadsSizeBytes = 0;
   int _streamCacheSizeBytes = 0;
 
   bool _busy = false;
   bool _loadingBackups = false;
+  static const MethodChannel _systemChannel = MethodChannel(
+    'com.melo.mobile/system',
+  );
+
+  Future<void> _openBatterySettings() async {
+    HapticFeedback.selectionClick();
+    try {
+      final ok = await _systemChannel.invokeMethod<bool>(
+        'openBatterySettings',
+      );
+      if (ok == true) return;
+    } catch (_) {}
+    _showNotice('Open app settings and allow unrestricted battery use.');
+  }
   List<BackupFolderSummary>? _discoveredBackups;
 
   final TextEditingController _addonController = TextEditingController();
+  final TextEditingController _subPrimaryController = TextEditingController();
+  final TextEditingController _subAltController = TextEditingController();
+  final TextEditingController _subUserController = TextEditingController();
+  final TextEditingController _subPassController = TextEditingController();
   final TextEditingController _usernameController = TextEditingController();
+  List<LosslessAddonEntry> _addons = const <LosslessAddonEntry>[];
+  String? _checkingAddonId;
   bool _checkingAddon = false;
   String? _addonStatus;
+  bool _subEnabled = false;
+  bool _checkingSubsonic = false;
+  String? _subsonicStatus;
 
   @override
   void initState() {
@@ -76,6 +111,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void dispose() {
     _addonController.dispose();
+    _subPrimaryController.dispose();
+    _subAltController.dispose();
+    _subUserController.dispose();
+    _subPassController.dispose();
     _usernameController.dispose();
     super.dispose();
   }
@@ -106,7 +145,19 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _loadState() async {
     final cache = ref.read(cacheManagerProvider);
     final settings = ref.read(settingsDaoProvider);
-    final addonUrl = await settings.getExternalAddonUrl();
+    final addonSvc = ref.read(losslessAddonProvider);
+    final subSvc = ref.read(openSubsonicProvider);
+    final hwGate = ref.read(losslessHardwareGateProvider);
+
+    final legacyExplicit = await settings.getSetting(
+      AppConstants.settingExternalAddonUrl,
+    );
+    final addons = await addonSvc.loadAddonsWithLegacyMigration(
+      legacySavedUrl: legacyExplicit,
+    );
+    final subConfig = await subSvc.loadConfig();
+    final hwGateEnabled = await hwGate.isHardwareGateEnabled();
+    final hwCaps = await hwGate.getCapabilities();
     final savedUsername = await settings.getSetting(AppConstants.settingUsername);
     final hasCustom = await settings.hasConfiguredCustomSource();
     final encrypt = await cache.isEncryptDownloadsEnabled().catchError((_) => true);
@@ -128,7 +179,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
     final cacheCap = await settings.getIntSetting(
       AppConstants.settingStreamCacheMaxMb,
-      defaultValue: 500,
+      defaultValue: 200,
     );
 
     if (!mounted) return;
@@ -140,16 +191,23 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _encryptEnabled = encrypt;
       _sponsorSkipEnabled = sponsorSkip;
       _hasCustomSource = hasCustom;
+      _losslessCapableHardwareOnly = hwGateEnabled;
+      _outputCapabilities = hwCaps;
+      _addons = addons;
+      _subEnabled = subConfig.enabled;
+      _subPrimaryController.text = subConfig.primaryUrl;
+      _subAltController.text = subConfig.alternateUrl;
+      _subUserController.text = subConfig.username;
+      _subPassController.text = subConfig.password;
       _wifiQuality = wifiQ;
       _cellularQuality = cellQ;
       _downloadQuality = dlQ;
       _streamCacheMaxMb = AppConstants.streamCacheCapOptionsMb.contains(cacheCap)
           ? cacheCap
-          : 500;
-      _addonController.text = addonUrl;
-      if (addonUrl.isEmpty) {
-        _addonStatus = AppConstants.copyStatusOff;
-      }
+          : 200;
+      _addonStatus = addons.isEmpty
+          ? AppConstants.copyStatusOff
+          : '${addons.where((a) => a.enabled).length} active';
     });
 
     try {
@@ -302,21 +360,51 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _streamCacheSizeBytes = scSize;
       _busy = false;
     });
-    _showNotice('Stream cache cleared');
+    _showNotice('Audio cache cleared');
+  }
+
+  Future<void> _scanAndRestoreDownloads() async {
+    if (_busy) return;
+    HapticFeedback.selectionClick();
+    setState(() => _busy = true);
+    try {
+      final result = await ref
+          .read(cacheManagerProvider)
+          .scanAndRestoreDownloadsFolder();
+      final updatedBytes = await ref
+          .read(cacheManagerProvider)
+          .getOfflineVaultSizeBytes();
+      if (!mounted) return;
+      setState(() {
+        _downloadsSizeBytes = updatedBytes;
+        _busy = false;
+      });
+      _showNotice(
+        'Restored ${result.restored} offline tracks (${result.alreadyInLibrary} already in library)',
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _busy = false);
+      _showNotice('Unable to scan the downloads folder right now');
+    }
   }
 
   Future<void> _confirmAndClearDownloads() async {
+    final summary = ref.read(downloadsStorageSummaryProvider).valueOrNull;
+    final count = summary?.count ?? 0;
+    final totalBytes = summary?.totalBytes ?? _downloadsSizeBytes;
+    final sizeLabel = MeloFormatters.formatBytes(totalBytes);
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) {
         return AlertDialog(
           backgroundColor: OledTokens.obsidianSurface,
           title: const Text(
-            'Remove all offline downloads?',
+            'Delete All Downloads?',
             style: OledTokens.sectionHeader,
           ),
-          content: const Text(
-            'Saved songs and offline artwork will be cleared from this device.',
+          content: Text(
+            'Delete all $count downloaded songs ($sizeLabel)? Your playlists and liked songs will remain intact.',
             style: OledTokens.trackSubtitle,
           ),
           actions: [
@@ -330,7 +418,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 backgroundColor: OledTokens.statusDanger,
                 foregroundColor: Colors.white,
               ),
-              child: const Text(AppConstants.copyClearOfflineCache),
+              child: const Text('Delete All Downloads'),
             ),
           ],
         );
@@ -340,6 +428,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
     setState(() => _busy = true);
     await ref.read(cacheManagerProvider).clearOfflineVault();
+    ref.invalidate(downloadsStorageSummaryProvider);
     final updatedBytes = await ref
         .read(cacheManagerProvider)
         .getOfflineVaultSizeBytes();
@@ -348,7 +437,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       _downloadsSizeBytes = updatedBytes;
       _busy = false;
     });
-    _showNotice('Offline downloads cleared');
+    _showNotice('All downloads deleted');
   }
 
   Future<void> _showEditUsernameDialog() async {
@@ -406,46 +495,170 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _showNotice(clean.isEmpty ? 'Username cleared' : 'Saved as $clean');
   }
 
-  Future<void> _saveAndCheckAddon() async {
-    final raw = _addonController.text.trim();
+  Future<void> _toggleLosslessHardwareGate(bool value) async {
+    HapticFeedback.selectionClick();
+    setState(() => _losslessCapableHardwareOnly = value);
+    await ref.read(losslessHardwareGateProvider).setHardwareGateEnabled(value);
+  }
+
+  Future<void> _addAndCheckAddon() async {
+    final normalized = LosslessAddonProvider.normalizeBaseUrl(
+      _addonController.text,
+    );
     FocusScope.of(context).unfocus();
-    setState(() => _checkingAddon = true);
-
-    final settings = ref.read(settingsDaoProvider);
-    final addon = ref.read(losslessAddonProvider);
-    await settings.setExternalAddonUrl(raw);
-    addon.clearCache();
-
-    final persisted = await settings.getExternalAddonUrl();
-    final hasCustom = await settings.hasConfiguredCustomSource();
-    if (!mounted) return;
-    _addonController.text = persisted;
-
-    if (persisted.isEmpty) {
-      if (ref.read(audioSourceControllerProvider) ==
-          AudioSourcePreference.custom) {
-        unawaited(
-          ref
-              .read(audioSourceControllerProvider.notifier)
-              .setPreferredSource(AudioSourcePreference.auto),
-        );
-      }
-      setState(() {
-        _hasCustomSource = hasCustom;
-        _checkingAddon = false;
-        _addonStatus = AppConstants.copyStatusOff;
-      });
+    if (normalized == null) {
+      _showNotice('Enter a valid http:// or https:// address');
       return;
     }
+    if (_addons.any((a) => a.url == normalized)) {
+      _showNotice('Addon already added');
+      return;
+    }
+    setState(() => _checkingAddon = true);
 
-    final manifest = await addon.validateConnection(persisted);
+    final addonSvc = ref.read(losslessAddonProvider);
+    addonSvc.clearCache();
+    final manifest = await addonSvc.validateConnection(normalized);
+    final newEntry = LosslessAddonEntry(
+      id: 'addon_${DateTime.now().millisecondsSinceEpoch}',
+      url: normalized,
+      name: manifest?.name.isNotEmpty == true
+          ? manifest!.name
+          : (Uri.tryParse(normalized)?.host ?? 'Lossless Addon'),
+      enabled: !(manifest?.requiresBitchordAuth ?? false),
+      priority: _addons.length,
+      requiresBitchordAuth: manifest?.requiresBitchordAuth ?? false,
+      lastNotice: manifest?.errorNotice ??
+          (manifest == null ? 'Could not reach /manifest.json (saved anyway)' : null),
+    );
+    final nextList = [..._addons, newEntry];
+    await addonSvc.saveAddons(nextList);
+    final hasCustom = await ref.read(settingsDaoProvider).hasConfiguredCustomSource();
+    if (!mounted) return;
+    _addonController.clear();
+    setState(() {
+      _addons = nextList;
+      _hasCustomSource = hasCustom;
+      _checkingAddon = false;
+      _addonStatus = '${nextList.where((a) => a.enabled).length} active';
+    });
+  }
+
+  Future<void> _checkAddonHealth(LosslessAddonEntry entry) async {
+    setState(() => _checkingAddonId = entry.id);
+    final addonSvc = ref.read(losslessAddonProvider);
+    addonSvc.clearCache();
+    final manifest = await addonSvc.validateConnection(entry.url);
+    final updated = entry.copyWith(
+      name: manifest?.name.isNotEmpty == true ? manifest!.name : entry.name,
+      requiresBitchordAuth: manifest?.requiresBitchordAuth ?? false,
+      enabled: (manifest?.requiresBitchordAuth ?? false) ? false : entry.enabled,
+      lastNotice: manifest == null
+          ? 'Unavailable'
+          : (manifest.requiresBitchordAuth
+                ? LosslessAddonProvider.bitchordAuthNotice
+                : 'Healthy${manifest.version != null ? ' · v${manifest.version}' : ''}'),
+    );
+    final nextList = _addons
+        .map((a) => a.id == entry.id ? updated : a)
+        .toList(growable: false);
+    await addonSvc.saveAddons(nextList);
+    final hasCustom = await ref.read(settingsDaoProvider).hasConfiguredCustomSource();
+    if (!mounted) return;
+    setState(() {
+      _addons = nextList;
+      _hasCustomSource = hasCustom;
+      _checkingAddonId = null;
+    });
+  }
+
+  Future<void> _toggleAddonEnabled(LosslessAddonEntry entry, bool enabled) async {
+    HapticFeedback.selectionClick();
+    final updated = entry.copyWith(enabled: enabled);
+    final nextList = _addons
+        .map((a) => a.id == entry.id ? updated : a)
+        .toList(growable: false);
+    await ref.read(losslessAddonProvider).saveAddons(nextList);
+    final hasCustom = await ref.read(settingsDaoProvider).hasConfiguredCustomSource();
+    if (!mounted) return;
+    setState(() {
+      _addons = nextList;
+      _hasCustomSource = hasCustom;
+      _addonStatus = '${nextList.where((a) => a.enabled).length} active';
+    });
+  }
+
+  Future<void> _moveAddonPriority(int index, int delta) async {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= _addons.length ||
+        target < 0 ||
+        target >= _addons.length) {
+      return;
+    }
+    HapticFeedback.selectionClick();
+    final mutable = List<LosslessAddonEntry>.from(_addons);
+    final moved = mutable.removeAt(index);
+    mutable.insert(target, moved);
+    final reindexed = <LosslessAddonEntry>[
+      for (var i = 0; i < mutable.length; i++) mutable[i].copyWith(priority: i),
+    ];
+    await ref.read(losslessAddonProvider).saveAddons(reindexed);
+    if (!mounted) return;
+    setState(() => _addons = reindexed);
+  }
+
+  Future<void> _removeAddon(LosslessAddonEntry entry) async {
+    HapticFeedback.selectionClick();
+    final remaining = _addons
+        .where((a) => a.id != entry.id)
+        .toList(growable: false);
+    final reindexed = <LosslessAddonEntry>[
+      for (var i = 0; i < remaining.length; i++)
+        remaining[i].copyWith(priority: i),
+    ];
+    await ref.read(losslessAddonProvider).saveAddons(reindexed);
+    final hasCustom = await ref.read(settingsDaoProvider).hasConfiguredCustomSource();
+    if (!mounted) return;
+    setState(() {
+      _addons = reindexed;
+      _hasCustomSource = hasCustom;
+      _addonStatus = reindexed.isEmpty
+          ? AppConstants.copyStatusOff
+          : '${reindexed.where((a) => a.enabled).length} active';
+    });
+  }
+
+  Future<void> _saveOpenSubsonicConfig({bool testAfterSave = false}) async {
+    FocusScope.of(context).unfocus();
+    final config = OpenSubsonicConfig(
+      primaryUrl: _subPrimaryController.text.trim(),
+      alternateUrl: _subAltController.text.trim(),
+      username: _subUserController.text.trim(),
+      password: _subPassController.text,
+      enabled: _subEnabled,
+    );
+    final subSvc = ref.read(openSubsonicProvider);
+    await subSvc.saveConfig(config);
+    final hasCustom = await ref.read(settingsDaoProvider).hasConfiguredCustomSource();
     if (!mounted) return;
     setState(() {
       _hasCustomSource = hasCustom;
-      _checkingAddon = false;
-      _addonStatus = manifest != null
-          ? AppConstants.copyStatusConnected
-          : AppConstants.copyStatusUnavailable;
+      if (testAfterSave) {
+        _checkingSubsonic = true;
+      } else {
+        _subsonicStatus = config.isConfigured ? 'Saved' : 'Off';
+      }
+    });
+    if (!testAfterSave) return;
+
+    final res = await subSvc.testConnection(config);
+    if (!mounted) return;
+    setState(() {
+      _checkingSubsonic = false;
+      _subsonicStatus = res.ok
+          ? 'Connected (${Uri.tryParse(res.connectedUrl ?? '')?.host ?? 'server'})'
+          : (res.error ?? 'Connection failed');
     });
   }
 
@@ -459,10 +672,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final npBackdropCtrl = ref.read(nowPlayingBackdropModeProvider.notifier);
     final cinemaBg = ref.watch(cinemaBackdropModeProvider);
     final cinemaBgCtrl = ref.read(cinemaBackdropModeProvider.notifier);
+    final unifiedSummary =
+        ref.watch(downloadsStorageSummaryProvider).valueOrNull;
     final downloads =
         ref.watch(downloadsListProvider).valueOrNull ?? const <DownloadItem>[];
-    final savedCount =
+    final savedCount = unifiedSummary?.count ??
         downloads.where((d) => d.status == DownloadStatus.completed).length;
+    final savedBytes = unifiedSummary?.totalBytes ?? _downloadsSizeBytes;
 
     return Scaffold(
       key: const Key('settings_screen'),
@@ -550,6 +766,47 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       onTap: () => unawaited(_showEditUsernameDialog()),
                     ),
                   ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        ListTile(
+                          key: const Key('settings_listening_insights_tile'),
+                          leading: Container(
+                            width: 36,
+                            height: 36,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.08),
+                              borderRadius: BorderRadius.circular(11),
+                              border: Border.all(color: OledTheme.hairlineColor),
+                            ),
+                            child: const Icon(
+                              Icons.insights_rounded,
+                              size: 19,
+                              color: Colors.white,
+                            ),
+                          ),
+                          title: const Text(
+                            'Listening Insights',
+                            style: OledTokens.trackTitle,
+                          ),
+                          subtitle: const Text(
+                            'Deep local stats about your listening',
+                            style: OledTokens.microLabel,
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            color: OledTokens.textSecondary,
+                          ),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            unawaited(
+                              Navigator.of(context, rootNavigator: true).push(
+                                MaterialPageRoute<void>(
+                                  builder: (_) =>
+                                      const ListeningInsightsScreen(),
+                                ),
+                              ),
+                            );
+                          },
+                        ),
                         Divider(height: 1, color: OledTheme.hairlineColor),
                         Consumer(
                           builder: (context, pRef, _) {
@@ -951,6 +1208,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                         ),
                         Divider(height: 1, color: OledTheme.hairlineColor),
+                        SwitchListTile(
+                          key: const Key('settings_lossless_hardware_gate_switch'),
+                          value: _losslessCapableHardwareOnly,
+                          onChanged: _toggleLosslessHardwareGate,
+                          activeThumbColor: OledTokens.oledBlack,
+                          activeTrackColor: Colors.white,
+                          title: const Text(
+                            'Lossless Only on Capable Hardware',
+                            style: OledTokens.trackTitle,
+                          ),
+                          subtitle: Text(
+                            _outputCapabilities == null
+                                ? 'Skip heavy lossless streams on standard Bluetooth speakers'
+                                : 'Active output: ${_outputCapabilities!.displayLabel}',
+                            style: OledTokens.microLabel,
+                          ),
+                        ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
                         ListTile(
                           key: const Key('settings_audio_effects_tile'),
                           leading: const Icon(
@@ -972,6 +1247,255 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           onTap: () {
                             HapticFeedback.selectionClick();
                             unawaited(showAudioEffectsSheet(context));
+                          },
+                        ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        Consumer(
+                          builder: (context, trRef, _) {
+                            final tPrefs = trRef.watch(
+                              transitionControllerProvider,
+                            );
+                            final tCtrl = trRef.read(
+                              transitionControllerProvider.notifier,
+                            );
+                            return Padding(
+                              key: const Key('settings_transition_mode_section'),
+                              padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
+                                    children: [
+                                      const Icon(
+                                        Icons.auto_awesome_rounded,
+                                        color: Colors.white,
+                                        size: 20,
+                                      ),
+                                      const SizedBox(width: 12),
+                                      Expanded(
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            const Text(
+                                              'Track Transitions',
+                                              style: OledTokens.trackTitle,
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              tPrefs.mode.subtitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: OledTokens.microLabel.copyWith(
+                                                color: OledTokens.textSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                      if (tPrefs.mode == TransitionMode.timed)
+                                        TextButton(
+                                          onPressed: () {
+                                            HapticFeedback.selectionClick();
+                                            unawaited(
+                                              showTransitionModeSheet(context),
+                                            );
+                                          },
+                                          style: TextButton.styleFrom(
+                                            foregroundColor: Colors.white,
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 8,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '${tPrefs.clampedTimedSeconds}s',
+                                            style: OledTokens.microLabel.copyWith(
+                                              color: Colors.white,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    runSpacing: 8,
+                                    children: [
+                                      for (final mode in TransitionMode.values)
+                                        ChoiceChip(
+                                          key: Key(
+                                            'settings_transition_pill_${mode.name}',
+                                          ),
+                                          label: Text(mode.shortLabel),
+                                          selected: tPrefs.mode == mode,
+                                          selectedColor: Colors.white,
+                                          backgroundColor: Colors.white
+                                              .withValues(alpha: 0.08),
+                                          labelStyle: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                            color: tPrefs.mode == mode
+                                                ? OledTokens.oledBlack
+                                                : Colors.white,
+                                          ),
+                                          side: BorderSide(
+                                            color: Colors.white.withValues(
+                                              alpha: tPrefs.mode == mode
+                                                  ? 0.45
+                                                  : 0.14,
+                                            ),
+                                          ),
+                                          showCheckmark: false,
+                                          onSelected: (_) {
+                                            HapticFeedback.selectionClick();
+                                            unawaited(tCtrl.setMode(mode));
+                                          },
+                                        ),
+                                    ],
+                                  ),
+                                  if (tPrefs.mode == TransitionMode.solstice) ...[
+                                    const SizedBox(height: 8),
+                                    Text(
+                                      (trRef
+                                                  .watch(solsticeStatusProvider)
+                                                  .valueOrNull ??
+                                              const SolsticeTransitionStatus.analyzing())
+                                          .displayLabel,
+                                      key: const Key(
+                                        'settings_solstice_status_readout',
+                                      ),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: OledTokens.microLabel.copyWith(
+                                        color: Colors.white.withValues(
+                                          alpha: 0.72,
+                                        ),
+                                        letterSpacing: 0.35,
+                                        fontFeatures: const [
+                                          FontFeature.tabularFigures(),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(height: 12),
+                                    Builder(
+                                      builder: (context) {
+                                        final dataPolicy = trRef.watch(
+                                          solsticeOnlineDataPolicyProvider,
+                                        );
+                                        final policyCtrl = trRef.read(
+                                          solsticeOnlineDataPolicyProvider
+                                              .notifier,
+                                        );
+                                        return Row(
+                                          children: [
+                                            const Expanded(
+                                              child: Text(
+                                                'Solstice Mobile Data',
+                                                style: OledTokens.trackSubtitle,
+                                              ),
+                                            ),
+                                            ChoiceChip(
+                                              key: const Key(
+                                                'settings_solstice_data_policy_always',
+                                              ),
+                                              label: Text(
+                                                SolsticeOnlineDataPolicy
+                                                    .always.label,
+                                              ),
+                                              selected:
+                                                  dataPolicy ==
+                                                  SolsticeOnlineDataPolicy
+                                                      .always,
+                                              selectedColor: Colors.white,
+                                              backgroundColor: Colors.white
+                                                  .withValues(alpha: 0.08),
+                                              labelStyle: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color:
+                                                    dataPolicy ==
+                                                        SolsticeOnlineDataPolicy
+                                                            .always
+                                                    ? OledTokens.oledBlack
+                                                    : Colors.white,
+                                              ),
+                                              side: BorderSide(
+                                                color: Colors.white.withValues(
+                                                  alpha:
+                                                      dataPolicy ==
+                                                          SolsticeOnlineDataPolicy
+                                                              .always
+                                                      ? 0.45
+                                                      : 0.14,
+                                                ),
+                                              ),
+                                              showCheckmark: false,
+                                              onSelected: (_) {
+                                                HapticFeedback.selectionClick();
+                                                unawaited(
+                                                  policyCtrl.setPolicy(
+                                                    SolsticeOnlineDataPolicy
+                                                        .always,
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                            const SizedBox(width: 8),
+                                            ChoiceChip(
+                                              key: const Key(
+                                                'settings_solstice_data_policy_wifi',
+                                              ),
+                                              label: Text(
+                                                SolsticeOnlineDataPolicy
+                                                    .wifiOnly.label,
+                                              ),
+                                              selected:
+                                                  dataPolicy ==
+                                                  SolsticeOnlineDataPolicy
+                                                      .wifiOnly,
+                                              selectedColor: Colors.white,
+                                              backgroundColor: Colors.white
+                                                  .withValues(alpha: 0.08),
+                                              labelStyle: TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color:
+                                                    dataPolicy ==
+                                                        SolsticeOnlineDataPolicy
+                                                            .wifiOnly
+                                                    ? OledTokens.oledBlack
+                                                    : Colors.white,
+                                              ),
+                                              side: BorderSide(
+                                                color: Colors.white.withValues(
+                                                  alpha:
+                                                      dataPolicy ==
+                                                          SolsticeOnlineDataPolicy
+                                                              .wifiOnly
+                                                      ? 0.45
+                                                      : 0.14,
+                                                ),
+                                              ),
+                                              showCheckmark: false,
+                                              onSelected: (_) {
+                                                HapticFeedback.selectionClick();
+                                                unawaited(
+                                                  policyCtrl.setPolicy(
+                                                    SolsticeOnlineDataPolicy
+                                                        .wifiOnly,
+                                                  ),
+                                                );
+                                              },
+                                            ),
+                                          ],
+                                        );
+                                      },
+                                    ),
+                                  ],
+                                ],
+                              ),
+                            );
                           },
                         ),
                         Divider(height: 1, color: OledTheme.hairlineColor),
@@ -1035,6 +1559,29 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                             );
                           },
+                        ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        ListTile(
+                          key: const Key(
+                            'settings_background_playback_reliability_tile',
+                          ),
+                          leading: const Icon(
+                            Icons.battery_saver_outlined,
+                            color: Colors.white,
+                          ),
+                          title: const Text(
+                            'Background Playback Reliability',
+                            style: OledTokens.trackTitle,
+                          ),
+                          subtitle: const Text(
+                            'Allow unrestricted battery use if Android stops music with the screen off',
+                            style: OledTokens.microLabel,
+                          ),
+                          trailing: const Icon(
+                            Icons.chevron_right_rounded,
+                            color: OledTokens.textSecondary,
+                          ),
+                          onTap: _openBatterySettings,
                         ),
                       ],
                     ),
@@ -1359,6 +1906,122 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                   const SizedBox(height: 24),
 
+                  // 4B. BATTERY & BACKGROUND PLAYBACK
+                  const _SectionHeading(title: 'Battery & Background Playback'),
+                  const SizedBox(height: 10),
+                  Consumer(
+                    builder: (context, pwrRef, _) {
+                      final pwr = pwrRef.watch(powerStateProvider);
+                      final pwrCtrl = pwrRef.read(powerStateProvider.notifier);
+                      final unrestricted = pwr.isIgnoringBatteryOptimizations;
+                      return _GroupCard(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            ListTile(
+                              key: const Key('settings_battery_opt_tile'),
+                              leading: Icon(
+                                unrestricted
+                                    ? Icons.verified_user_outlined
+                                    : Icons.battery_alert_outlined,
+                                color: Colors.white,
+                              ),
+                              title: Text(
+                                unrestricted
+                                    ? 'Background Playback · Unrestricted'
+                                    : 'Background Playback Restricted',
+                                style: OledTokens.trackTitle,
+                              ),
+                              subtitle: Text(
+                                unrestricted
+                                    ? 'MELØ can keep playing smoothly with your screen off.'
+                                    : 'Android may pause music or close MELØ in the background. Set battery mode to Unrestricted.',
+                                style: OledTokens.microLabel,
+                              ),
+                              trailing: unrestricted
+                                  ? null
+                                  : TextButton(
+                                      key: const Key(
+                                        'settings_allow_unrestricted_btn',
+                                      ),
+                                      onPressed: () async {
+                                        HapticFeedback.selectionClick();
+                                        await pwrCtrl
+                                            .requestIgnoreBatteryOptimizations();
+                                      },
+                                      child: const Text('Allow Unrestricted'),
+                                    ),
+                            ),
+                            if (pwr.isXiaomiHyperOs) ...[
+                              Divider(
+                                height: 1,
+                                color: OledTheme.hairlineColor,
+                              ),
+                              ListTile(
+                                key: const Key('settings_hyperos_battery_tile'),
+                                leading: const Icon(
+                                  Icons.tune_rounded,
+                                  color: Colors.white70,
+                                ),
+                                title: const Text(
+                                  'HyperOS Autostart & Battery Saver',
+                                  style: OledTokens.trackTitle,
+                                ),
+                                subtitle: const Text(
+                                  'Set Battery Saver to No restrictions to stop background kills',
+                                  style: OledTokens.microLabel,
+                                ),
+                                trailing: const Icon(
+                                  Icons.chevron_right_rounded,
+                                  color: OledTokens.textSecondary,
+                                ),
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  unawaited(
+                                    pwrCtrl.openOemBackgroundSettings(),
+                                  );
+                                },
+                              ),
+                            ],
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: 24),
+
+                  // 4C. AUDIO OUTPUT SOUND PROFILES
+                  Consumer(
+                    builder: (context, outRef, _) {
+                      final outState = outRef.watch(audioOutputProfileProvider);
+                      final outCtrl =
+                          outRef.read(audioOutputProfileProvider.notifier);
+                      return _GroupCard(
+                        child: SwitchListTile(
+                          key: const Key('settings_auto_sound_profiles_switch'),
+                          value: outState.autoSoundProfilesEnabled,
+                          activeThumbColor: OledTokens.oledBlack,
+                          activeTrackColor: Colors.white,
+                          title: const Text(
+                            'Auto Sound Profiles',
+                            style: OledTokens.trackTitle,
+                          ),
+                          subtitle: Text(
+                            'Active: ${outState.output.deviceName} · ${outState.effectiveProfile.pillLabel}',
+                            style: OledTokens.microLabel,
+                          ),
+                          onChanged: (on) {
+                            HapticFeedback.selectionClick();
+                            unawaited(outCtrl.setAutoSoundProfilesEnabled(on));
+                          },
+                        ),
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: 24),
+
                   // 5. STORAGE & DOWNLOADS
                   const _SectionHeading(title: 'Storage & Downloads'),
                   const SizedBox(height: 10),
@@ -1372,12 +2035,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                '$savedCount songs saved · ${MeloFormatters.formatBytes(_downloadsSizeBytes)} used',
+                                '$savedCount songs saved · ${MeloFormatters.formatBytes(savedBytes)} used',
                                 style: OledTokens.trackTitle,
                               ),
                               const SizedBox(height: 4),
                               Text(
-                                'Stream cache · ${MeloFormatters.formatBytes(_streamCacheSizeBytes)} used',
+                                'Audio cache · ${MeloFormatters.formatBytes(_streamCacheSizeBytes)} / ${_streamCacheMaxMb <= 0 ? 'Off' : '$_streamCacheMaxMb MB'}',
+                                key: const Key('settings_audio_cache_usage'),
                                 style: OledTokens.microLabel,
                               ),
                               const SizedBox(height: 10),
@@ -1387,9 +2051,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 children: AppConstants.streamCacheCapOptionsMb
                                     .map((mb) {
                                       final selected = _streamCacheMaxMb == mb;
-                                      final label = mb >= 1024
-                                          ? '${mb ~/ 1024} GB'
-                                          : '$mb MB';
+                                      final label = mb <= 0 ? 'Off' : '$mb MB';
                                       return ChoiceChip(
                                         label: Text(label),
                                         selected: selected,
@@ -1420,6 +2082,44 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                             ],
                           ),
+                        ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        Consumer(
+                          builder: (context, offRef, _) {
+                            final isOffline = offRef.watch(
+                              downloadedOnlyModeProvider,
+                            );
+                            final autoOffline = offRef
+                                .watch(offlineModeProvider)
+                                .autoOfflineMode;
+                            return SwitchListTile(
+                              key: const Key('settings_offline_mode_switch'),
+                              value: isOffline,
+                              onChanged: (next) {
+                                HapticFeedback.selectionClick();
+                                offRef
+                                    .read(downloadedOnlyManualProvider.notifier)
+                                    .state = null;
+                                unawaited(
+                                  offRef
+                                      .read(offlineModeProvider.notifier)
+                                      .setManualOffline(next),
+                                );
+                              },
+                              activeThumbColor: OledTokens.oledBlack,
+                              activeTrackColor: Colors.white,
+                              title: const Text(
+                                'Offline Mode',
+                                style: OledTokens.trackTitle,
+                              ),
+                              subtitle: Text(
+                                autoOffline && isOffline
+                                    ? 'No internet detected · Showing downloaded tracks only'
+                                    : 'Play downloaded and local songs without network requests',
+                                style: OledTokens.microLabel,
+                              ),
+                            );
+                          },
                         ),
                         Divider(height: 1, color: OledTheme.hairlineColor),
                         SwitchListTile(
@@ -1496,27 +2196,54 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ],
                         Divider(height: 1, color: OledTheme.hairlineColor),
                         ListTile(
+                          key: const Key('settings_scan_restore_downloads_tile'),
+                          leading: const Icon(
+                            Icons.folder_copy_outlined,
+                            color: Colors.white,
+                          ),
+                          title: const Text(
+                            'Scan & Restore Downloads Folder',
+                            style: OledTokens.trackTitle,
+                          ),
+                          subtitle: const Text(
+                            'Restore portable offline files with zero network calls',
+                            style: OledTokens.microLabel,
+                          ),
+                          onTap: _busy ? null : _scanAndRestoreDownloads,
+                        ),
+                        Divider(height: 1, color: OledTheme.hairlineColor),
+                        ListTile(
+                          key: const Key('settings_clear_audio_cache_tile'),
                           leading: const Icon(
                             Icons.cleaning_services_outlined,
                             color: Colors.white70,
                           ),
                           title: const Text(
-                            'Clear Stream Cache',
+                            'Clear Audio Cache',
                             style: OledTokens.trackTitle,
+                          ),
+                          subtitle: const Text(
+                            'Deletes cached streams only. Downloads stay safe.',
+                            style: OledTokens.microLabel,
                           ),
                           onTap: _busy ? null : _clearStreamCache,
                         ),
                         Divider(height: 1, color: OledTheme.hairlineColor),
                         ListTile(
+                          key: const Key('settings_delete_all_downloads_tile'),
                           leading: const Icon(
                             Icons.delete_sweep_outlined,
                             color: OledTokens.statusDanger,
                           ),
                           title: Text(
-                            AppConstants.copyClearOfflineCache,
+                            'Delete All Downloads',
                             style: OledTokens.trackTitle.copyWith(
                               color: OledTokens.statusDanger,
                             ),
+                          ),
+                          subtitle: const Text(
+                            'Removes all saved songs & covers. Playlists stay intact.',
+                            style: OledTokens.microLabel,
                           ),
                           onTap: _busy ? null : _confirmAndClearDownloads,
                         ),
@@ -1526,11 +2253,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
                   const SizedBox(height: 24),
 
-                  // 5. EXTERNAL AUDIO SOURCE
-                  const _SectionHeading(title: AppConstants.copyExternalAudioSource),
+                  // 5. LOSSLESS ADDONS (MULTI-URL MANAGER) & OPENSUBSONIC SERVER
+                  const _SectionHeading(title: 'Lossless Addons'),
                   const SizedBox(height: 10),
                   _GroupCard(
                     child: Padding(
+                      key: const Key('settings_lossless_addons_card'),
                       padding: const EdgeInsets.all(14),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1539,7 +2267,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             children: [
                               const Expanded(
                                 child: Text(
-                                  AppConstants.copyExternalAudioSource,
+                                  'Lossless Addon Servers',
                                   style: OledTokens.trackTitle,
                                 ),
                               ),
@@ -1547,27 +2275,56 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 Text(
                                   _addonStatus!,
                                   style: OledTokens.microLabel.copyWith(
-                                    color:
-                                        _addonStatus ==
-                                            AppConstants.copyStatusConnected
-                                        ? OledTokens.statusSuccess
-                                        : OledTokens.textMuted,
+                                    color: OledTokens.textSecondary,
                                   ),
                                 ),
                             ],
                           ),
-                          const SizedBox(height: 10),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'Priority order for external lossless sources (path prefixes preserved)',
+                            style: OledTokens.microLabel,
+                          ),
+                          const SizedBox(height: 12),
+                          if (_addons.isNotEmpty) ...[
+                            for (var i = 0; i < _addons.length; i++) ...[
+                              _AddonListItem(
+                                entry: _addons[i],
+                                canMoveUp: i > 0,
+                                canMoveDown: i < _addons.length - 1,
+                                checking: _checkingAddonId == _addons[i].id,
+                                onToggle: (val) => unawaited(
+                                  _toggleAddonEnabled(_addons[i], val),
+                                ),
+                                onCheck: () =>
+                                    unawaited(_checkAddonHealth(_addons[i])),
+                                onMoveUp: () =>
+                                    unawaited(_moveAddonPriority(i, -1)),
+                                onMoveDown: () =>
+                                    unawaited(_moveAddonPriority(i, 1)),
+                                onDelete: () =>
+                                    unawaited(_removeAddon(_addons[i])),
+                              ),
+                              if (i < _addons.length - 1)
+                                Divider(
+                                  height: 14,
+                                  color: OledTheme.hairlineColor,
+                                ),
+                            ],
+                            const SizedBox(height: 12),
+                          ],
                           Row(
                             children: [
                               Expanded(
                                 child: TextField(
+                                  key: const Key('settings_addon_url_input'),
                                   controller: _addonController,
                                   style: OledTokens.trackSubtitle.copyWith(
                                     color: Colors.white,
                                   ),
                                   decoration: InputDecoration(
                                     hintText:
-                                        'Enter audio source address or leave empty',
+                                        'https://your-addon.example/s1',
                                     hintStyle: OledTokens.microLabel,
                                     filled: true,
                                     fillColor: OledTokens.obsidianSurface,
@@ -1575,19 +2332,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                     contentPadding: const EdgeInsets.symmetric(
                                       horizontal: 12,
                                       vertical: 10,
-                                    ),
-                                    suffixIcon: IconButton(
-                                      tooltip: 'Clear',
-                                      icon: const Icon(
-                                        Icons.close,
-                                        size: 18,
-                                        color: OledTokens.textSecondary,
-                                      ),
-                                      onPressed: () {
-                                        setState(() {
-                                          _addonController.clear();
-                                        });
-                                      },
                                     ),
                                     enabledBorder: OutlineInputBorder(
                                       borderRadius: BorderRadius.circular(12),
@@ -1606,9 +2350,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                               ),
                               const SizedBox(width: 8),
                               FilledButton(
+                                key: const Key('settings_addon_add_button'),
                                 onPressed: _checkingAddon
                                     ? null
-                                    : _saveAndCheckAddon,
+                                    : _addAndCheckAddon,
                                 style: FilledButton.styleFrom(
                                   backgroundColor: Colors.white,
                                   foregroundColor: OledTokens.oledBlack,
@@ -1622,9 +2367,117 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                           color: OledTokens.oledBlack,
                                         ),
                                       )
-                              : const Text('Save'),
+                                    : const Text('Add'),
                               ),
                             ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
+                  const SizedBox(height: 18),
+                  const _SectionHeading(title: 'Personal Music Server'),
+                  const SizedBox(height: 10),
+                  _GroupCard(
+                    child: Padding(
+                      key: const Key('settings_opensubsonic_card'),
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          SwitchListTile(
+                            key: const Key('settings_opensubsonic_toggle'),
+                            contentPadding: EdgeInsets.zero,
+                            value: _subEnabled,
+                            onChanged: (val) {
+                              HapticFeedback.selectionClick();
+                              setState(() => _subEnabled = val);
+                              unawaited(_saveOpenSubsonicConfig());
+                            },
+                            activeThumbColor: OledTokens.oledBlack,
+                            activeTrackColor: Colors.white,
+                            title: const Text(
+                              'OpenSubsonic Server',
+                              style: OledTokens.trackTitle,
+                            ),
+                            subtitle: Text(
+                              _subsonicStatus ??
+                                  'Navidrome, Jellyfin, or personal lossless bridge',
+                              style: OledTokens.microLabel,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          _SettingsInputField(
+                            key: const Key('settings_opensubsonic_primary_input'),
+                            controller: _subPrimaryController,
+                            hintText: 'Primary URL (e.g. http://192.168.1.50:4533)',
+                            onChanged: (_) =>
+                                unawaited(_saveOpenSubsonicConfig()),
+                          ),
+                          const SizedBox(height: 8),
+                          _SettingsInputField(
+                            key: const Key('settings_opensubsonic_alt_input'),
+                            controller: _subAltController,
+                            hintText:
+                                'Alternate URL (optional LAN / Tailscale failover)',
+                            onChanged: (_) =>
+                                unawaited(_saveOpenSubsonicConfig()),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _SettingsInputField(
+                                  key: const Key(
+                                    'settings_opensubsonic_user_input',
+                                  ),
+                                  controller: _subUserController,
+                                  hintText: 'Username',
+                                  onChanged: (_) =>
+                                      unawaited(_saveOpenSubsonicConfig()),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: _SettingsInputField(
+                                  key: const Key(
+                                    'settings_opensubsonic_pass_input',
+                                  ),
+                                  controller: _subPassController,
+                                  hintText: 'Password',
+                                  obscureText: true,
+                                  onChanged: (_) =>
+                                      unawaited(_saveOpenSubsonicConfig()),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 10),
+                          OutlinedButton(
+                            key: const Key('settings_opensubsonic_test_button'),
+                            onPressed: _checkingSubsonic
+                                ? null
+                                : () => unawaited(
+                                    _saveOpenSubsonicConfig(testAfterSave: true),
+                                  ),
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: Colors.white,
+                              side: BorderSide(color: OledTheme.hairlineColor),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                            ),
+                            child: _checkingSubsonic
+                                ? const SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Text('Test Connection'),
                           ),
                         ],
                       ),
@@ -1829,6 +2682,188 @@ class _SettingBadge extends StatelessWidget {
           fontWeight: FontWeight.w600,
         ),
       ),
+    );
+  }
+}
+
+class _SettingsInputField extends StatelessWidget {
+  const _SettingsInputField({
+    super.key,
+    required this.controller,
+    required this.hintText,
+    this.obscureText = false,
+    this.onChanged,
+  });
+
+  final TextEditingController controller;
+  final String hintText;
+  final bool obscureText;
+  final ValueChanged<String>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return TextField(
+      controller: controller,
+      obscureText: obscureText,
+      onChanged: onChanged,
+      style: OledTokens.trackSubtitle.copyWith(color: Colors.white),
+      decoration: InputDecoration(
+        hintText: hintText,
+        hintStyle: OledTokens.microLabel,
+        filled: true,
+        fillColor: OledTokens.obsidianSurface,
+        isDense: true,
+        contentPadding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 10,
+        ),
+        enabledBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide(color: OledTheme.hairlineColor),
+        ),
+        focusedBorder: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: const BorderSide(color: Colors.white),
+        ),
+      ),
+    );
+  }
+}
+
+class _AddonListItem extends StatelessWidget {
+  const _AddonListItem({
+    required this.entry,
+    required this.canMoveUp,
+    required this.canMoveDown,
+    required this.checking,
+    required this.onToggle,
+    required this.onCheck,
+    required this.onMoveUp,
+    required this.onMoveDown,
+    required this.onDelete,
+  });
+
+  final LosslessAddonEntry entry;
+  final bool canMoveUp;
+  final bool canMoveDown;
+  final bool checking;
+  final ValueChanged<bool> onToggle;
+  final VoidCallback onCheck;
+  final VoidCallback onMoveUp;
+  final VoidCallback onMoveDown;
+  final VoidCallback onDelete;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    entry.name.isEmpty ? entry.url : entry.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: OledTokens.trackTitle,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    entry.url,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: OledTokens.microLabel.copyWith(
+                      color: OledTokens.textMuted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Switch.adaptive(
+              value: entry.enabled && !entry.requiresBitchordAuth,
+              onChanged: entry.requiresBitchordAuth ? null : onToggle,
+              activeThumbColor: OledTokens.oledBlack,
+              activeTrackColor: Colors.white,
+            ),
+          ],
+        ),
+        if (entry.requiresBitchordAuth ||
+            (entry.lastNotice != null && entry.lastNotice!.isNotEmpty)) ...[
+          const SizedBox(height: 4),
+          Text(
+            entry.requiresBitchordAuth
+                ? LosslessAddonProvider.bitchordAuthNotice
+                : entry.lastNotice!,
+            style: OledTokens.microLabel.copyWith(
+              color: Colors.white.withValues(alpha: 0.72),
+            ),
+          ),
+        ],
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            OutlinedButton(
+              onPressed: checking ? null : onCheck,
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.white,
+                side: BorderSide(color: OledTheme.hairlineColor),
+                visualDensity: VisualDensity.compact,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 4,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              child: checking
+                  ? const SizedBox(
+                      width: 12,
+                      height: 12,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 1.8,
+                        color: Colors.white,
+                      ),
+                    )
+                  : const Text('Check', style: TextStyle(fontSize: 11.5)),
+            ),
+            const Spacer(),
+            IconButton(
+              tooltip: 'Move up',
+              visualDensity: VisualDensity.compact,
+              onPressed: canMoveUp ? onMoveUp : null,
+              icon: Icon(
+                Icons.arrow_upward_rounded,
+                size: 18,
+                color: canMoveUp ? Colors.white70 : OledTokens.textMuted,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Move down',
+              visualDensity: VisualDensity.compact,
+              onPressed: canMoveDown ? onMoveDown : null,
+              icon: Icon(
+                Icons.arrow_downward_rounded,
+                size: 18,
+                color: canMoveDown ? Colors.white70 : OledTokens.textMuted,
+              ),
+            ),
+            IconButton(
+              tooltip: 'Remove',
+              visualDensity: VisualDensity.compact,
+              onPressed: onDelete,
+              icon: const Icon(
+                Icons.delete_outline_rounded,
+                size: 18,
+                color: Colors.white54,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }

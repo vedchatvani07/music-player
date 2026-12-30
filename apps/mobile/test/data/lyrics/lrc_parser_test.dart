@@ -187,6 +187,9 @@ void main() {
       await db.tracksDao.upsertTrack(sampleTrack);
 
       final adapter = _MockLrcHttpAdapter((options) async {
+        if (!options.uri.host.contains('lrclib.net')) {
+          return ResponseBody.fromString('Not found', 404);
+        }
         expect(options.headers['User-Agent'], LrclibService.userAgentHeader);
         if (options.path.endsWith('/get')) {
           return ResponseBody.fromString(
@@ -230,7 +233,10 @@ void main() {
       expect(doc, isNotNull);
       expect(doc!.hasSyncedLyrics, isTrue);
       expect(doc.lines.first.text, 'I said ooh');
-      expect(adapter.callCount, 2);
+      expect(
+        adapter.requests.where((r) => r.uri.host == 'lrclib.net').length,
+        2,
+      );
 
       // Verify persisted into Drift LyricsCache
       final cached = await db.lyricsDao.getCachedLyrics(sampleTrack.id);

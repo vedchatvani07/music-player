@@ -26,11 +26,14 @@ import 'package:mobile/data/providers/audio_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
 import 'package:mobile/data/services/artist_album_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/spotify_import_service.dart';
 import 'package:mobile/screens/album_screen.dart';
 import 'package:mobile/screens/artist_screen.dart';
 import 'package:mobile/screens/search_screen.dart';
 import 'package:mobile/theme/oled_theme.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _EmptyAudioPlayer implements MeloAudioPlayer {
   final _events = StreamController<PlaybackEvent>.broadcast();
@@ -162,6 +165,12 @@ class _StubHtmlDioAdapter implements HttpClientAdapter {
                     'title': 'YouTube Horizon',
                     'subtitle': 'The Weeknd',
                     'duration': 210000,
+                  },
+                  {
+                    'uri': 'spotify:track:2SecondTrack00000000000',
+                    'title': 'JioSaavn Pulse',
+                    'subtitle': 'The Weeknd',
+                    'duration': 205000,
                   },
                 ],
               },
@@ -449,6 +458,8 @@ void main() {
   late CacheManager cache;
 
   setUp(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     db = AppDatabase(NativeDatabase.memory());
     final dio = Dio();
     tempRoot = await Directory.systemTemp.createTemp('melo_search_temp_');
@@ -579,6 +590,20 @@ void main() {
       currentLyricsProvider.overrideWith(
         (ref) => Future<LyricsDocument?>.value(null),
       ),
+      freshFindsProvider.overrideWith(
+        (ref) async => const FreshFindsStateResult(
+          tracks: [],
+          onboardingLanguages: ['English'],
+          languagePills: ['English'],
+          activeLanguage: 'English',
+          availableGenres: [FreshFindsGenre.mix],
+          activeGenre: FreshFindsGenre.mix,
+        ),
+      ),
+      newReleaseRadarProvider.overrideWith(
+        (ref) async => const <NewReleaseEntry>[],
+      ),
+      usernameProvider.overrideWith((ref) async => ''),
     ];
   }
 
@@ -661,6 +686,14 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(find.text('Paste a public playlist, album, or track link'), findsOneWidget);
+    for (var i = 0; i < 8; i++) {
+      if (find.text('Open Playlist').evaluate().isNotEmpty) break;
+      await tester.pump();
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 50)),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+    }
     expect(find.text('Open Playlist'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());

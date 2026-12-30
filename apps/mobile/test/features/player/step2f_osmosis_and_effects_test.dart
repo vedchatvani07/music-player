@@ -363,8 +363,9 @@ void main() {
           mode: TransitionMode.osmosis,
         ),
       );
-      expect(vocalClash.useCrossfade, isFalse);
+      expect(vocalClash.useCrossfade, isTrue);
       expect(vocalClash.reason, OsmosisPlanReason.doNoHarmVocalCollision);
+      expect(vocalClash.overlapMs, OsmosisTransitionEngine.shortClashFadeMs);
 
       final sameAlbum = OsmosisTransitionEngine.analyze(
         const OsmosisAnalysisInput(
@@ -379,8 +380,8 @@ void main() {
           sameAlbumConsecutive: true,
         ),
       );
-      expect(sameAlbum.useCrossfade, isTrue);
-      expect(sameAlbum.overlapMs, greaterThan(0));
+      expect(sameAlbum.useCrossfade, isFalse);
+      expect(sameAlbum.reason, OsmosisPlanReason.doNoHarmSameAlbum);
 
       final silencePlan = OsmosisTransitionEngine.analyze(
         const OsmosisAnalysisInput(
@@ -504,7 +505,10 @@ void main() {
       final dlPlain = await db.downloadsDao.getCompletedDownload(track1.id);
       expect(dlPlain, isNotNull);
       expect(dlPlain!.filePath.toLowerCase(), endsWith('.opus'));
-      expect(p.basename(dlPlain.filePath), 'The Weeknd - Blinding Lights.opus');
+      expect(
+        p.basename(dlPlain.filePath),
+        'The Weeknd - Blinding Lights [plain_1].opus',
+      );
       expect((await cache.getCachedFile(track1.id))?.path, dlPlain.filePath);
 
       // Verify previously encrypted .melo still resolves cleanly via MeloVaultServer!
@@ -666,18 +670,21 @@ void main() {
       expect(deckB.setSourceCalls, 1);
       expect(deckB.speed, closeTo(120.0 / 122.0, 0.005));
 
-      // Tick inside overlap threshold (< 4000ms remaining) -> triggers crossfade.
+      // Tick inside overlap threshold (< 4000ms remaining) -> triggers Early Handoff + crossfade.
       deckA.emitPosition(const Duration(seconds: 177));
       await Future<void>.delayed(const Duration(milliseconds: 120));
       expect(handler.isCrossfading, isTrue);
+      expect(handler.currentTrack?.id, 'yt:b');
       expect(deckB.playing, isTrue);
 
-      // Track A completes -> promotes deckB cleanly and restores 1.0x speed.
+      // Outgoing Deck A completing mid-fade is cleanly ignored without double-advancing.
       deckA.emitCompleted();
       await Future<void>.delayed(const Duration(milliseconds: 120));
-
-      expect(handler.isCrossfading, isFalse);
       expect(handler.currentTrack?.id, 'yt:b');
+
+      // Seeking or finishing overlap settles fade cleanly & restores base speed.
+      await handler.seek(const Duration(seconds: 1));
+      expect(handler.isCrossfading, isFalse);
       expect(deckB.speed, closeTo(1.0, 1e-6));
     });
 

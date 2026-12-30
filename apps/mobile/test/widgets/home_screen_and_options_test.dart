@@ -23,6 +23,8 @@ import 'package:mobile/data/models/download_item.dart';
 import 'package:mobile/data/models/lyric_models.dart';
 import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 
 class _EmptyAudioPlayer implements MeloAudioPlayer {
@@ -254,6 +256,20 @@ void main() {
         currentLyricsProvider.overrideWith(
           (ref) => Future<LyricsDocument?>.value(null),
         ),
+        freshFindsProvider.overrideWith(
+          (ref) async => const FreshFindsStateResult(
+            tracks: [],
+            onboardingLanguages: ['English'],
+            languagePills: ['English'],
+            activeLanguage: 'English',
+            availableGenres: [FreshFindsGenre.mix],
+            activeGenre: FreshFindsGenre.mix,
+          ),
+        ),
+        newReleaseRadarProvider.overrideWith(
+          (ref) async => const <NewReleaseEntry>[],
+        ),
+        usernameProvider.overrideWith((ref) async => ''),
       ],
       child: const MeloApp(),
     );
@@ -288,6 +304,12 @@ void main() {
       expect(find.text('HEAVY ROTATION'), findsOneWidget);
       expect(find.text('Play'), findsOneWidget);
       expect(find.text('Quick Resume'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.text('Top Picks for You'),
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
       expect(find.text('Top Picks for You'), findsOneWidget);
 
       await tester.scrollUntilVisible(

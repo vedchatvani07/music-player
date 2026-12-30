@@ -29,6 +29,8 @@ import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/audio_provider.dart';
 import 'package:mobile/data/providers/innertube_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/data/vault/melo_vault_crypto.dart';
 import 'package:mobile/features/lyrics/lyric_viewport.dart';
@@ -288,6 +290,7 @@ void main() {
             durationStreamProvider.overrideWith((ref) => Stream.value(const Duration(seconds: 215))),
             favoriteTrackIdsProvider.overrideWith((ref) => const <String>{}),
             completedDownloadIdsProvider.overrideWith((ref) => const <String>{}),
+            upgradedTrackArtworkProvider.overrideWith((ref, track) => null),
             currentExtractedPaletteProvider.overrideWith((ref) async => ExtractedPalette.monochrome),
           ],
           child: const MaterialApp(
@@ -306,14 +309,15 @@ void main() {
       expect(find.byType(BackdropFilter), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
         if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
         if (docsRoot.existsSync()) docsRoot.deleteSync(recursive: true);
       });
-      await tester.pump(const Duration(milliseconds: 50));
     });
   });
 
@@ -326,6 +330,7 @@ void main() {
       await tester.pumpWidget(
         ProviderScope(
           overrides: [
+            appDatabaseProvider.overrideWithValue(db),
             settingsDaoProvider.overrideWithValue(db.settingsDao),
             appFontControllerProvider.overrideWith((ref) => fontCtrl),
           ],
@@ -479,6 +484,7 @@ void main() {
             durationStreamProvider.overrideWith((ref) => Stream.value(const Duration(seconds: 215))),
             favoriteTrackIdsProvider.overrideWith((ref) => const <String>{}),
             completedDownloadIdsProvider.overrideWith((ref) => const <String>{}),
+            upgradedTrackArtworkProvider.overrideWith((ref, track) => null),
             currentExtractedPaletteProvider.overrideWith((ref) async => ExtractedPalette.monochrome),
             currentResolvedStreamProvider.overrideWith(
               (ref) => Stream.value(
@@ -511,14 +517,15 @@ void main() {
       expect(find.text('Gramophone'), findsNothing);
 
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 20));
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
         if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
         if (docsRoot.existsSync()) docsRoot.deleteSync(recursive: true);
       });
-      await tester.pump(const Duration(milliseconds: 50));
     });
 
     test('MeloAudioHandler.onTaskRemoved invokes stop cleanly', () async {
@@ -570,9 +577,9 @@ void main() {
       });
 
       await handler.playTrack(sampleTrack, enableAutoplayRadio: false);
-      expect(player.stopCalls, equals(0));
+      final stopsBeforeTaskRemoved = player.stopCalls;
       await handler.onTaskRemoved();
-      expect(player.stopCalls, greaterThanOrEqualTo(1));
+      expect(player.stopCalls, greaterThan(stopsBeforeTaskRemoved));
     });
   });
 
@@ -907,6 +914,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
@@ -988,6 +996,7 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
@@ -1063,8 +1072,23 @@ void main() {
             tracksDaoProvider.overrideWithValue(db.tracksDao),
             audioHandlerProvider.overrideWithValue(handler),
             homeFeedProvider.overrideWith((ref) async => feed),
+            freshFindsProvider.overrideWith(
+              (ref) async => const FreshFindsStateResult(
+                tracks: [],
+                onboardingLanguages: ['English'],
+                languagePills: ['English'],
+                activeLanguage: 'English',
+                availableGenres: [FreshFindsGenre.mix],
+                activeGenre: FreshFindsGenre.mix,
+              ),
+            ),
+            newReleaseRadarProvider.overrideWith(
+              (ref) async => const <NewReleaseEntry>[],
+            ),
             completedDownloadIdsProvider.overrideWith((ref) => const <String>{}),
             favoriteTrackIdsProvider.overrideWith((ref) => const <String>{}),
+            favoritesStreamProvider.overrideWith((ref) => Stream.value(const [])),
+            usernameProvider.overrideWith((ref) async => ''),
             currentExtractedPaletteProvider.overrideWith((ref) async => ExtractedPalette.monochrome),
           ],
           child: const MaterialApp(
@@ -1084,14 +1108,15 @@ void main() {
       expect(find.byKey(const Key('quick_picks_refresh_button')), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
         if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
         if (docsRoot.existsSync()) docsRoot.deleteSync(recursive: true);
       });
-      await tester.pump(const Duration(milliseconds: 50));
     });
 
     testWidgets('QueueSheetView shows Playing Radio badge & Autoplay Radio switch', (tester) async {
@@ -1173,14 +1198,15 @@ void main() {
       expect(find.text('Autoplay Radio'), findsOneWidget);
 
       await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
       await tester.runAsync(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 60));
         await handler.dispose();
         await db.close();
         dio.close(force: true);
         if (tempRoot.existsSync()) tempRoot.deleteSync(recursive: true);
         if (docsRoot.existsSync()) docsRoot.deleteSync(recursive: true);
       });
-      await tester.pump(const Duration(milliseconds: 50));
     });
 
     testWidgets('TrackOptionsSheet exposes Start Radio & Less like this with Undo', (tester) async {

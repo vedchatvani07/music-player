@@ -10,6 +10,7 @@ import {
   AlbumCard,
   usePlayerStore,
   Track,
+  useOfflineModeStore,
   useNavigationStore,
   warmupStandbyTrack,
   rememberAlbumMetadata,
@@ -44,6 +45,7 @@ import {
   TrendingUp,
   History,
   Radio,
+  WifiOff,
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 
@@ -81,6 +83,7 @@ export function SearchPage() {
   const suggestionsRef = useRef<HTMLDivElement>(null);
 
   const { setQueue } = usePlayerStore();
+  const effectiveOfflineMode = useOfflineModeStore((s) => s.effectiveOfflineMode);
   const { data: favoritesList } = useFavorites();
   const { data: playlistsList } = usePlaylists();
   const [recentHistory, setRecentHistory] = useState<Track[]>([]);
@@ -287,17 +290,19 @@ export function SearchPage() {
       setSelectedIndex(nextIdx);
 
       const entry = list[nextIdx];
-      if (entry?.kind === 'local') {
-        warmupStandbyTrack(entry.track, { isSoleStandby: true });
-      } else if (
-        entry?.kind === 'remote' &&
-        entry.suggestion.type !== 'query' &&
-        ((entry.suggestion as any).providerTrackId || (entry.suggestion as any).id)
-      ) {
-        warmupStandbyTrack({
-          ...entry.suggestion,
-          providerTrackId: (entry.suggestion as any).providerTrackId || (entry.suggestion as any).id,
-        } as any, { isSoleStandby: true });
+      if (!effectiveOfflineMode) {
+        if (entry?.kind === 'local') {
+          warmupStandbyTrack(entry.track, { isSoleStandby: true });
+        } else if (
+          entry?.kind === 'remote' &&
+          entry.suggestion.type !== 'query' &&
+          ((entry.suggestion as any).providerTrackId || (entry.suggestion as any).id)
+        ) {
+          warmupStandbyTrack({
+            ...entry.suggestion,
+            providerTrackId: (entry.suggestion as any).providerTrackId || (entry.suggestion as any).id,
+          } as any, { isSoleStandby: true });
+        }
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
@@ -419,6 +424,13 @@ export function SearchPage() {
           )}
         </div>
 
+        {effectiveOfflineMode && (
+          <div className="mt-2.5 inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/[0.06] border border-white/10 text-xs text-zinc-300">
+            <WifiOff className="w-3.5 h-3.5 text-zinc-300 shrink-0" />
+            <span>Offline · Showing matching downloaded and local tracks</span>
+          </div>
+        )}
+
         {/* Live Suggestions Dropdown (Up to 6 Autocomplete + 2 Local Library Matches) */}
         <AnimatePresence>
           {showSuggestions && combinedSuggestions.length > 0 && (
@@ -439,7 +451,9 @@ export function SearchPage() {
                       key={`local-${track.id}-${idx}`}
                       onMouseEnter={() => {
                         setSelectedIndex(idx);
-                        warmupStandbyTrack(track, { isSoleStandby: true });
+                        if (!effectiveOfflineMode) {
+                          warmupStandbyTrack(track, { isSoleStandby: true });
+                        }
                       }}
                       onClick={() => handleSelectDropdownItem(entry)}
                       className={`flex items-center justify-between px-3 py-2.5 rounded-xl cursor-pointer text-sm transition-all ${
@@ -466,7 +480,7 @@ export function SearchPage() {
                     key={`remote-${idx}`}
                     onMouseEnter={() => {
                       setSelectedIndex(idx);
-                      if (item.type !== 'query' && ((item as any).providerTrackId || (item as any).id)) {
+                      if (!effectiveOfflineMode && item.type !== 'query' && ((item as any).providerTrackId || (item as any).id)) {
                         warmupStandbyTrack({
                           ...item,
                           providerTrackId: (item as any).providerTrackId || (item as any).id,

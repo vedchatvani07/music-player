@@ -45,6 +45,20 @@ export interface LyricLine {
   endMs: number;
   words: LyricWord[];
   clusters: LyricWord[][];
+  /** Stacked backing-vocal / response sub-lines for this line. */
+  bg?: string[];
+  /** Duet alignment side (left = lead vocalist 1, right = vocalist 2). */
+  align?: 'left' | 'center' | 'right';
+  /** Raw vocal agent id from TTML ttm:agent. */
+  agent?: string;
+}
+
+export interface InstrumentalGap {
+  /** Index of the line before the gap (-1 for an intro gap). */
+  afterLineIndex: number;
+  startMs: number;
+  endMs: number;
+  durationMs: number;
 }
 
 export interface LyricTimeline {

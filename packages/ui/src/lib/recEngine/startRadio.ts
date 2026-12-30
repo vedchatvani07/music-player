@@ -1,6 +1,7 @@
 import { getTrackId, Track, usePlayerStore } from '../../store/usePlayerStore';
 import { useListenTogetherStore } from '../../store/useListenTogetherStore';
 import { fetchSeedCoherentRadioBatch } from '../../hooks/useAutoplay';
+import { filterRadioBatchForQueue } from '../radioDedup';
 import { toast } from 'sonner';
 
 /**
@@ -46,15 +47,23 @@ export async function startTrackRadio(seedTrack: Track): Promise<void> {
       limit: 18,
     });
     if (batch.length > 0 && usePlayerStore.getState().queueSource?.type === 'radio') {
+      const state = usePlayerStore.getState();
       const currentQueueIds = new Set(
-        usePlayerStore.getState().queue.map((t) => getTrackId(t)).filter(Boolean)
+        state.queue.map((t) => getTrackId(t)).filter(Boolean)
       );
       const unique = batch.filter((t) => {
         const id = getTrackId(t);
         return Boolean(id) && !currentQueueIds.has(id);
       });
-      if (unique.length > 0) {
-        usePlayerStore.getState().appendAutoplayTracks(unique);
+      const guarded = filterRadioBatchForQueue({
+        candidates: unique,
+        seedTrack,
+        currentTrack: state.currentTrack,
+        queuedTracks: state.queue,
+        limit: 18,
+      });
+      if (guarded.length > 0) {
+        state.appendAutoplayTracks(guarded);
       }
     }
   } catch (err) {

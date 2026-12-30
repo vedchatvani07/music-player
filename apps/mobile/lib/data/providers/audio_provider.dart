@@ -1,6 +1,90 @@
 import 'package:dio/dio.dart';
 
+import '../../core/utils/track_normalization.dart';
 import '../models/track.dart';
+
+/// Process-wide zero-I/O local audio index populated by `CacheManager` on
+/// startup and updated whenever downloads complete or are deleted.
+/// Maps both `trackId -> filePath` AND normalized `"title|primaryArtist" -> filePath`
+/// so cross-source playlist tracks hit local files in 0 ms without network calls.
+abstract final class LocalAudioIndex {
+  static Map<String, String> _byTrackId = const <String, String>{};
+  static Map<String, String> _byNormalizedKey = const <String, String>{};
+
+  static String normalizedKey(String? title, String? artist) =>
+      canonicalTrackLookupKey(title, artist);
+
+  static ({String trackId, String filePath})? lookupEntry(Track track) {
+    final direct = _byTrackId[track.id];
+    if (direct != null && direct.isNotEmpty) {
+      return (trackId: track.id, filePath: direct);
+    }
+    final key = normalizedKey(track.title, track.artist);
+    if (key.isNotEmpty) {
+      final normHit = _byNormalizedKey[key];
+      if (normHit != null && normHit.isNotEmpty) {
+        for (final entry in _byTrackId.entries) {
+          if (entry.value == normHit) {
+            return (trackId: entry.key, filePath: normHit);
+          }
+        }
+        return (trackId: track.id, filePath: normHit);
+      }
+    }
+    return null;
+  }
+
+  static String? lookup(Track track) => lookupEntry(track)?.filePath;
+
+  static String? lookupByTrackId(String? trackId) {
+    if (trackId == null || trackId.isEmpty) return null;
+    return _byTrackId[trackId];
+  }
+
+  static bool hasLocal(Track track) => lookup(track) != null;
+
+  static void replaceAll({
+    required Map<String, String> byTrackId,
+    Map<String, String> byNormalizedKey = const <String, String>{},
+  }) {
+    _byTrackId = Map<String, String>.unmodifiable(byTrackId);
+    _byNormalizedKey = Map<String, String>.unmodifiable(byNormalizedKey);
+  }
+
+  static void put(
+    String trackId,
+    String filePath, {
+    String? title,
+    String? artist,
+  }) {
+    if (trackId.isEmpty || filePath.isEmpty) return;
+    final nextIds = Map<String, String>.from(_byTrackId)..[trackId] = filePath;
+    _byTrackId = Map<String, String>.unmodifiable(nextIds);
+    final key = normalizedKey(title, artist);
+    if (key.isNotEmpty) {
+      final nextNorm = Map<String, String>.from(_byNormalizedKey)
+        ..[key] = filePath;
+      _byNormalizedKey = Map<String, String>.unmodifiable(nextNorm);
+    }
+  }
+
+  static void remove(String trackId, {String? title, String? artist}) {
+    if (!_byTrackId.containsKey(trackId)) return;
+    final removedPath = _byTrackId[trackId];
+    final nextIds = Map<String, String>.from(_byTrackId)..remove(trackId);
+    _byTrackId = Map<String, String>.unmodifiable(nextIds);
+    final key = normalizedKey(title, artist);
+    if (key.isNotEmpty && _byNormalizedKey[key] == removedPath) {
+      final nextNorm = Map<String, String>.from(_byNormalizedKey)..remove(key);
+      _byNormalizedKey = Map<String, String>.unmodifiable(nextNorm);
+    }
+  }
+
+  static void clear() {
+    _byTrackId = const <String, String>{};
+    _byNormalizedKey = const <String, String>{};
+  }
+}
 
 /// Pure Dart audio source provider contract for MELØ Mobile.
 abstract interface class AudioSourceProvider {
@@ -90,7 +174,7 @@ String normalizeMatchText(String text) {
         RegExp(r'\b(?:feat|ft)\b', caseSensitive: false),
         ' ',
       )
-      .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+      .replaceAll(RegExp(r'[^\p{L}\p{M}\p{N}\s]', unicode: true), ' ')
       .replaceAll(RegExp(r'\s+'), ' ')
       .trim();
 }

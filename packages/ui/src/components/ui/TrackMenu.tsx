@@ -46,6 +46,8 @@ interface TrackMenuProps {
   className?: string;
   triggerClassName?: string;
   onRemoveFromPlaylist?: () => void;
+  onWrongLanguage?: () => void;
+  onNotInterested?: () => void;
 }
 
 export const TrackMenu: React.FC<TrackMenuProps> = React.memo(({
@@ -53,6 +55,8 @@ export const TrackMenu: React.FC<TrackMenuProps> = React.memo(({
   className = '',
   triggerClassName = '',
   onRemoveFromPlaylist,
+  onWrongLanguage,
+  onNotInterested,
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -79,6 +83,8 @@ export const TrackMenu: React.FC<TrackMenuProps> = React.memo(({
           triggerRef={triggerRef}
           onClose={() => setIsOpen(false)}
           onRemoveFromPlaylist={onRemoveFromPlaylist}
+          onWrongLanguage={onWrongLanguage}
+          onNotInterested={onNotInterested}
         />
       )}
     </div>
@@ -90,11 +96,15 @@ function TrackMenuPortal({
   triggerRef,
   onClose,
   onRemoveFromPlaylist,
+  onWrongLanguage,
+  onNotInterested,
 }: {
   track: Track;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
   onClose: () => void;
   onRemoveFromPlaylist?: () => void;
+  onWrongLanguage?: () => void;
+  onNotInterested?: () => void;
 }) {
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -389,11 +399,26 @@ function TrackMenuPortal({
         <span>Add to Playlist</span>
       </button>
 
+      {onWrongLanguage && (
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onWrongLanguage();
+            onClose();
+          }}
+          className="flex items-center gap-2.5 w-full px-3 py-2 text-xs font-medium text-zinc-300 hover:text-white hover:bg-white/10 transition-colors text-left cursor-pointer"
+        >
+          <Ban className="w-3.5 h-3.5 text-zinc-400" />
+          <span>Wrong Language / Hide</span>
+        </button>
+      )}
+
       <button
         onClick={(e) => {
           e.stopPropagation();
           const { undo } = markTrackNotInterested(track);
           usePlayerStore.getState().dismissTrackFromQueue(track);
+          onNotInterested?.();
           onClose();
           toast('Removed from recommendations', {
             action: {

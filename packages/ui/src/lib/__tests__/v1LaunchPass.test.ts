@@ -116,12 +116,13 @@ describe('MELØ v1.0.0 Launch Pass — Canonical Sync, Wavelength Parity & Polic
     expect(hasAcceptedMeloPolicy()).toBe(true);
   });
 
-  it('renders Desktop SettingsModal with Playback Transitions Off, Fade, and Osmosis controls', () => {
+  it('renders Desktop SettingsModal with Playback Transitions Off, Crossfade, Osmosis, and Solstice controls', () => {
     usePlayerStore.setState({ transitionMode: 'osmosis', crossfadeDuration: 5 });
     const html = renderToStaticMarkup(React.createElement(PlaybackTransitionsCard));
     expect(html).toContain('Playback Transitions');
     expect(html).toContain('Osmosis');
-    expect(html).toContain('Fade');
+    expect(html).toContain('Crossfade');
+    expect(html).toContain('Solstice');
     expect(html).toContain('Off');
     expect(html).toContain('Target Overlap Window');
   });

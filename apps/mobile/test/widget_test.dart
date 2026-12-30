@@ -18,8 +18,11 @@ import 'package:mobile/data/models/download_item.dart';
 import 'package:mobile/data/models/track.dart';
 import 'package:mobile/data/providers/lossless_addon_provider.dart';
 import 'package:mobile/data/providers/stream_resolver.dart';
+import 'package:mobile/data/services/fresh_finds_service.dart';
+import 'package:mobile/data/services/new_release_radar_service.dart';
 import 'package:mobile/data/services/recommendation_service.dart';
 import 'package:mobile/data/vault/melo_vault_crypto.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class _OkManifestAdapter implements HttpClientAdapter {
   @override
@@ -46,6 +49,8 @@ void main() {
   late Directory docsRoot;
 
   setUp(() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    SharedPreferences.setMockInitialValues(<String, Object>{});
     tempRoot = await Directory.systemTemp.createTemp('melo_boot_tmp_');
     docsRoot = await Directory.systemTemp.createTemp('melo_boot_doc_');
   });
@@ -136,6 +141,20 @@ void main() {
                 discoveryFetcher: (_, _) async => const [],
               ),
             ),
+            freshFindsProvider.overrideWith(
+              (ref) async => const FreshFindsStateResult(
+                tracks: [],
+                onboardingLanguages: ['English'],
+                languagePills: ['English'],
+                activeLanguage: 'English',
+                availableGenres: [FreshFindsGenre.mix],
+                activeGenre: FreshFindsGenre.mix,
+              ),
+            ),
+            newReleaseRadarProvider.overrideWith(
+              (ref) async => const <NewReleaseEntry>[],
+            ),
+            usernameProvider.overrideWith((ref) async => ''),
           ],
           child: const MeloApp(),
         ),
@@ -163,7 +182,7 @@ void main() {
       await tester.pumpAndSettle();
 
       await tester.scrollUntilVisible(
-        find.byType(TextField),
+        find.byKey(const Key('settings_addon_url_input')),
         320.0,
         scrollable: find.descendant(
           of: find.byKey(const Key('settings_screen')),
@@ -172,34 +191,23 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text(AppConstants.copyExternalAudioSource), findsWidgets);
-      expect(find.text(AppConstants.defaultExternalAddonUrl), findsOneWidget);
+      expect(find.text('Lossless Addon Servers'), findsOneWidget);
 
-      // Save with pre-filled URL -> shows Connected badge
-      await tester.ensureVisible(find.text('Save'));
-      await tester.tap(find.text('Save'));
+      await tester.enterText(
+        find.byKey(const Key('settings_addon_url_input')),
+        AppConstants.defaultExternalAddonUrl,
+      );
+      await tester.tap(find.byKey(const Key('settings_addon_add_button')));
       await tester.pump();
       await tester.runAsync(
         () => Future<void>.delayed(const Duration(milliseconds: 40)),
       );
       await tester.pumpAndSettle();
-      expect(find.text(AppConstants.copyStatusConnected), findsOneWidget);
-
-      // Clear with X icon + Save -> shows Off badge and persists ""
-      await tester.tap(find.byIcon(Icons.close));
-      await tester.pump();
-      await tester.tap(find.text('Save'));
-      await tester.pump();
-      await tester.runAsync(
-        () => Future<void>.delayed(const Duration(milliseconds: 40)),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text(AppConstants.copyStatusOff), findsOneWidget);
-      expect(await db.settingsDao.getExternalAddonUrl(), '');
+      expect(find.text('External Source'), findsOneWidget);
+      expect(find.text('1 active'), findsOneWidget);
 
       Navigator.of(
-        tester.element(find.text(AppConstants.copyExternalAudioSource).first),
+        tester.element(find.text('Lossless Addon Servers').first),
       ).pop();
       await tester.pumpAndSettle();
       await tester.pumpWidget(const SizedBox.shrink());

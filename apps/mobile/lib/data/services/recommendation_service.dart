@@ -11,6 +11,7 @@ import '../../core/recommendations/clean_track_filter.dart';
 import '../../core/recommendations/recommendation_engine.dart';
 import '../../core/services/artist_portrait_resolver.dart';
 import '../../core/services/artwork_upgrade_service.dart';
+import '../../core/system/offline_mode_controller.dart';
 import '../../core/utils/track_normalization.dart';
 import '../db/daos/library_dao.dart';
 import '../models/track.dart';
@@ -317,6 +318,7 @@ class RecommendationService {
     HomeMoodFilter mood = HomeMoodFilter.all,
     CancelToken? cancelToken,
   }) async {
+    allowNetwork = allowNetwork && !OfflineGuard.isActive;
     await _engine?.bootstrapFromExistingLibrary();
 
     final rawHistory = await _library.getRecentHistory(limit: 80);

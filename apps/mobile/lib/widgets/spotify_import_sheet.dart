@@ -511,8 +511,8 @@ class _ImportPlaylistSheetState extends ConsumerState<ImportPlaylistSheet> {
                   const SizedBox(height: 8),
                   Text(
                     _total > 0
-                        ? 'Matching $_completed of $_total tracks...'
-                        : 'Importing...',
+                        ? 'Found $_total tracks · Matching $_completed / $_total...'
+                        : 'Finding tracks...',
                     style: OledTokens.trackSubtitle,
                   ),
                 ],

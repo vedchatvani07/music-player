@@ -12,11 +12,14 @@ import '../core/theme/oled_tokens.dart';
 import '../core/utils/formatters.dart';
 import '../data/models/download_item.dart';
 import '../data/models/track.dart';
+import '../data/providers/audio_provider.dart';
 import '../data/services/artist_album_service.dart';
 import '../theme/oled_theme.dart';
 import '../widgets/download_source_sheet.dart';
+import '../widgets/melo_shell.dart';
 import '../widgets/mini_equalizer.dart';
 import '../widgets/downloaded_badge.dart';
+import '../widgets/swipeable_track_tile.dart';
 import '../widgets/track_artwork.dart';
 import '../widgets/track_options_sheet.dart';
 
@@ -78,7 +81,27 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
   Future<void> _playTracks(List<Track> tracks, {bool shuffle = false}) async {
     if (tracks.isEmpty) return;
     HapticFeedback.selectionClick();
-    final queue = List<Track>.from(tracks);
+    final isOffline = ref.read(downloadedOnlyModeProvider);
+    final completedIds = ref.read(completedDownloadIdsProvider);
+    final playable = isOffline
+        ? tracks
+              .where(
+                (t) =>
+                    t.source == 'local' ||
+                    (t.localPath != null && t.localPath!.trim().isNotEmpty) ||
+                    completedIds.contains(t.id) ||
+                    LocalAudioIndex.hasLocal(t),
+              )
+              .toList(growable: false)
+        : tracks;
+    if (playable.isEmpty) {
+      showMeloNotice(
+        ScaffoldMessenger.maybeOf(context),
+        'No downloaded songs in this album',
+      );
+      return;
+    }
+    final queue = List<Track>.from(playable);
     if (shuffle && queue.length > 1) {
       queue.shuffle(math.Random());
     }
@@ -88,24 +111,24 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
   Future<void> _downloadAlbum(List<Track> tracks) async {
     if (tracks.isEmpty) return;
     HapticFeedback.lightImpact();
-    final cache = ref.read(cacheManagerProvider);
-    var queued = 0;
-    for (final track in tracks) {
-      final res = await cache.enqueueDownload(track);
-      if (res.accepted) queued++;
-    }
-    if (!mounted) return;
-    ScaffoldMessenger.maybeOf(context)
-      ?..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            queued > 0
-                ? 'Downloading $queued songs from album...'
-                : 'Album tracks are already saved offline',
-          ),
-        ),
+    final completedIds = ref.read(completedDownloadIdsProvider);
+    final targets = tracks
+        .where((t) => t.source != 'local' && !completedIds.contains(t.id))
+        .toList(growable: false);
+    if (targets.isEmpty) {
+      showMeloNotice(
+        ScaffoldMessenger.maybeOf(context),
+        'Album tracks are already saved offline',
       );
+      return;
+    }
+    await showBatchDownloadSourceSheet(
+      context,
+      ref,
+      tracks: targets,
+      remainingCount: targets.length,
+      collectionTitle: widget.albumTitle ?? 'Album',
+    );
   }
 
   void _openArtist(AlbumBrowseData? album) {
@@ -386,146 +409,162 @@ class _AlbumScreenState extends ConsumerState<AlbumScreen> {
                                 dl?.status == DownloadStatus.queued;
                             final isCurrent = currentTrackId == track.id;
 
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 8),
-                              child: Material(
-                                color: OledTokens.obsidianSurface,
-                                clipBehavior: Clip.antiAlias,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(
-                                    OledTokens.radiusCard,
-                                  ),
-                                  side: BorderSide(
-                                    color: OledTheme.hairlineColor,
-                                  ),
-                                ),
-                                child: ListTile(
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    unawaited(
-                                      ref.read(audioHandlerProvider).playQueue(
-                                        tracks,
-                                        initialIndex: index,
-                                      ),
-                                    );
-                                  },
-                                  onLongPress: () =>
-                                      openTrackOptionsOnLongPress(
-                                        context,
-                                        ref,
-                                        track,
-                                      ),
-                                  leading: SizedBox(
-                                    width: 26,
-                                    child: Center(
-                                      child: isCurrent && isPlaying
-                                          ? const MiniEqualizer(
-                                              isPlaying: true,
-                                              size: 14,
-                                            )
-                                          : Text(
-                                              '${index + 1}',
-                                              style: OledTokens.trackSubtitle,
-                                            ),
+                            return SwipeableTrackTile(
+                              onPlayNext: () => unawaited(
+                                ref.read(audioHandlerProvider).playNext(track),
+                              ),
+                              onEnqueue: () => unawaited(
+                                ref
+                                    .read(audioHandlerProvider)
+                                    .enqueueTrack(track),
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.only(bottom: 8),
+                                child: Material(
+                                  color: OledTokens.obsidianSurface,
+                                  clipBehavior: Clip.antiAlias,
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(
+                                      OledTokens.radiusCard,
+                                    ),
+                                    side: BorderSide(
+                                      color: OledTheme.hairlineColor,
                                     ),
                                   ),
-                                  title: Text(
-                                    track.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: OledTokens.trackTitle,
-                                  ),
-                                  subtitle: Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          MeloFormatters.formatArtistSubtitle(
-                                            track.artist,
-                                            track.durationMs,
-                                          ),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: OledTokens.trackSubtitle,
+                                  child: ListTile(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      unawaited(
+                                        ref.read(audioHandlerProvider).playQueue(
+                                          tracks,
+                                          initialIndex: index,
                                         ),
+                                      );
+                                    },
+                                    onLongPress: () =>
+                                        openTrackOptionsOnLongPress(
+                                          context,
+                                          ref,
+                                          track,
+                                        ),
+                                    leading: SizedBox(
+                                      width: 26,
+                                      child: Center(
+                                        child: isCurrent && isPlaying
+                                            ? const MiniEqualizer(
+                                                isPlaying: true,
+                                                size: 14,
+                                              )
+                                            : Text(
+                                                '${index + 1}',
+                                                style: OledTokens.trackSubtitle,
+                                              ),
                                       ),
-                                      if (track.source == 'local' ||
-                                          dl?.status ==
-                                              DownloadStatus.completed) ...[
-                                        const SizedBox(width: 6),
-                                        const DownloadedBadge(size: 13),
+                                    ),
+                                    title: Text(
+                                      track.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: OledTokens.trackTitle,
+                                    ),
+                                    subtitle: Row(
+                                      children: [
+                                        Expanded(
+                                          child: Text(
+                                            MeloFormatters.formatArtistSubtitle(
+                                              track.artist,
+                                              track.durationMs,
+                                            ),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: OledTokens.trackSubtitle,
+                                          ),
+                                        ),
+                                        if (track.source == 'local' ||
+                                            dl?.status ==
+                                                DownloadStatus.completed) ...[
+                                          const SizedBox(width: 2),
+                                          DownloadedBadge(
+                                            size: 14,
+                                            track: track,
+                                            interactive: true,
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                  trailing: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      if (isDownloading)
-                                        SizedBox(
-                                          width: 34,
-                                          height: 36,
-                                          child: Center(
-                                            child: SizedBox(
-                                              width: 18,
-                                              height: 18,
-                                              child: CircularProgressIndicator(
-                                                value: (dl?.progress ?? 0) > 0
-                                                    ? dl!.progress
-                                                    : null,
-                                                strokeWidth: 2,
+                                    ),
+                                    trailing: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        if (isDownloading)
+                                          SizedBox(
+                                            width: 34,
+                                            height: 36,
+                                            child: Center(
+                                              child: SizedBox(
+                                                width: 18,
+                                                height: 18,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  value:
+                                                      (dl?.progress ?? 0) > 0
+                                                      ? dl!.progress
+                                                      : null,
+                                                  strokeWidth: 2,
+                                                ),
                                               ),
                                             ),
+                                          )
+                                        else
+                                          IconButton(
+                                            tooltip: isCompleted
+                                                ? 'Saved offline'
+                                                : 'Download',
+                                            padding: EdgeInsets.zero,
+                                            constraints: const BoxConstraints(
+                                              minWidth: 34,
+                                              minHeight: 36,
+                                            ),
+                                            icon: Icon(
+                                              isCompleted
+                                                  ? Icons.download_done_rounded
+                                                  : Icons.download_outlined,
+                                              size: 20,
+                                              color: isCompleted
+                                                  ? OledTokens.statusSuccess
+                                                  : OledTokens.textSecondary,
+                                            ),
+                                            onPressed: isCompleted
+                                                ? null
+                                                : () => unawaited(
+                                                    showDownloadSourceSheet(
+                                                      context,
+                                                      ref,
+                                                      track,
+                                                    ),
+                                                  ),
                                           ),
-                                        )
-                                      else
                                         IconButton(
-                                          tooltip: isCompleted
-                                              ? 'Saved offline'
-                                              : 'Download',
+                                          tooltip: 'More options',
                                           padding: EdgeInsets.zero,
                                           constraints: const BoxConstraints(
                                             minWidth: 34,
                                             minHeight: 36,
                                           ),
-                                          icon: Icon(
-                                            isCompleted
-                                                ? Icons.download_done_rounded
-                                                : Icons.download_outlined,
+                                          icon: const Icon(
+                                            Icons.more_vert_rounded,
                                             size: 20,
-                                            color: isCompleted
-                                                ? OledTokens.statusSuccess
-                                                : OledTokens.textSecondary,
+                                            color: OledTokens.textSecondary,
                                           ),
-                                          onPressed: isCompleted
-                                              ? null
-                                              : () => unawaited(
-                                                  showDownloadSourceSheet(
-                                                    context,
-                                                    ref,
-                                                    track,
-                                                  ),
-                                                ),
-                                        ),
-                                      IconButton(
-                                        tooltip: 'More options',
-                                        padding: EdgeInsets.zero,
-                                        constraints: const BoxConstraints(
-                                          minWidth: 34,
-                                          minHeight: 36,
-                                        ),
-                                        icon: const Icon(
-                                          Icons.more_vert_rounded,
-                                          size: 20,
-                                          color: OledTokens.textSecondary,
-                                        ),
-                                        onPressed: () => unawaited(
-                                          showTrackOptionsSheet(
-                                            context,
-                                            ref,
-                                            track,
+                                          onPressed: () => unawaited(
+                                            showTrackOptionsSheet(
+                                              context,
+                                              ref,
+                                              track,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
+                                      ],
+                                    ),
                                   ),
                                 ),
                               ),

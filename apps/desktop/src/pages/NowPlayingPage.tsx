@@ -18,6 +18,11 @@ import {
   EqualizerBars,
   LyricsView,
   AnimatedLyricsStage,
+  MarqueeText,
+  WINDOW_AHEAD,
+  useSolsticeStore,
+  SleepTimerControl,
+  resolveSolsticeQueueMixBridge,
   NowPlayingProgressBar,
   fetchFastItunesArtwork,
   getCachedArtwork,
@@ -106,6 +111,8 @@ export function NowPlayingPage() {
     repeatMode,
     toggleRepeatMode,
     reorderQueue,
+    queueWindowEnd,
+    ensureQueueWindow,
   } = usePlayerStore();
 
   const {
@@ -200,11 +207,7 @@ export function NowPlayingPage() {
   const isRadioActive = usePlayerStore((s) => s.queueSource?.type === 'radio');
   const [isExiting, setIsExiting] = useState(false);
   const { toggleModal: toggleEqualizerModal, isEnabled: isEqEnabled } = useEqualizerStore();
-  const {
-    isActive: isSleepTimerActive,
-    remainingSeconds: sleepTimerSeconds,
-    toggleModal: toggleSleepTimerModal,
-  } = useSleepTimerStore();
+  const activeSolsticeMixTelemetry = useSolsticeStore((s) => s.activeSolsticeMixTelemetry);
 
   const { isLoading, togglePlay, seek } = useAudioPlayer();
   const { data: favorites } = useFavorites();
@@ -323,12 +326,40 @@ export function NowPlayingPage() {
     }, 320);
   };
 
+  // Bounded bounded window (WINDOW_AHEAD = 25): keeps 5,000-track queues crisp
+  const [queueExtraWindow, setQueueExtraWindow] = useState(0);
+  const solsticeConsumerStatus = useSolsticeStore((s) => s.solsticeConsumerStatus);
+  const lastSolsticeDiagnosticTrace = useSolsticeStore((s) => s.lastSolsticeDiagnosticTrace);
+  const copySolsticeDiagnostic = () => {
+    if (lastSolsticeDiagnosticTrace && typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(lastSolsticeDiagnosticTrace).catch(() => {});
+    }
+  };
+  useEffect(() => {
+    setQueueExtraWindow(0);
+  }, [currentIndex]);
+  useEffect(() => {
+    ensureQueueWindow();
+  }, [currentIndex, queue.length, ensureQueueWindow]);
+
+  const queueBaseVisibleAhead = useMemo(() => {
+    if (queue.length === 0 || currentIndex < 0) return 0;
+    const effEnd =
+      queueWindowEnd < 0
+        ? Math.min(queue.length - 1, currentIndex + WINDOW_AHEAD)
+        : Math.min(queue.length - 1, queueWindowEnd);
+    return Math.max(0, effEnd - currentIndex);
+  }, [queue.length, currentIndex, queueWindowEnd]);
+
+  const totalUpcomingCount = Math.max(0, queue.length - 1 - currentIndex);
+  const visibleAheadCount = Math.min(totalUpcomingCount, queueBaseVisibleAhead + queueExtraWindow);
+
   // Segregate upcoming queue into User Queue (Up Next) and Autoplay
   const upcomingWithIndex = useMemo(() => {
     return queue
       .map((track, idx) => ({ track, actualIndex: idx }))
-      .slice(currentIndex + 1);
-  }, [queue, currentIndex]);
+      .slice(currentIndex + 1, currentIndex + 1 + visibleAheadCount);
+  }, [queue, currentIndex, visibleAheadCount]);
 
   const userQueueItems = useMemo(
     () => upcomingWithIndex.filter(({ track }) => !track.isAutoplay),
@@ -414,7 +445,7 @@ export function NowPlayingPage() {
                 animate={{ opacity: isMonochromeCover ? 0.65 : 0.92 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.6, ease: 'easeInOut' }}
-                className="absolute inset-0 bg-cover bg-center"
+                className="melo-ambient-drift absolute inset-0 bg-cover bg-center"
                 style={{
                   backgroundImage: `url(${currentTrack.albumArt})`,
                   filter: isMonochromeCover
@@ -557,13 +588,12 @@ export function NowPlayingPage() {
           transition={{ type: 'spring', stiffness: 360, damping: 24, delay: isExiting ? 0 : 0.12 }}
           className="w-full max-w-[500px] mx-auto flex flex-col items-center text-center mt-1"
         >
-          <div className="flex items-center gap-2 max-w-full">
-            <h1
-              className="text-2xl sm:text-3xl font-black text-white tracking-tight truncate hover:text-zinc-200 transition-colors"
-              title={currentTrack.title}
-            >
-              {currentTrack.title}
-            </h1>
+          <div className="flex items-center gap-2 max-w-full min-w-0">
+            <MarqueeText
+              text={currentTrack.title}
+              active={isPlaying}
+              className="text-2xl sm:text-3xl font-black text-white tracking-tight hover:text-zinc-200 transition-colors"
+            />
             {currentTrack.explicit && (
               <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-white/20 text-white/90">
                 E
@@ -821,54 +851,51 @@ export function NowPlayingPage() {
             <Sliders className="w-4 h-4" />
           </motion.button>
 
-          {/* Sleep Timer */}
-          {isSleepTimerActive ? (
-            <motion.button
-              whileHover={{ scale: 1.1, y: -1 }}
-              whileTap={{ scale: 0.9 }}
-              onClick={toggleSleepTimerModal}
-              className="flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-              title={`Sleep Timer: ${Math.floor(sleepTimerSeconds / 60)}:${(sleepTimerSeconds % 60).toString().padStart(2, '0')} remaining`}
-            >
-              <Moon className="w-3 h-3" />
-              <span>{Math.floor(sleepTimerSeconds / 60)}:{(sleepTimerSeconds % 60).toString().padStart(2, '0')}</span>
-            </motion.button>
-          ) : (
-            <motion.button
-              whileHover={{ scale: 1.15, y: -1 }}
-              whileTap={{ scale: 0.9 }}
-              onClick={toggleSleepTimerModal}
-              className="p-1.5 rounded-lg text-zinc-400 hover:text-white transition-all cursor-pointer"
-              title="Sleep Timer"
-            >
-              <Moon className="w-4 h-4" />
-            </motion.button>
-          )}
+          {/* Sleep Timer (monochrome icon + popover + pill) */}
+          <SleepTimerControl compact />
 
           {/* Audio Source Switcher */}
           <AudioSourceSwitcher />
 
-          {/* MELØ Osmosis / Fade Transition Selector */}
+          {/* Solstice calm monochrome status indicator (Shift+Click / right-click copies hidden diagnostic trace) */}
+          {solsticeConsumerStatus && (
+            <button
+              type="button"
+              onClick={(e) => {
+                if (e.shiftKey) copySolsticeDiagnostic();
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                copySolsticeDiagnostic();
+              }}
+              className="px-2 py-0.5 rounded-full text-[10px] font-semibold border border-white/15 bg-white/5 text-zinc-200 hover:text-white transition-colors cursor-default select-none whitespace-nowrap"
+              title="Solstice status"
+            >
+              {solsticeConsumerStatus}
+            </button>
+          )}
+
+          {/* MELØ Transition Selector: Off / Crossfade / Osmosis / Solstice */}
           <div className="relative">
             <motion.button
               whileHover={{ scale: 1.08, y: -1 }}
               whileTap={{ scale: 0.92 }}
               onClick={() => setIsTransitionPopoverOpen((v) => !v)}
               className={`flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-medium border transition-all cursor-pointer ${
-                transitionMode === 'osmosis' && crossfadeDuration > 0
-                  ? 'bg-cyan-500/15 text-cyan-200 border-cyan-400/35'
-                  : crossfadeDuration > 0
+                transitionMode !== 'off' && crossfadeDuration > 0
                   ? 'bg-white/10 text-white border-white/20'
                   : 'bg-white/5 text-zinc-400 border-white/10 hover:text-white'
               }`}
-              title="Playback Transitions: Off / Fade / Intelligent Osmosis"
+              title="Playback Transitions: Off / Crossfade / Osmosis / Solstice"
             >
-              <Sparkles className={`w-3 h-3 ${transitionMode === 'osmosis' && crossfadeDuration > 0 ? 'text-cyan-300' : 'text-zinc-300'}`} />
+              <Sparkles className="w-3 h-3 text-zinc-300" />
               <span className="font-semibold">
                 {transitionMode === 'off' || crossfadeDuration === 0
                   ? 'Fade Off'
+                  : transitionMode === 'solstice'
+                  ? 'Solstice'
                   : transitionMode === 'timed'
-                  ? `Fade ${crossfadeDuration}s`
+                  ? `Crossfade ${crossfadeDuration}s`
                   : 'Osmosis'}
               </span>
             </motion.button>
@@ -889,12 +916,13 @@ export function NowPlayingPage() {
                     </button>
                   )}
                 </div>
-                <div className="grid grid-cols-3 gap-1 p-0.5 rounded-lg bg-black/50 border border-white/10">
+                <div className="grid grid-cols-4 gap-1 p-0.5 rounded-lg bg-black/50 border border-white/10">
                   {(
                     [
                       { id: 'off', label: 'Off' },
-                      { id: 'timed', label: 'Fade' },
+                      { id: 'timed', label: 'Crossfade' },
                       { id: 'osmosis', label: 'Osmosis' },
+                      { id: 'solstice', label: 'Solstice' },
                     ] as const
                   ).map((opt) => (
                     <button
@@ -902,19 +930,19 @@ export function NowPlayingPage() {
                       onClick={() => {
                         setTransitionMode(opt.id);
                         toast.success(
-                          opt.id === 'osmosis'
+                          opt.id === 'solstice'
+                            ? 'Solstice transition active'
+                            : opt.id === 'osmosis'
                             ? 'Intelligent Osmosis active'
                             : opt.id === 'timed'
-                            ? `Timed Fade (${crossfadeDuration || 5}s) active`
+                            ? `Crossfade (${crossfadeDuration || 5}s) active`
                             : 'Gapless transitions active'
                         );
                         setIsTransitionPopoverOpen(false);
                       }}
                       className={`py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer ${
                         transitionMode === opt.id
-                          ? opt.id === 'osmosis'
-                            ? 'bg-cyan-500/25 text-cyan-200 border border-cyan-400/35'
-                            : 'bg-white/15 text-white'
+                          ? 'bg-white/15 text-white'
                           : 'text-zinc-400 hover:text-white'
                       }`}
                     >
@@ -1058,9 +1086,11 @@ export function NowPlayingPage() {
                 )}
 
                 <div className="flex-1 min-w-0">
-                  <h4 className="text-sm font-bold text-white truncate group-hover:text-primary transition-colors">
-                    {currentTrack.title}
-                  </h4>
+                  <MarqueeText
+                    text={currentTrack.title}
+                    active={isPlaying}
+                    className="text-sm font-bold text-white group-hover:text-primary transition-colors"
+                  />
                   <p className="text-xs text-zinc-400 truncate mt-0.5">{currentTrack.artist}</p>
                 </div>
 
@@ -1069,6 +1099,29 @@ export function NowPlayingPage() {
                 </div>
               </div>
             </div>
+
+            {/* Solstice mix bridge pill — strictly between current and next in queue panel */}
+            {(() => {
+              const nextTrackForBridge = queue[currentIndex + 1] || null;
+              const bridge = resolveSolsticeQueueMixBridge(
+                activeSolsticeMixTelemetry,
+                currentTrack,
+                nextTrackForBridge
+              );
+              if (!bridge) return null;
+              return (
+                <div className="flex items-center justify-center -my-3">
+                  <span
+                    data-testid="queue-solstice-mix-bridge"
+                    title={bridge.label}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/[0.06] border border-white/15 text-[10px] font-semibold uppercase tracking-wider text-zinc-200"
+                  >
+                    <span className="w-1 h-1 rounded-full bg-white/80" />
+                    {bridge.label}
+                  </span>
+                </div>
+              );
+            })()}
 
             {/* Collaborative Wavelength Queue (Visible During Active Session) */}
             {isJamInRoom && (

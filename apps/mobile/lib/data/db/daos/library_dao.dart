@@ -10,6 +10,20 @@ import 'tracks_dao.dart';
 
 part 'library_dao.g.dart';
 
+/// Normalizes a free-form play source into the analytics context enum:
+/// `fresh_finds | radio | playlist | search | library | other`.
+String normalizeSourceContext(String? raw) {
+  final lower = (raw ?? '').trim().toLowerCase();
+  if (lower.contains('fresh')) return 'fresh_finds';
+  if (lower.contains('radio')) return 'radio';
+  if (lower.contains('playlist')) return 'playlist';
+  if (lower.contains('search')) return 'search';
+  if (lower.contains('library') || lower == 'download' || lower == 'downloads') {
+    return 'library';
+  }
+  return 'other';
+}
+
 /// Immutable snapshot of persistent user negative-feedback rules.
 class HiddenFeedbackSnapshot {
   const HiddenFeedbackSnapshot({
@@ -228,8 +242,14 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
     String playSource = 'library',
     bool isOffline = false,
     int? playedAtEpochSec,
+    int? skipPositionMs,
+    String? sourceContext,
+    int? releaseYear,
   }) async {
     final cleanSource = playSource.trim().isEmpty ? 'library' : playSource.trim();
+    final normalizedContext = normalizeSourceContext(
+      sourceContext ?? cleanSource,
+    );
     final id = await into(history).insert(
       HistoryCompanion.insert(
         trackId: trackId,
@@ -247,7 +267,10 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
             track_duration_ms = ?,
             was_skipped = ?,
             play_source = ?,
-            is_offline = ?
+            is_offline = ?,
+            skip_position_ms = ?,
+            source_context = ?,
+            release_year = ?
         WHERE id = ?
         ''',
         [
@@ -256,6 +279,9 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
           wasSkipped ? 1 : 0,
           cleanSource,
           isOffline ? 1 : 0,
+          skipPositionMs,
+          normalizedContext,
+          releaseYear,
           id,
         ],
       );
@@ -272,6 +298,9 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
     required bool wasSkipped,
     required String playSource,
     required bool isOffline,
+    int? skipPositionMs,
+    String? sourceContext,
+    int? releaseYear,
   }) async {
     try {
       final latest = await attachedDatabase
@@ -282,6 +311,9 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
           .getSingleOrNull();
       if (latest == null) return;
       final rowId = latest.read<int>('id');
+      final normalizedContext = normalizeSourceContext(
+        sourceContext ?? playSource,
+      );
       await attachedDatabase.customStatement(
         '''
         UPDATE history
@@ -290,7 +322,10 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
             track_duration_ms = ?,
             was_skipped = ?,
             play_source = ?,
-            is_offline = ?
+            is_offline = ?,
+            skip_position_ms = ?,
+            source_context = ?,
+            release_year = ?
         WHERE id = ?
         ''',
         [
@@ -300,6 +335,9 @@ class LibraryDao extends DatabaseAccessor<AppDatabase> with _$LibraryDaoMixin {
           wasSkipped ? 1 : 0,
           playSource.trim().isEmpty ? 'library' : playSource.trim(),
           isOffline ? 1 : 0,
+          skipPositionMs,
+          normalizedContext,
+          releaseYear,
           rowId,
         ],
       );

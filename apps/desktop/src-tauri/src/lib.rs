@@ -7,6 +7,8 @@ use tauri::{Emitter, Manager};
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 
+mod lyrics;
+
 #[derive(Clone, Debug)]
 pub struct StreamTarget {
     pub url: String,
@@ -117,6 +119,12 @@ pub mod auro_overlay;
 pub mod flac_download;
 pub mod rec_candidates;
 pub mod screensaver_bridge;
+pub mod audio_output;
+pub mod solstice;
+pub mod solstice_audio;
+pub mod solstice_dsp;
+pub mod solstice_scratch;
+pub mod system_health;
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct EngineState {
@@ -137,6 +145,10 @@ pub struct EngineState {
     pub is_loudness_normalized: bool, // EBU R128 standard
     pub is_equalizer_enabled: bool,
     pub equalizer_gains: Vec<f32>, // 10-band gains in dB
+    pub audio_pitch_correction: bool,
+    pub solstice_active: bool,
+    pub solstice_playback_rate: f32,
+    pub master_attenuation: f32,
 }
 
 impl Default for EngineState {
@@ -159,6 +171,10 @@ impl Default for EngineState {
             is_loudness_normalized: true,
             is_equalizer_enabled: false,
             equalizer_gains: vec![0.0; 10], // 32Hz, 64Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz
+            audio_pitch_correction: true,
+            solstice_active: false,
+            solstice_playback_rate: 1.0,
+            master_attenuation: 1.0,
         }
     }
 }
@@ -215,6 +231,11 @@ async fn engine_play_stream(
     s.artist = Some(artist);
     s.position_secs = 0.0;
     s.duration_secs = duration_secs.unwrap_or(0.0);
+    // Never leave a song stuck at a temporary Solstice tempo-lock speed
+    s.solstice_playback_rate = 1.0;
+    s.solstice_active = false;
+    s.audio_pitch_correction = true;
+    solstice::set_playback_active_flag(true);
     // Reset lookahead when explicitly starting a new track
     s.is_lookahead_primed = false;
     s.lookahead_track_id = None;
@@ -268,6 +289,9 @@ async fn engine_trigger_crossfade(
     s.position_secs = 0.0;
     s.duration_secs = duration_secs.unwrap_or(0.0);
     s.is_playing = true;
+    s.solstice_playback_rate = 1.0;
+    s.solstice_active = false;
+    s.audio_pitch_correction = true;
     s.is_lookahead_primed = false;
     s.lookahead_track_id = None;
     s.lookahead_url = None;
@@ -328,6 +352,7 @@ async fn engine_set_loudness_normalization(
 async fn engine_pause(state: tauri::State<'_, Mutex<EngineState>>) -> Result<EngineState, String> {
     let mut s = state.lock().map_err(|e| e.to_string())?;
     s.is_playing = false;
+    solstice::set_playback_active_flag(false);
     Ok(s.clone())
 }
 
@@ -335,6 +360,7 @@ async fn engine_pause(state: tauri::State<'_, Mutex<EngineState>>) -> Result<Eng
 async fn engine_resume(state: tauri::State<'_, Mutex<EngineState>>) -> Result<EngineState, String> {
     let mut s = state.lock().map_err(|e| e.to_string())?;
     s.is_playing = true;
+    solstice::set_playback_active_flag(true);
     Ok(s.clone())
 }
 
@@ -345,6 +371,7 @@ async fn engine_seek(
 ) -> Result<EngineState, String> {
     let mut s = state.lock().map_err(|e| e.to_string())?;
     s.position_secs = position_secs;
+    s.solstice_playback_rate = 1.0;
     Ok(s.clone())
 }
 
@@ -361,6 +388,75 @@ async fn engine_set_volume(
 #[tauri::command]
 async fn engine_get_state(state: tauri::State<'_, Mutex<EngineState>>) -> Result<EngineState, String> {
     let s = state.lock().map_err(|e| e.to_string())?;
+    Ok(s.clone())
+}
+
+/// Pitch-preserved Solstice tempo-lock speed (strictly clamped to 0.92x..=1.10x).
+#[tauri::command]
+async fn engine_set_playback_rate(
+    state: tauri::State<'_, Mutex<EngineState>>,
+    rate: f32,
+) -> Result<EngineState, String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    s.solstice_playback_rate = rate.clamp(0.92, 1.10);
+    s.audio_pitch_correction = true;
+    s.solstice_active = true;
+    Ok(s.clone())
+}
+
+/// Resets playback speed cleanly back to 1.0x (skip, seek, track end, mode change).
+#[tauri::command]
+async fn engine_reset_playback_rate(state: tauri::State<'_, Mutex<EngineState>>) -> Result<EngineState, String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    s.solstice_playback_rate = 1.0;
+    s.audio_pitch_correction = true;
+    s.solstice_active = false;
+    Ok(s.clone())
+}
+
+/// Master sleep-timer attenuation multiplier (1.0 = full volume, 0.0 = silent).
+#[tauri::command]
+async fn engine_set_master_attenuation(
+    state: tauri::State<'_, Mutex<EngineState>>,
+    attenuation: f32,
+) -> Result<EngineState, String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    s.master_attenuation = attenuation.clamp(0.0, 1.0);
+    Ok(s.clone())
+}
+
+/// Early-handoff Solstice deck promotion: starts incoming deck at entry position
+/// with pitch-preserved tempo ratio, without resetting playback to 0:00.
+#[tauri::command]
+async fn engine_solstice_handoff(
+    state: tauri::State<'_, Mutex<EngineState>>,
+    next_url: String,
+    next_track_id: String,
+    duration_secs: Option<f64>,
+    entry_position_secs: Option<f64>,
+    overlap_secs: Option<f64>,
+    playback_rate: Option<f32>,
+    target_deck: Option<usize>,
+) -> Result<EngineState, String> {
+    let mut s = state.lock().map_err(|e| e.to_string())?;
+    if let Some(td) = target_deck {
+        s.active_deck = td;
+    } else {
+        s.active_deck = 1 - s.active_deck;
+    }
+    s.stream_url = Some(next_url);
+    s.current_track_id = Some(next_track_id);
+    s.position_secs = entry_position_secs.unwrap_or(0.0).max(0.0);
+    s.duration_secs = duration_secs.unwrap_or(0.0);
+    s.is_playing = true;
+    s.solstice_playback_rate = playback_rate.unwrap_or(1.0).clamp(0.92, 1.10);
+    s.audio_pitch_correction = true;
+    s.solstice_active = true;
+    s.is_lookahead_primed = false;
+    s.lookahead_track_id = None;
+    s.lookahead_url = None;
+    let _ = overlap_secs;
+    solstice::set_playback_active_flag(true);
     Ok(s.clone())
 }
 
@@ -1182,15 +1278,6 @@ async fn melostream_handler(
     };
 
     let timeout_secs = if range_val.is_none() { 60 } else { 20 };
-    let client = reqwest::Client::builder()
-        .connect_timeout(std::time::Duration::from_secs(8))
-        .timeout(std::time::Duration::from_secs(timeout_secs))
-        .local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
 
     // Process and cap Range header:
     // When incoming Range is open-ended (e.g. `bytes=0-`),
@@ -1237,54 +1324,55 @@ async fn melostream_handler(
         }
 
         let use_query_range = attempt >= 2 && target.url.contains("googlevideo.com") && range_nums.is_some();
-        let mut attempt_url = target.url.clone();
-        if use_query_range {
+        let attempt_url = if use_query_range {
             if let Some((start, end)) = range_nums {
-                if let Some(idx) = attempt_url.find("&range=") {
-                    if let Some(end_idx) = attempt_url[idx + 1..].find('&') {
-                        attempt_url.replace_range(idx..idx + 1 + end_idx, "");
-                    } else {
-                        attempt_url.truncate(idx);
-                    }
-                }
-                let sep = if attempt_url.contains('?') { "&" } else { "?" };
-                attempt_url = format!("{}{}{}range={}-{}", attempt_url, sep, "", start, end);
-            }
-        }
-
-        let mut req = client.get(&attempt_url);
-
-        // Forward yt-dlp's exact http_headers, strip Origin/Referer
-        if !target.headers.is_empty() {
-            for (name, val) in &target.headers {
-                let lower = name.to_lowercase();
-                if lower == "origin" || lower == "referer" {
-                    continue;
-                }
-                if let Ok(hn) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) {
-                    if let Ok(hv) = reqwest::header::HeaderValue::from_str(val) {
-                        req = req.header(hn, hv);
-                    }
-                }
+                providers::youtube::with_raw_range_query(&target.url, start, end)
+            } else {
+                target.url.clone()
             }
         } else {
-            req = req.header(
-                reqwest::header::USER_AGENT,
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
-            );
-            req = req.header(reqwest::header::ACCEPT, "*/*");
-        }
+            target.url.clone()
+        };
 
-        if !use_query_range {
-            if let Some(ref range_str) = effective_range {
-                if let Ok(hv) = reqwest::header::HeaderValue::from_str(range_str) {
-                    req = req.header(reqwest::header::RANGE, hv);
+        let send_result = providers::ipv4_affinity::send_with_ipv4_affinity(|client| {
+            let mut req = client
+                .get(&attempt_url)
+                .timeout(std::time::Duration::from_secs(timeout_secs));
+
+            // Forward exact headers, strip Origin/Referer
+            if !target.headers.is_empty() {
+                for (name, val) in &target.headers {
+                    let lower = name.to_lowercase();
+                    if lower == "origin" || lower == "referer" {
+                        continue;
+                    }
+                    if let Ok(hn) = reqwest::header::HeaderName::from_bytes(name.as_bytes()) {
+                        if let Ok(hv) = reqwest::header::HeaderValue::from_str(val) {
+                            req = req.header(hn, hv);
+                        }
+                    }
+                }
+            } else {
+                req = req.header(
+                    reqwest::header::USER_AGENT,
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
+                );
+                req = req.header(reqwest::header::ACCEPT, "*/*");
+            }
+
+            if !use_query_range {
+                if let Some(ref range_str) = effective_range {
+                    if let Ok(hv) = reqwest::header::HeaderValue::from_str(range_str) {
+                        req = req.header(reqwest::header::RANGE, hv);
+                    }
                 }
             }
-        }
+            req
+        })
+        .await;
 
-        let upstream = match req.send().await {
-            Ok(r) => r,
+        let upstream = match send_result {
+            Ok(w) => w.response,
             Err(e) => {
                 let msg = format!("[MELOSTREAM] Attempt {}/3 send error for id={}: {}", attempt, id, e);
                 log_to_melo_debug(&msg);
@@ -1558,16 +1646,45 @@ fn extract_youtube_video_id(input: &str) -> Option<String> {
 #[tauri::command]
 async fn evict_resolve_cache(target: String) {
     let trimmed = target.trim();
+    if trimmed == "*" {
+        if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
+            cache.clear();
+        }
+        providers::ipv4_affinity::clear_all_affinity().await;
+        return;
+    }
     let clean_id = trimmed.strip_prefix("yt-").unwrap_or(trimmed).trim();
     if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
         cache.remove(trimmed);
         cache.remove(clean_id);
         cache.remove(&format!("yt:{}", clean_id));
+        let keys_to_remove: Vec<String> = cache
+            .keys()
+            .filter(|k| k.starts_with(&format!("yt:{}::", clean_id)) || k.starts_with(&format!("{}::", trimmed)))
+            .cloned()
+            .collect();
+        for k in keys_to_remove {
+            cache.remove(&k);
+        }
         if let Some(vid) = extract_youtube_video_id(trimmed) {
             cache.remove(&vid);
             cache.remove(&format!("yt:{}", vid));
         }
     }
+}
+
+const STREAM_HEAD_SPAN_BYTES: u64 = 4 * 1024 * 1024; // 4 MiB head-span protection
+const STREAM_HEAD_POOL_MAX_BYTES: u64 = 192 * 1024 * 1024;
+
+fn resolve_stream_cache_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    if let Ok(local_data) = app.path().app_local_data_dir() {
+        return Some(local_data.join("stream_cache"));
+    }
+    app.path().app_data_dir().ok().map(|p| p.join("stream_cache"))
+}
+
+fn resolve_legacy_audio_cache_dir(app: &tauri::AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|p| p.join("audio_cache"))
 }
 
 fn sanitize_filename(name: &str) -> String {
@@ -1576,9 +1693,15 @@ fn sanitize_filename(name: &str) -> String {
         .collect()
 }
 
+/// Bounded LRU disk cleanup with 4 MiB head-span protection:
+/// When full-stream storage exceeds `max_bytes`, preserves the first 4 MiB (`<stem>.head`)
+/// of recently evicted tracks inside a separate bounded head pool so intro analysis and
+/// instant track restarts stay fast while reclaiming the tail bytes.
 fn enforce_audio_cache_lru(cache_dir: &std::path::Path, max_bytes: u64) {
-    let mut files = Vec::new();
-    let mut total_size: u64 = 0;
+    let mut full_files = Vec::new();
+    let mut head_files = Vec::new();
+    let mut total_full_size: u64 = 0;
+    let mut total_head_size: u64 = 0;
 
     if let Ok(entries) = std::fs::read_dir(cache_dir) {
         for entry in entries.flatten() {
@@ -1587,9 +1710,16 @@ fn enforce_audio_cache_lru(cache_dir: &std::path::Path, max_bytes: u64) {
             if ext == "audio" || ext == "m4a" || ext == "mp3" || ext == "webm" {
                 if let Ok(meta) = entry.metadata() {
                     let size = meta.len();
-                    total_size += size;
+                    total_full_size += size;
                     let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                    files.push((path, size, mtime));
+                    full_files.push((path, size, mtime));
+                }
+            } else if ext == "head" {
+                if let Ok(meta) = entry.metadata() {
+                    let size = meta.len();
+                    total_head_size += size;
+                    let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    head_files.push((path, size, mtime));
                 }
             } else if path.to_string_lossy().contains(".tmp") {
                 if let Ok(meta) = entry.metadata() {
@@ -1605,14 +1735,56 @@ fn enforce_audio_cache_lru(cache_dir: &std::path::Path, max_bytes: u64) {
         }
     }
 
-    if total_size > max_bytes {
-        files.sort_by_key(|(_, _, mtime)| *mtime);
-        for (path, size, _) in files {
-            if total_size <= max_bytes {
+    if total_full_size > max_bytes {
+        full_files.sort_by_key(|(_, _, mtime)| *mtime);
+        for (path, size, _) in full_files {
+            if total_full_size <= max_bytes {
+                break;
+            }
+            // Protect tracks smaller than or equal to 4 MiB while room exists, or extract their
+            // 4 MiB head span before removing the tail.
+            if size <= STREAM_HEAD_SPAN_BYTES {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    let head_path = cache_dir.join(format!("{}.head", stem));
+                    if std::fs::rename(&path, &head_path).is_ok() {
+                        total_full_size = total_full_size.saturating_sub(size);
+                        total_head_size += size;
+                        continue;
+                    }
+                }
+            } else if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                let head_path = cache_dir.join(format!("{}.head", stem));
+                if !head_path.exists() {
+                    if let Ok(mut src) = std::fs::File::open(&path) {
+                        use std::io::{Read, Write};
+                        let mut buf = vec![0u8; STREAM_HEAD_SPAN_BYTES as usize];
+                        if let Ok(n) = src.read(&mut buf) {
+                            if n > 0 {
+                                if let Ok(mut dst) = std::fs::File::create(&head_path) {
+                                    if dst.write_all(&buf[..n]).is_ok() {
+                                        total_head_size += n as u64;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if std::fs::remove_file(&path).is_ok() {
+                total_full_size = total_full_size.saturating_sub(size);
+            }
+        }
+    }
+
+    if total_head_size > STREAM_HEAD_POOL_MAX_BYTES {
+        head_files.sort_by_key(|(_, _, mtime)| *mtime);
+        for (path, size, _) in head_files {
+            if total_head_size <= STREAM_HEAD_POOL_MAX_BYTES {
                 break;
             }
             if std::fs::remove_file(&path).is_ok() {
-                total_size = total_size.saturating_sub(size);
+                total_head_size = total_head_size.saturating_sub(size);
             }
         }
     }
@@ -1621,8 +1793,14 @@ fn enforce_audio_cache_lru(cache_dir: &std::path::Path, max_bytes: u64) {
 #[tauri::command]
 async fn get_cached_audio_path(app: tauri::AppHandle, track_id: String) -> Option<String> {
     tokio::task::spawn_blocking(move || {
-        let app_data = app.path().app_data_dir().ok()?;
-        let cache_dir = app_data.join("audio_cache");
+        let mut candidate_dirs = Vec::new();
+        if let Some(d) = resolve_stream_cache_dir(&app) {
+            candidate_dirs.push(d);
+        }
+        if let Some(d) = resolve_legacy_audio_cache_dir(&app) {
+            candidate_dirs.push(d);
+        }
+
         let clean_id = track_id.strip_prefix("yt-").unwrap_or(&track_id);
         let safe_id = {
             let s = sanitize_filename(clean_id);
@@ -1636,24 +1814,26 @@ async fn get_cached_audio_path(app: tauri::AppHandle, track_id: String) -> Optio
             }
         };
 
-        let audio_path = cache_dir.join(format!("{}.audio", safe_id));
-        if audio_path.exists() {
-            if let Ok(meta) = std::fs::metadata(&audio_path) {
-                if meta.len() > 600 * 1024 {
-                    let now = std::time::SystemTime::now();
-                    let _ = std::fs::File::open(&audio_path).and_then(|f| f.set_modified(now));
-                    return Some(audio_path.to_string_lossy().to_string());
+        for cache_dir in candidate_dirs {
+            let audio_path = cache_dir.join(format!("{}.audio", safe_id));
+            if audio_path.exists() {
+                if let Ok(meta) = std::fs::metadata(&audio_path) {
+                    if meta.len() > 600 * 1024 {
+                        let now = std::time::SystemTime::now();
+                        let _ = std::fs::File::open(&audio_path).and_then(|f| f.set_modified(now));
+                        return Some(audio_path.to_string_lossy().to_string());
+                    }
                 }
             }
-        }
 
-        let m4a_path = cache_dir.join(format!("{}.m4a", safe_id));
-        if m4a_path.exists() {
-            if let Ok(meta) = std::fs::metadata(&m4a_path) {
-                if meta.len() > 600 * 1024 {
-                    let now = std::time::SystemTime::now();
-                    let _ = std::fs::File::open(&m4a_path).and_then(|f| f.set_modified(now));
-                    return Some(m4a_path.to_string_lossy().to_string());
+            let m4a_path = cache_dir.join(format!("{}.m4a", safe_id));
+            if m4a_path.exists() {
+                if let Ok(meta) = std::fs::metadata(&m4a_path) {
+                    if meta.len() > 600 * 1024 {
+                        let now = std::time::SystemTime::now();
+                        let _ = std::fs::File::open(&m4a_path).and_then(|f| f.set_modified(now));
+                        return Some(m4a_path.to_string_lossy().to_string());
+                    }
                 }
             }
         }
@@ -1669,26 +1849,30 @@ async fn get_cached_audio_path(app: tauri::AppHandle, track_id: String) -> Optio
 async fn delete_cached_audio(app: tauri::AppHandle, track_id: String) -> Result<(), String> {
     let tid = track_id.clone();
     tokio::task::spawn_blocking(move || {
-        if let Ok(app_data) = app.path().app_data_dir() {
-            let cache_dir = app_data.join("audio_cache");
-            let clean_id = tid.strip_prefix("yt-").unwrap_or(&tid);
-            let safe_id = {
-                let s = sanitize_filename(clean_id);
-                if s.len() > 80 {
-                    use std::hash::{Hash, Hasher};
-                    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                    clean_id.hash(&mut hasher);
-                    format!("{}_{:x}", &s[..60], hasher.finish())
-                } else {
-                    s
-                }
-            };
-            let audio_path = cache_dir.join(format!("{}.audio", safe_id));
-            let m4a_path = cache_dir.join(format!("{}.m4a", safe_id));
-            let tmp_path = cache_dir.join(format!("{}.audio.tmp", safe_id));
-            let _ = std::fs::remove_file(audio_path);
-            let _ = std::fs::remove_file(m4a_path);
-            let _ = std::fs::remove_file(tmp_path);
+        let mut candidate_dirs = Vec::new();
+        if let Some(d) = resolve_stream_cache_dir(&app) {
+            candidate_dirs.push(d);
+        }
+        if let Some(d) = resolve_legacy_audio_cache_dir(&app) {
+            candidate_dirs.push(d);
+        }
+        let clean_id = tid.strip_prefix("yt-").unwrap_or(&tid);
+        let safe_id = {
+            let s = sanitize_filename(clean_id);
+            if s.len() > 80 {
+                use std::hash::{Hash, Hasher};
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                clean_id.hash(&mut hasher);
+                format!("{}_{:x}", &s[..60], hasher.finish())
+            } else {
+                s
+            }
+        };
+        for cache_dir in candidate_dirs {
+            let _ = std::fs::remove_file(cache_dir.join(format!("{}.audio", safe_id)));
+            let _ = std::fs::remove_file(cache_dir.join(format!("{}.m4a", safe_id)));
+            let _ = std::fs::remove_file(cache_dir.join(format!("{}.audio.tmp", safe_id)));
+            let _ = std::fs::remove_file(cache_dir.join(format!("{}.head", safe_id)));
         }
         Ok::<(), String>(())
     })
@@ -1706,8 +1890,7 @@ async fn cache_audio_stream(app: tauri::AppHandle, track_id: String, url: String
     }
 
     tauri::async_runtime::spawn(async move {
-        if let Ok(app_data) = app.path().app_data_dir() {
-            let cache_dir = app_data.join("audio_cache");
+        if let Some(cache_dir) = resolve_stream_cache_dir(&app) {
             let _ = std::fs::create_dir_all(&cache_dir);
 
             let clean_id = track_id.strip_prefix("yt-").unwrap_or(&track_id);
@@ -1771,7 +1954,7 @@ async fn cache_audio_stream(app: tauri::AppHandle, track_id: String, url: String
                         "percent": 100.0,
                     }),
                 );
-                eprintln!("[AUDIO_CACHE] Successfully cached track '{}' ({} bytes)", clean_id, bytes_written);
+                eprintln!("[AUDIO_CACHE] Successfully cached track '{}' ({} bytes) in {:?}", clean_id, bytes_written, final_path);
             } else {
                 let _ = tokio::fs::remove_file(&tmp_path).await;
             }
@@ -1790,6 +1973,7 @@ async fn resolve_ytdlp_stream(
     video_id: Option<String>,
     id_or_url: Option<String>,
     force_refresh: Option<bool>,
+    quality_policy: Option<String>,
 ) -> Result<serde_json::Value, String> {
     let raw_input = video_id.or(id_or_url).unwrap_or_default();
     let trimmed = raw_input.trim().to_string();
@@ -1798,21 +1982,27 @@ async fn resolve_ytdlp_stream(
         return Err("Empty video_id".to_string());
     }
 
+    let policy = quality_policy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default")
+        .to_string();
     let should_force_refresh = force_refresh.unwrap_or(false);
-    let _ = append_debug_log(format!("[RUST_RESOLVE_START] target='{}' force_refresh={}", trimmed, should_force_refresh)).await;
-    eprintln!("[RESOLVE_STREAM] resolve_ytdlp_stream requested for: '{}' (force_refresh={})", trimmed, should_force_refresh);
 
     let maybe_yt_id = extract_youtube_video_id(&trimmed);
-    let canonical_key = if let Some(ref vid) = maybe_yt_id {
+    let canonical_base = if let Some(ref vid) = maybe_yt_id {
         format!("yt:{}", vid)
     } else {
         trimmed.clone()
     };
+    let canonical_key = format!("{}::{}", canonical_base, policy);
     let clean_id = maybe_yt_id.as_deref().unwrap_or_else(|| trimmed.strip_prefix("yt-").unwrap_or(&trimmed).trim());
 
     if should_force_refresh {
         if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
             cache.remove(&trimmed);
+            cache.remove(&canonical_base);
             cache.remove(&canonical_key);
             cache.remove(clean_id);
             if let Some(ref vid) = maybe_yt_id {
@@ -1820,10 +2010,8 @@ async fn resolve_ytdlp_stream(
             }
         }
     } else {
-        // 1. Check if track already exists in Local LRU Disk Cache (> 50 KB, return in 0ms!)
+        // 1. Check Local LRU Disk Cache (stream_cache / legacy audio_cache)
         if let Some(cached_path) = get_cached_audio_path(app.clone(), clean_id.to_string()).await {
-            let _ = append_debug_log(format!("[RUST_RESOLVE_CACHE_HIT] target='{}' -> {}", trimmed, cached_path)).await;
-            eprintln!("[RESOLVE_STREAM] Fast cache hit for '{}' -> {}", clean_id, cached_path);
             return Ok(serde_json::json!({
                 "url": cached_path,
                 "source": "local-cache-hit"
@@ -1832,61 +2020,19 @@ async fn resolve_ytdlp_stream(
 
         // 2. Check Short-lived Memory Resolution Cache (< 15 min old)
         if let Ok(cache) = RESOLVE_STREAM_CACHE.read() {
-            if let Some((val, inst)) = cache.get(&canonical_key).or_else(|| cache.get(&trimmed)) {
+            if let Some((val, inst)) = cache
+                .get(&canonical_key)
+                .or_else(|| cache.get(&canonical_base))
+                .or_else(|| cache.get(&trimmed))
+            {
                 if inst.elapsed().as_secs() < 900 {
-                    eprintln!("[RESOLVE_STREAM] Fast in-memory hit for '{}' ({}) -> {}", trimmed, canonical_key, val["url"]);
                     return Ok(val.clone());
                 }
             }
         }
     }
 
-    // 2.5. Native Rust InnerTube Fast-Path
-    if let Some(ref vid) = maybe_yt_id {
-        eprintln!("[RESOLVE_STREAM] Trying fast Native Rust InnerTube ladder for YouTube ID: '{}'", vid);
-        let t0 = std::time::Instant::now();
-        match providers::youtube::resolve_innertube_direct(vid, None).await {
-            Ok(inner) => {
-                let stream_url = register_audio_stream_target(&inner.url, inner.headers);
-                let elapsed_ms = t0.elapsed().as_millis();
-                let _ = append_debug_log(format!(
-                    "[RUST_RESOLVE_INNERTUBE_SUCCESS] vid='{}' client='{}' itag={} codec='{}' in {}ms -> {}",
-                    vid, inner.client_used, inner.itag, inner.codec_label, elapsed_ms, stream_url
-                )).await;
-                eprintln!(
-                    "[RESOLVE_STREAM] Fast InnerTube SUCCESS for '{}' ({}, itag {}, codec {}, {}ms) -> {}",
-                    vid, inner.client_used, inner.itag, inner.codec_label, elapsed_ms, stream_url
-                );
-
-                let val = serde_json::json!({
-                    "url": stream_url,
-                    "source": "innertube-fast",
-                    "codec": inner.codec_label,
-                    "client": inner.client_used,
-                    "itag": inner.itag,
-                    "timeMs": elapsed_ms
-                });
-
-                if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
-                    if cache.len() > 100 { cache.clear(); }
-                    cache.insert(canonical_key.clone(), (val.clone(), std::time::Instant::now()));
-                    if canonical_key != trimmed {
-                        cache.insert(trimmed.clone(), (val.clone(), std::time::Instant::now()));
-                    }
-                    cache.insert(vid.clone(), (val.clone(), std::time::Instant::now()));
-                }
-
-                return Ok(val);
-            }
-            Err(e) => {
-                let elapsed_ms = t0.elapsed().as_millis();
-                eprintln!("[RESOLVE_STREAM] InnerTube fast-path failed for '{}' in {}ms ({}). Falling back to yt-dlp.exe...", vid, elapsed_ms, e);
-                let _ = append_debug_log(format!("[RUST_RESOLVE_INNERTUBE_FAIL] vid='{}' in {}ms: {}", vid, elapsed_ms, e)).await;
-            }
-        }
-    }
-
-    // 3. Deduplicate In-Flight yt-dlp.exe Spawns using canonical_key
+    // 3. Global Request Coalescing across InnerTube + yt-dlp keyed by (canonical_base, quality_policy)
     let inflight_key = canonical_key.clone();
     let mut in_flight_rx = None;
     let mut is_leader = false;
@@ -1896,7 +2042,7 @@ async fn resolve_ytdlp_stream(
         if let Some(sender) = inflight.get(&inflight_key) {
             in_flight_rx = Some(sender.subscribe());
         } else {
-            let (tx, _) = tokio::sync::broadcast::channel(4);
+            let (tx, _) = tokio::sync::broadcast::channel(8);
             inflight.insert(inflight_key.clone(), tx.clone());
             leader_tx = Some(tx);
             is_leader = true;
@@ -1904,110 +2050,126 @@ async fn resolve_ytdlp_stream(
     }
 
     if let Some(mut rx) = in_flight_rx {
-        eprintln!("[RESOLVE_STREAM] Joining in-flight resolution for '{}' ({})", trimmed, inflight_key);
         match rx.recv().await {
             Ok(res) => return res,
             Err(_) => {
-                eprintln!("[RESOLVE_STREAM] In-flight channel closed, falling back to local extraction");
+                // Fall through if leader dropped unexpectedly
             }
         }
     }
 
-    // 4. Prepare target_arg for yt-dlp
-    let target_arg = if trimmed.starts_with("ytsearch")
-        || trimmed.starts_with("scsearch")
-    {
-        trimmed.clone()
-    } else if let Some(ref vid) = maybe_yt_id {
-        format!("https://www.youtube.com/watch?v={}", vid)
-    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        trimmed.clone()
-    } else {
-        format!("https://www.youtube.com/watch?v={}", clean_id)
-    };
+    let final_res: Result<serde_json::Value, String> = (async {
+        // 3.5. Native Rust InnerTube Fast-Path (1.5s Hedged Slow-Start + 1 MiB Probe + IPv4 Affinity)
+        if let Some(ref vid) = maybe_yt_id {
+            let t0 = std::time::Instant::now();
+            match providers::youtube::resolve_innertube_direct(vid, None).await {
+                Ok(inner) => {
+                    let stream_url = register_audio_stream_target(&inner.url, inner.headers);
+                    let elapsed_ms = t0.elapsed().as_millis();
+                    let val = serde_json::json!({
+                        "url": stream_url,
+                        "source": "innertube-fast",
+                        "codec": inner.codec_label,
+                        "mimeType": inner.mime_type,
+                        "client": inner.client_used,
+                        "itag": inner.itag,
+                        "timeMs": elapsed_ms
+                    });
 
-    let ytdlp_bin = match resolve_ytdlp_binary_path(&app) {
-        Ok(b) => b,
-        Err(e) => {
-            if is_leader {
-                let mut inflight = IN_FLIGHT_RESOLUTIONS.lock().await;
-                inflight.remove(&inflight_key);
-            }
-            return Err(e);
-        }
-    };
-    eprintln!("[RESOLVE_STREAM] Invoking yt-dlp binary at {:?} with target: {}", ytdlp_bin, target_arg);
-    let mut extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, true, None).await;
-
-    if let Err(ref err_msg) = extract_result {
-        if err_msg.contains("no such option")
-            || err_msg.contains("unrecognized option")
-            || err_msg.contains("unknown option")
-        {
-            eprintln!("[YT-DLP] --js-runtimes not supported by bundled binary. Retrying without and updating...");
-            extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, false, None).await;
-            let updater_app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                let _ = ensure_fresh_ytdlp(&updater_app).await;
-            });
-        }
-    }
-
-    if extract_result.is_err() {
-        let is_timeout = extract_result.as_ref().err().map_or(false, |e| e.contains("timed out"));
-        if !is_timeout {
-            eprintln!("[YT-DLP] First extraction failed ({:?}). Triggering ensure_fresh_ytdlp and retrying...", extract_result.as_ref().err());
-            if let Some(fresh_bin) = ensure_fresh_ytdlp(&app).await {
-                if fresh_bin != ytdlp_bin {
-                    eprintln!("[RESOLVE_STREAM] Retrying with fresh yt-dlp binary at {:?}", fresh_bin);
-                    extract_result = run_ytdlp_extract(&fresh_bin, &target_arg, true, None).await;
-                }
-            }
-        } else {
-            eprintln!("[YT-DLP] Extraction timed out after 12s. Skipping retries to prevent UI stall.");
-        }
-    }
-
-    let final_res = match extract_result {
-        Ok(stream_info) => {
-            if stream_info.url.contains(".m3u8") {
-                Err("HLS .m3u8 manifest rejected".into())
-            } else {
-                // Always proxy googlevideo.com streams via native melostream:// Tauri protocol
-                let stream_url = if stream_info.url.contains("googlevideo.com") {
-                    register_audio_stream_target(&stream_info.url, stream_info.http_headers)
-                } else {
-                    stream_info.url
-                };
-
-                eprintln!("[RESOLVE_STREAM] yt-dlp extraction SUCCESS for '{}' -> stream: {}", target_arg, stream_url);
-                let _ = append_debug_log(format!("[RUST_RESOLVE_SUCCESS] target='{}' -> {}", target_arg, stream_url)).await;
-
-                let val = serde_json::json!({
-                    "url": stream_url,
-                    "source": "melostream-proxy"
-                });
-
-                if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
-                    if cache.len() > 100 { cache.clear(); }
-                    cache.insert(canonical_key.clone(), (val.clone(), std::time::Instant::now()));
-                    if canonical_key != trimmed {
-                        cache.insert(trimmed.clone(), (val.clone(), std::time::Instant::now()));
-                    }
-                    if let Some(ref vid) = maybe_yt_id {
+                    if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
+                        if cache.len() > 100 { cache.clear(); }
+                        cache.insert(canonical_key.clone(), (val.clone(), std::time::Instant::now()));
+                        cache.insert(canonical_base.clone(), (val.clone(), std::time::Instant::now()));
+                        if canonical_base != trimmed {
+                            cache.insert(trimmed.clone(), (val.clone(), std::time::Instant::now()));
+                        }
                         cache.insert(vid.clone(), (val.clone(), std::time::Instant::now()));
                     }
-                }
 
-                Ok(val)
+                    return Ok(val);
+                }
+                Err(e) => {
+                    let elapsed_ms = t0.elapsed().as_millis();
+                    eprintln!("[RESOLVE_STREAM] InnerTube fast-path failed for '{}' in {}ms ({}). Falling back to yt-dlp...", vid, elapsed_ms, e);
+                }
             }
         }
-        Err(err_msg) => {
-            eprintln!("[RESOLVE_STREAM] All yt-dlp attempts failed for '{}': {}", target_arg, err_msg);
-            let _ = append_debug_log(format!("[RUST_RESOLVE_ERR] target='{}' -> {}", target_arg, err_msg)).await;
-            Err(err_msg)
+
+        // 4. Prepare target_arg for yt-dlp
+        let target_arg = if trimmed.starts_with("ytsearch")
+            || trimmed.starts_with("scsearch")
+        {
+            trimmed.clone()
+        } else if let Some(ref vid) = maybe_yt_id {
+            format!("https://www.youtube.com/watch?v={}", vid)
+        } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            trimmed.clone()
+        } else {
+            format!("https://www.youtube.com/watch?v={}", clean_id)
+        };
+
+        let ytdlp_bin = resolve_ytdlp_binary_path(&app)?;
+        let mut extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, true, None).await;
+
+        if let Err(ref err_msg) = extract_result {
+            if err_msg.contains("no such option")
+                || err_msg.contains("unrecognized option")
+                || err_msg.contains("unknown option")
+            {
+                extract_result = run_ytdlp_extract(&ytdlp_bin, &target_arg, false, None).await;
+                let updater_app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = ensure_fresh_ytdlp(&updater_app).await;
+                });
+            }
         }
-    };
+
+        if extract_result.is_err() {
+            let is_timeout = extract_result.as_ref().err().map_or(false, |e| e.contains("timed out"));
+            if !is_timeout {
+                if let Some(fresh_bin) = ensure_fresh_ytdlp(&app).await {
+                    if fresh_bin != ytdlp_bin {
+                        extract_result = run_ytdlp_extract(&fresh_bin, &target_arg, true, None).await;
+                    }
+                }
+            }
+        }
+
+        match extract_result {
+            Ok(stream_info) => {
+                if stream_info.url.contains(".m3u8") {
+                    Err("HLS .m3u8 manifest rejected".into())
+                } else {
+                    let stream_url = if stream_info.url.contains("googlevideo.com") {
+                        register_audio_stream_target(&stream_info.url, stream_info.http_headers)
+                    } else {
+                        stream_info.url
+                    };
+
+                    let val = serde_json::json!({
+                        "url": stream_url,
+                        "source": "melostream-proxy"
+                    });
+
+                    if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
+                        if cache.len() > 100 { cache.clear(); }
+                        cache.insert(canonical_key.clone(), (val.clone(), std::time::Instant::now()));
+                        cache.insert(canonical_base.clone(), (val.clone(), std::time::Instant::now()));
+                        if canonical_base != trimmed {
+                            cache.insert(trimmed.clone(), (val.clone(), std::time::Instant::now()));
+                        }
+                        if let Some(ref vid) = maybe_yt_id {
+                            cache.insert(vid.clone(), (val.clone(), std::time::Instant::now()));
+                        }
+                    }
+
+                    Ok(val)
+                }
+            }
+            Err(err_msg) => Err(err_msg),
+        }
+    })
+    .await;
 
     if is_leader {
         let mut inflight = IN_FLIGHT_RESOLUTIONS.lock().await;
@@ -2196,11 +2358,13 @@ fn extract_ytm_songs_recursive(node: &serde_json::Value, out: &mut Vec<serde_jso
 }
 
 #[tauri::command]
-async fn search_ytmusic_native(query: String) -> Result<Vec<serde_json::Value>, String> {
+async fn search_ytmusic_native(query: String, gl: Option<String>, hl: Option<String>) -> Result<Vec<serde_json::Value>, String> {
     let trimmed = query.trim().to_string();
     if trimmed.is_empty() {
         return Ok(vec![]);
     }
+    let gl_value = gl.unwrap_or_else(|| "IN".to_string());
+    let hl_value = hl.unwrap_or_else(|| "en".to_string());
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(7))
@@ -2212,8 +2376,8 @@ async fn search_ytmusic_native(query: String) -> Result<Vec<serde_json::Value>, 
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": "1.20250101.01.00",
-                "hl": "en",
-                "gl": "IN"
+                "hl": hl_value,
+                "gl": gl_value
             }
         },
         "query": trimmed,
@@ -2225,8 +2389,8 @@ async fn search_ytmusic_native(query: String) -> Result<Vec<serde_json::Value>, 
             "client": {
                 "clientName": "WEB_REMIX",
                 "clientVersion": "1.20250101.01.00",
-                "hl": "en",
-                "gl": "IN"
+                "hl": hl_value,
+                "gl": gl_value
             }
         },
         "query": trimmed
@@ -2583,7 +2747,7 @@ async fn search_all_catalog_native(query: String, filter: Option<String>) -> Res
         },
         async {
             if want_songs {
-                search_ytmusic_native(trimmed.clone()).await.unwrap_or_default()
+                search_ytmusic_native(trimmed.clone(), None, None).await.unwrap_or_default()
             } else {
                 vec![]
             }
@@ -2821,18 +2985,135 @@ async fn register_radio_click(station_id: String) -> Result<(), String> {
 #[tauri::command]
 async fn resolve_innertube_stream(
     video_id: String,
+    quality_policy: Option<String>,
 ) -> Result<serde_json::Value, String> {
+    let clean = video_id.trim().to_string();
+    let policy = quality_policy
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("default");
+    let inflight_key = format!("innertube::{}::{}", clean, policy);
+
+    let mut in_flight_rx = None;
+    let mut is_leader = false;
+    let mut leader_tx = None;
+    {
+        let mut inflight = IN_FLIGHT_RESOLUTIONS.lock().await;
+        if let Some(sender) = inflight.get(&inflight_key) {
+            in_flight_rx = Some(sender.subscribe());
+        } else {
+            let (tx, _) = tokio::sync::broadcast::channel(8);
+            inflight.insert(inflight_key.clone(), tx.clone());
+            leader_tx = Some(tx);
+            is_leader = true;
+        }
+    }
+
+    if let Some(mut rx) = in_flight_rx {
+        if let Ok(res) = rx.recv().await {
+            return res;
+        }
+    }
+
     let t0 = std::time::Instant::now();
-    let inner = providers::youtube::resolve_innertube_direct(&video_id, None).await?;
-    let stream_url = register_audio_stream_target(&inner.url, inner.headers);
-    Ok(serde_json::json!({
-        "url": stream_url,
-        "source": "innertube-fast",
-        "codec": inner.codec_label,
-        "client": inner.client_used,
-        "itag": inner.itag,
-        "timeMs": t0.elapsed().as_millis()
-    }))
+    let result = match providers::youtube::resolve_innertube_direct(&clean, None).await {
+        Ok(inner) => {
+            let stream_url = register_audio_stream_target(&inner.url, inner.headers);
+            Ok(serde_json::json!({
+                "url": stream_url,
+                "source": "innertube-fast",
+                "codec": inner.codec_label,
+                "mimeType": inner.mime_type,
+                "client": inner.client_used,
+                "itag": inner.itag,
+                "timeMs": t0.elapsed().as_millis()
+            }))
+        }
+        Err(e) => Err(e),
+    };
+
+    if is_leader {
+        let mut inflight = IN_FLIGHT_RESOLUTIONS.lock().await;
+        inflight.remove(&inflight_key);
+        if let Some(tx) = leader_tx {
+            let _ = tx.send(result.clone());
+        }
+    }
+
+    result
+}
+
+#[tauri::command]
+async fn reset_network_transport() -> Result<(), String> {
+    if let Ok(mut cache) = RESOLVE_STREAM_CACHE.write() {
+        cache.clear();
+    }
+    providers::ipv4_affinity::clear_all_affinity().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn check_network_reachability() -> bool {
+    let probe = tokio::time::timeout(std::time::Duration::from_millis(1800), async {
+        for addr in ["1.1.1.1:443", "8.8.8.8:443"] {
+            if tokio::net::TcpStream::connect(addr).await.is_ok() {
+                return true;
+            }
+        }
+        false
+    })
+    .await;
+    matches!(probe, Ok(true))
+}
+
+#[tauri::command]
+async fn set_po_token_cache(
+    gvs_po_token: Option<String>,
+    content_po_token: Option<String>,
+    video_id: Option<String>,
+    visitor_data: Option<String>,
+) -> Result<(), String> {
+    providers::po_token::set_cached_po_tokens(
+        gvs_po_token,
+        content_po_token,
+        video_id,
+        visitor_data,
+    )
+    .await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_po_token_status(
+    video_id: Option<String>,
+) -> Result<providers::po_token::PoTokenBundle, String> {
+    Ok(providers::po_token::get_active_po_tokens(video_id.as_deref()).await)
+}
+
+#[tauri::command]
+async fn fetch_po_jnn_challenge(
+    request_key: Option<String>,
+) -> Result<providers::po_token::JnnChallengePayload, String> {
+    providers::po_token::fetch_jnn_create_challenge(request_key.as_deref()).await
+}
+
+#[tauri::command]
+async fn submit_po_integrity_token(
+    request_key: String,
+    botguard_response: String,
+    identifier: Option<String>,
+    is_content_token: Option<bool>,
+    visitor_data: Option<String>,
+) -> Result<String, String> {
+    providers::po_token::generate_integrity_token(
+        &request_key,
+        &botguard_response,
+        identifier.as_deref(),
+        is_content_token.unwrap_or(false),
+        visitor_data.as_deref(),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -3006,6 +3287,9 @@ pub fn run() {
         })
         .setup(|app| {
             println!("[TAURI-LOG] Setup hook executing...");
+
+            // Solstice 0 MB guarantee: sweep any orphaned ephemeral scratchpad files on startup.
+            solstice::sweep_scratchpad_for_app(app.handle());
 
             // Start Native Loopback Zero-Stutter Streaming Proxy on 127.0.0.1
             tauri::async_runtime::spawn(async {
@@ -3309,12 +3593,44 @@ pub fn run() {
             rec_candidates::fetch_clean_rec_candidates,
             rec_candidates::fetch_similar_tracks,
             screensaver_bridge::update_screensaver_state,
+            audio_output::get_audio_output_device,
+            audio_output::inspect_url_audio_telemetry,
+            lyrics::read_local_lyrics,
+            lyrics::fetch_lyrics_text,
+            lyrics::lyrics_cache_get,
+            lyrics::lyrics_cache_set,
+            reset_network_transport,
+            check_network_reachability,
+            set_po_token_cache,
+            get_po_token_status,
+            fetch_po_jnn_challenge,
+            submit_po_integrity_token,
+            engine_set_playback_rate,
+            engine_reset_playback_rate,
+            engine_set_master_attenuation,
+            engine_solstice_handoff,
+            solstice::solstice_plan_transition,
+            solstice::solstice_cancel_generation,
+            solstice::solstice_sweep_scratchpad,
+            solstice::solstice_get_cached_profile,
+            solstice::solstice_set_playback_active,
+            solstice::solstice_unload_sessions,
+            solstice::solstice_touch_activity,
+            system_health::get_system_power_and_network_state,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app_handle, event| {
-            if let tauri::RunEvent::ExitRequested { .. } = event {
-                let _ = app_handle.emit("melo-cloud-flush", ());
+            match event {
+                tauri::RunEvent::ExitRequested { .. } => {
+                    let _ = app_handle.emit("melo-cloud-flush", ());
+                    solstice::set_playback_active_flag(false);
+                    solstice::sweep_scratchpad_for_app(app_handle);
+                }
+                tauri::RunEvent::Exit => {
+                    solstice::sweep_scratchpad_for_app(app_handle);
+                }
+                _ => {}
             }
         });
 }
