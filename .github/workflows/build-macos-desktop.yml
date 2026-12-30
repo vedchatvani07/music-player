@@ -151,6 +151,10 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          if [ -z "${APPLE_ID:-}" ] || [ -z "${APPLE_PASSWORD:-}" ] || [ -z "${APPLE_TEAM_ID:-}" ]; then
+            echo "Apple notarization secrets not configured — unsetting APPLE_ID/APPLE_PASSWORD/APPLE_TEAM_ID to skip notarization."
+            unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID
+          fi
           CLANG_RT_DIR="$(clang --print-resource-dir)/lib/darwin"
           CLANG_RT_LIB="${CLANG_RT_DIR}/libclang_rt.osx.a"
           test -f "${CLANG_RT_LIB}"
