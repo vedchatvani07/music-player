@@ -52,6 +52,10 @@ jobs:
         working-directory: apps/mobile/ios
         run: pod install --repo-update
 
+      - name: Regenerate iOS SwiftPM config for iOS 16.0
+        working-directory: apps/mobile
+        run: flutter build ios --config-only
+
       - name: Build unsigned iOS Release app
         working-directory: apps/mobile
         run: flutter build ios --release --no-codesign

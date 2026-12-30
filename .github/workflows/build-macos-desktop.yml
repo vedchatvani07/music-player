@@ -69,30 +69,53 @@ jobs:
           chmod +x "apps/desktop/src-tauri/binaries/${SIDECAR}"
           file "apps/desktop/src-tauri/binaries/${SIDECAR}"
 
-          # Build a macOS-safe bundle config that drops Windows-only DLLs and
-          # only bundles ONNX model files that are actually present in checkout.
+          # Sanitize tauri.conf.json in-place on the ephemeral CI runner so Tauri v2
+          # never sees Windows-only DLLs, resources/runtime/*, or missing untracked files
+          # (note: --config uses RFC 7396 merge patch and cannot delete dict keys).
           python3 - <<'PY'
+          import glob
           import json
           from pathlib import Path
+
           cfg_path = Path("apps/desktop/src-tauri/tauri.conf.json")
+          src_root = cfg_path.parent
           cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
-          src_root = Path("apps/desktop/src-tauri")
-          filtered_resources = {}
-          for src, dst in cfg.get("bundle", {}).get("resources", {}).items():
-              if dst.lower().endswith(".dll") or src.lower().endswith(".dll"):
-                  continue
-              if (src_root / src).exists():
-                  filtered_resources[src] = dst
-          override = {
-              "bundle": {
-                  "resources": filtered_resources,
-                  "createUpdaterArtifacts": False,
+          bundle = cfg.setdefault("bundle", {})
+          raw_resources = bundle.get("resources")
+
+          def is_windows_only(val: str) -> bool:
+              norm = val.replace("\\", "/").lower()
+              return norm.endswith(".dll") or "resources/runtime/" in norm
+
+          def exists_on_disk(rel_path: str) -> bool:
+              pattern = str(src_root / rel_path)
+              matches = glob.glob(pattern, recursive=True)
+              if matches:
+                  return any(Path(m).exists() for m in matches)
+              return (src_root / rel_path).exists()
+
+          if isinstance(raw_resources, dict):
+              sanitized = {
+                  src: dst
+                  for src, dst in raw_resources.items()
+                  if not is_windows_only(str(src))
+                  and not is_windows_only(str(dst))
+                  and exists_on_disk(str(src))
               }
-          }
-          Path("apps/desktop/src-tauri/tauri.macos.ci.json").write_text(
-              json.dumps(override, indent=2), encoding="utf-8"
-          )
-          print("macOS CI resources:", filtered_resources)
+              bundle["resources"] = sanitized
+          elif isinstance(raw_resources, list):
+              sanitized = [
+                  item
+                  for item in raw_resources
+                  if not is_windows_only(str(item))
+                  and exists_on_disk(str(item))
+              ]
+              bundle["resources"] = sanitized
+
+          bundle["createUpdaterArtifacts"] = False
+          cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          print("Sanitized macOS bundle.resources:", json.dumps(bundle.get("resources"), indent=2))
+          print("Preserved CSP:", bool(cfg.get("app", {}).get("security", {}).get("csp")))
           PY
 
       - name: Run TypeScript typechecks & frontend tests
@@ -128,8 +151,7 @@ jobs:
         run: |
           npm --workspace=apps/desktop run tauri build -- \
             --target "${{ matrix.target }}" \
-            --bundles dmg,app \
-            --config src-tauri/tauri.macos.ci.json
+            --bundles dmg,app
 
       - name: Package .app archive & verify outputs
         run: |
